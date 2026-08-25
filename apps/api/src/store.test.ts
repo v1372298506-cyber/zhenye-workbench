@@ -1,0 +1,19 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync, unlinkSync } from 'node:fs';
+import { WorkbenchStore } from './store';
+
+const file = `/tmp/workbench-store-${process.pid}.json`;
+afterEach(() => { if (existsSync(file)) unlinkSync(file); });
+
+describe('workbench persistence', () => {
+  it('restores app, organization and goal changes after restart', () => {
+    process.env.DATA_FILE = file;
+    const first = new WorkbenchStore();
+    first.teams.push({ id:'team-test', companyId:'company-1', name:'测试团队' });
+    first.goals.push({ id:'goal-test', month:'2026-09', scope:'TEAM', teamId:'team-test', userId:null, metricCode:'gmv', target:1000 });
+    first.save();
+    const second = new WorkbenchStore();
+    expect(second.teams.some((team) => team.id === 'team-test')).toBe(true);
+    expect(second.goals.some((goal) => goal.id === 'goal-test')).toBe(true);
+  });
+});

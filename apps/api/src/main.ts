@@ -1,0 +1,283 @@
+import 'reflect-metadata';
+import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
+import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { company, Role } from './data';
+import { CrmGatewayClient } from './crm-gateway';
+import { WorkbenchStore } from './store';
+
+const store = new WorkbenchStore();
+const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
+const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
+const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword });
+const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
+const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
+const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
+const sessionSecret = () => new TextEncoder().encode(process.env.SESSION_SECRET ?? 'replace-this-session-secret');
+const shanghaiDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
+
+const admin = store.members.find((member) => member.role === 'SUPER_ADMIN');
+if (admin && !admin.passwordHash && process.env.ADMIN_INITIAL_PASSWORD) { setPassword(admin, process.env.ADMIN_INITIAL_PASSWORD, true); store.save(); }
+
+class AuthMiddleware implements NestMiddleware {
+  private jwks?: ReturnType<typeof createRemoteJWKSet>;
+  private async getJwks(issuer:string) {
+    if (this.jwks) return this.jwks;
+    const discovery = await fetch(`${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`);
+    if (!discovery.ok) throw new Error('OIDC_DISCOVERY_FAILED');
+    const metadata = await discovery.json() as { jwks_uri?:string };
+    if (!metadata.jwks_uri) throw new Error('OIDC_JWKS_MISSING');
+    this.jwks = createRemoteJWKSet(new URL(metadata.jwks_uri));
+    return this.jwks;
+  }
+  async use(req: Request, res: Response, next: NextFunction) {
+    const mode = process.env.AUTH_MODE ?? 'local';
+    if (req.path.endsWith('/health') || req.path.endsWith('/auth/login')) return next();
+    if (mode === 'local') {
+      const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+      if (!token) return res.status(401).json({ error:'UNAUTHENTICATED' });
+      try {
+        const { payload } = await jwtVerify(token, sessionSecret(), { algorithms:['HS256'] });
+        const member = store.members.find((item) => item.id === payload.sub && item.active);
+        if (!member || Number(payload.version) !== (member.tokenVersion??0)) return res.status(401).json({ error:'SESSION_REVOKED' });
+        req.headers['x-demo-user'] = member.id;
+        return next();
+      } catch { return res.status(401).json({ error:'INVALID_TOKEN' }); }
+    }
+    if (mode !== 'oidc') return res.status(503).json({ error:'AUTH_NOT_CONFIGURED' });
+    const issuer = process.env.CASDOOR_ISSUER; const audience = process.env.CASDOOR_AUDIENCE;
+    const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    if (!issuer || !audience || !token) return res.status(401).json({ error:'UNAUTHENTICATED' });
+    try {
+      const { payload } = await jwtVerify(token, await this.getJwks(issuer), { issuer, audience });
+      const username = String(payload.preferred_username ?? payload.name ?? '');
+      const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && item.username === username)));
+      if (!member) return res.status(403).json({ error:'ACCOUNT_NOT_BOUND' });
+      if (!member.authSubject) { member.authSubject = payload.sub ?? null; store.save(); }
+      req.headers['x-demo-user'] = member.id;
+      return next();
+    } catch {
+      return res.status(401).json({ error:'INVALID_TOKEN' });
+    }
+  }
+}
+
+@Controller('api')
+class ApiController {
+  private readonly crm = new CrmGatewayClient();
+  private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
+  @Get('health') health() { return { status: 'ok', time: new Date().toISOString() }; }
+  @Post('auth/login') async login(@Body() body:any) {
+    const username=String(body.username??'').trim(); const password=String(body.password??''); const attempt=this.loginAttempts.get(username);
+    if (attempt && attempt.lockedUntil>Date.now()) return { error:'ACCOUNT_TEMPORARILY_LOCKED' };
+    const member=store.members.find((item)=>item.username===username);
+    if (!member?.active || !validPassword(member,password)) { const count=(attempt?.count??0)+1; this.loginAttempts.set(username,{count:count>=5?0:count,lockedUntil:count>=5?Date.now()+15*60_000:0}); return { error:'INVALID_CREDENTIALS' }; }
+    this.loginAttempts.delete(username); return { token:await issueToken(member), user:publicMember(member) };
+  }
+  @Post('auth/change-password') async changePassword(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const member=currentUser(id); const current=String(body.currentPassword??''); const next=String(body.newPassword??'');
+    if (!validPassword(member,current)) return { error:'CURRENT_PASSWORD_INCORRECT' };
+    if (next.length<8) return { error:'PASSWORD_TOO_SHORT' };
+    setPassword(member,next,false); store.save(); return { token:await issueToken(member), user:publicMember(member) };
+  }
+  @Get('me') me(@Headers('x-demo-user') id?: string) { return publicMember(currentUser(id)); }
+  @Get('companies') companies() { return [company]; }
+  @Get('teams') listTeams() { return store.teams; }
+  @Get('members') listMembers(@Headers('x-demo-user') id?: string) {
+    const user = currentUser(id);
+    return (user.role === 'SUPER_ADMIN' ? store.members : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
+  }
+  @Get('apps') listApps(@Headers('x-demo-user') id?: string) {
+    const user = currentUser(id);
+    return store.apps.filter((app) => app.enabled && app.roles.includes(user.role) && (!app.teamIds.length || (!!user.teamId && (app.teamIds as string[]).includes(user.teamId)))).sort((a,b) => a.sort-b.sort);
+  }
+  @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
+    return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };
+  }
+  @Post('admin/apps') createApp(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const app = { id: `app-${Date.now()}`, name: body.name, description: body.description ?? '', icon: body.icon ?? 'AppstoreOutlined', url: body.url, openMode: body.openMode === 'NEW_TAB' ? 'NEW_TAB' as const : 'EMBED' as const, roles: body.roles?.length ? body.roles : ['OPERATOR','MANAGER','SUPER_ADMIN'], teamIds: body.teamIds ?? [], sort: Number(body.sort ?? store.apps.length + 1), enabled: body.enabled !== false };
+    store.apps.push(app); store.save(); return app;
+  }
+  @Patch('admin/apps/:id') updateApp(@Headers('x-demo-user') userId: string | undefined, @Param('id') appId: string, @Body() body: any) {
+    if (currentUser(userId).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const app = store.apps.find((item) => item.id === appId); if (!app) return { error: 'NOT_FOUND' };
+    Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); store.save(); return app;
+  }
+  @Post('admin/teams') createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const team = { id: `team-${Date.now()}`, companyId: company.id, name: String(body.name ?? '').trim() };
+    store.teams.push(team); store.save(); return team;
+  }
+  @Patch('admin/teams/:id') updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const team = store.teams.find((item) => item.id === teamId); if (!team) return { error: 'NOT_FOUND' };
+    if (body.name) team.name = String(body.name).trim(); store.save(); return team;
+  }
+  @Delete('admin/teams/:id') deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    if(store.members.some((member)=>member.teamId===teamId))return {error:'TEAM_NOT_EMPTY'};
+    const index=store.teams.findIndex((team)=>team.id===teamId);if(index<0)return {error:'NOT_FOUND'};
+    store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); store.save();return {success:true};
+  }
+  @Post('admin/members') createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const username = String(body.username ?? '').trim();
+    if (!username || store.members.some((item) => item.username === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
+    const initialPassword=String(body.initialPassword??''); if (initialPassword.length<8) return { error:'PASSWORD_TOO_SHORT' };
+    const crmEmployeeId=body.crmEmployeeId ? String(body.crmEmployeeId).trim() : null;
+    const role=(body.role ?? 'OPERATOR') as Role; const teamId=body.teamId ?? null;
+    if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
+    if(role==='MANAGER'&&store.members.some((item)=>item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
+    const previousBinding=crmEmployeeId ? store.members.find((item)=>item.crmEmployeeId===crmEmployeeId) : undefined;
+    if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
+    if (previousBinding) previousBinding.crmEmployeeId=null;
+    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0 };
+    setPassword(member,initialPassword,true); store.members.push(member); store.save(); return publicMember(member);
+  }
+  @Patch('admin/members/:id') updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const member = store.members.find((item) => item.id === memberId); if (!member) return { error: 'NOT_FOUND' };
+    if(member.role==='SUPER_ADMIN'&&(body.role&&body.role!=='SUPER_ADMIN'))return {error:'CANNOT_CHANGE_SUPER_ADMIN'};
+    const username=body.username===undefined?member.username:String(body.username).trim();
+    const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
+    const role=(body.role??member.role) as Role; const teamId=body.teamId===undefined?member.teamId:body.teamId;
+    if(!username||store.members.some((item)=>item.id!==memberId&&item.username===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
+    if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
+    if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
+    if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
+    const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
+    Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,id:member.id});
+    if(securityChanged)member.tokenVersion++; store.save(); return publicMember(member);
+  }
+  @Delete('admin/members/:id') deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
+    const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
+    const index=store.members.findIndex((member)=>member.id===memberId);if(index<0)return {error:'NOT_FOUND'};if(store.members[index].role==='SUPER_ADMIN')return {error:'CANNOT_DELETE_SUPER_ADMIN'};
+    store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);store.save();return {success:true};
+  }
+  @Post('admin/members/:id/reset-password') resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' }; const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
+    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); store.save(); return { success:true };
+  }
+  @Post('admin/metric-definitions') createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    if (store.metrics.some((item) => item.code === body.code)) return { error: 'DUPLICATE_CODE' };
+    const metric = { id: `metric-${Date.now()}`, code: String(body.code), name: String(body.name), unit: String(body.unit), crmField: body.crmField ?? null, enabled: body.enabled !== false };
+    store.metrics.push(metric); store.save(); return metric;
+  }
+  @Patch('admin/metric-definitions/:id') updateMetric(@Headers('x-demo-user') id: string | undefined, @Param('id') metricId: string, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const metric = store.metrics.find((item) => item.id === metricId); if (!metric) return { error: 'NOT_FOUND' };
+    Object.assign(metric, { ...body, id: metric.id, code: metric.code }); store.save(); return metric;
+  }
+  @Post('admin/goals') createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const scope=body.scope === 'TEAM' ? 'TEAM' : 'USER';
+    const targetIds:string[]=Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(scope==='TEAM'?body.teamId:body.userId)].filter(Boolean);
+    const metricTargets:Array<{metricCode:string;target:number}>=Array.isArray(body.metricTargets) ? body.metricTargets : [{metricCode:String(body.metricCode),target:Number(body.target)}];
+    if (!targetIds.length || !metricTargets.length || metricTargets.some((item)=>!store.metrics.some((metric)=>metric.code===item.metricCode)||!Number.isFinite(Number(item.target))||Number(item.target)<0)) return { error:'INVALID_GOAL_BATCH' };
+    const allowedIds=new Set(scope==='TEAM'?store.teams.map((team)=>team.id):store.members.filter((member)=>member.active).map((member)=>member.id));
+    if (targetIds.some((targetId)=>!allowedIds.has(targetId))) return { error:'INVALID_GOAL_TARGET' };
+    const results:any[]=[];
+    for (const targetId of targetIds) for (const item of metricTargets) {
+      const existing=store.goals.find((goal)=>goal.month===String(body.month)&&goal.scope===scope&&goal.metricCode===item.metricCode&&(scope==='TEAM'?goal.teamId===targetId:goal.userId===targetId));
+      if (existing) { existing.target=Number(item.target); results.push(existing); continue; }
+      const goal:any = { id: `goal-${Date.now()}-${results.length}`, month: String(body.month), scope, teamId: scope === 'TEAM' ? targetId : null, userId: scope === 'USER' ? targetId : null, metricCode: String(item.metricCode), target: Number(item.target) };
+      store.goals.push(goal); results.push(goal);
+    }
+    store.save(); return { created:results.length, goals:results };
+  }
+  @Patch('admin/goals/:id') updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const goal = store.goals.find((item) => item.id === goalId); if (!goal) return { error: 'NOT_FOUND' };
+    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); store.save(); return goal;
+  }
+  @Delete('admin/goals/:id') deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
+    if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' };
+    const index=store.goals.findIndex((goal)=>goal.id===goalId); if(index<0)return { error:'NOT_FOUND' };
+    store.goals.splice(index,1); store.save(); return { success:true };
+  }
+  @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
+  @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = '2026-08') {
+    const user = currentUser(id);
+    return store.goals.filter((g) => (month === 'all' || g.month === month) && (user.role === 'SUPER_ADMIN' || g.userId === user.id || (user.role === 'MANAGER' && g.teamId === user.teamId)));
+  }
+  @Get('daily-goals') listDailyGoals(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
+    const user=currentUser(id);const allowed=(goal:any)=>user.role==='SUPER_ADMIN'||goal.userId===user.id||(user.role==='MANAGER'&&store.members.find((member)=>member.id===goal.userId)?.teamId===user.teamId);
+    if(date==='all')return store.dailyGoals.filter(allowed);
+    const candidates=store.dailyGoals.filter((goal)=>(goal.date===date||goal.date==='LONG_TERM')&&allowed(goal));const exactUsers=new Set(candidates.filter((goal)=>goal.date===date).map((goal)=>goal.userId));return candidates.filter((goal)=>goal.date===date||!exactUsers.has(goal.userId));
+  }
+  @Post('daily-goals/batch') setDailyGoals(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const date=String(body.date??shanghaiDate());const target=Number(body.target);const targetIds:string[]=Array.isArray(body.targetIds)?body.targetIds.map(String):[];
+    if(!(date==='LONG_TERM'||/^\d{4}-\d{2}-\d{2}$/.test(date))||!Number.isFinite(target)||target<0||!targetIds.length)return {error:'INVALID_DAILY_GOAL'};
+    const allowed=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(actor.role==='SUPER_ADMIN'||member.teamId===actor.teamId));if(targetIds.some((targetId)=>!allowed.some((member)=>member.id===targetId)))return {error:'OUTSIDE_TEAM'};
+    const results:any[]=[];for(const targetId of targetIds){const existing=store.dailyGoals.find((goal)=>goal.date===date&&goal.userId===targetId);if(existing){existing.target=target;existing.creatorId=actor.id;results.push(existing);}else{const goal:any={id:`daily-${Date.now()}-${results.length}`,date,userId:targetId,target,creatorId:actor.id,createdAt:new Date().toISOString()};store.dailyGoals.push(goal);results.push(goal);}}
+    store.save();return {saved:results.length,goals:results};
+  }
+  @Delete('daily-goals/:id') deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
+    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const member=store.members.find((item)=>item.id===store.dailyGoals[index].userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);store.save();return {success:true};
+  }
+  @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = '2026-08', @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
+    const user = currentUser(id);
+    const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
+    let selected = user.role === 'OPERATOR' ? [user] : userId ? store.members.filter((m) => m.id === userId) : (user.role === 'MANAGER' || teamId) ? store.members.filter((m) => m.teamId === (user.role === 'MANAGER' ? user.teamId : teamId)) : [];
+    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId);
+    const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
+    return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
+  }
+  @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month='2026-08') {
+    const user=currentUser(id);if(user.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const selected=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
+    const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    return this.crm.deepDive({month,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
+  }
+  @Get('metrics/today') async today(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
+    const user=currentUser(id);const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):user.role==='SUPER_ADMIN'?store.members.filter((member)=>member.active):[];const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const personal=await this.crm.summary({date,crmEmployeeIds:personalIds,bindingRequired:true},1);const team=user.role==='OPERATOR'?undefined:await this.crm.summary({date,crmEmployeeIds:teamIds,bindingRequired:user.role==='MANAGER'},user.role==='MANAGER'?4:8);return {date,personal,team};
+  }
+  @Get('tasks') listTasks(@Headers('x-demo-user') id?: string) {
+    const user = currentUser(id);
+    if (user.role === 'SUPER_ADMIN') return store.tasks;
+    if (user.role === 'MANAGER') return store.tasks.filter((task) => task.teamId === user.teamId || task.assigneeId === user.id);
+    return store.tasks.filter((task) => task.assigneeId === user.id);
+  }
+  @Post('tasks') createTask(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+    const user = currentUser(id);
+    if (!canManage(user.role)) return { error: 'FORBIDDEN' };
+    const assignee = currentUser(body.assigneeId);
+    if (user.role === 'MANAGER' && assignee.teamId !== user.teamId) return { error: 'OUTSIDE_TEAM' };
+    const task = { id: `t${Date.now()}`, title: body.title, description: body.description ?? '', assigneeId: assignee.id, creatorId: user.id, teamId: assignee.teamId, dueAt: body.dueAt, requiresApproval: !!body.requiresApproval, status: 'TODO' as const };
+    store.tasks.push(task); store.save();
+    return task;
+  }
+  @Patch('tasks/:id/submit') submit(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
+    const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
+    if (!task || task.assigneeId !== user.id) return { error: 'FORBIDDEN' };
+    task.status = task.requiresApproval ? 'SUBMITTED' : 'DONE'; task.submittedAt = new Date().toISOString();
+    if (!task.requiresApproval) task.completedAt = task.submittedAt;
+    store.save();
+    return task;
+  }
+  @Patch('tasks/:id/approve') approve(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
+    const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
+    if (!task || !canManage(user.role) || (user.role === 'MANAGER' && task.teamId !== user.teamId)) return { error: 'FORBIDDEN' };
+    task.status = 'DONE'; task.completedAt = new Date().toISOString(); store.save(); return task;
+  }
+}
+
+@Module({ controllers: [ApiController] })
+class AppModule {
+  configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
+}
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.enableCors();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0');
+}
+bootstrap();
