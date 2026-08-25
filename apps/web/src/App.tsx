@@ -79,6 +79,7 @@ const iconMap: Record<string, React.ReactNode> = {
 };
 
 function useWorkspace() {
+  const [selectedMonth,setSelectedMonth]=useState(dayjs().format('YYYY-MM'));
   const [loading, setLoading] = useState(true);
   const [refreshing,setRefreshing]=useState(false);
   const [error, setError] = useState("");
@@ -97,7 +98,7 @@ function useWorkspace() {
     setRefreshing(true);
     try {
       const [s,td,dg,t]=await Promise.all([
-        api<Summary>("/metrics/summary"),
+        api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<Task[]>("/tasks"),
@@ -114,7 +115,7 @@ function useWorkspace() {
         api<WorkApp[]>("/apps"),
         api<Goal[]>("/goals?month=all"),
         api<Metric[]>("/metric-definitions"),
-        api<Summary>("/metrics/summary"),
+        api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<Task[]>("/tasks"),
         api<User[]>("/members"),
         api<Team[]>("/teams"),
@@ -142,11 +143,12 @@ function useWorkspace() {
     reload();
   }, []);
   useEffect(()=>{
+    void refreshLive();
     const timer=window.setInterval(()=>void refreshLive(),5*60_000);
     const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive();};
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);};
-  },[]);
+  },[selectedMonth]);
   return {
     loading,
     error,
@@ -162,6 +164,8 @@ function useWorkspace() {
     today,
     refreshing,
     lastUpdated,
+    selectedMonth,
+    setSelectedMonth,
     refreshLive,
     reload,
   };
@@ -174,12 +178,12 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deepMode,setDeepMode]=useState<'OVERVIEW'|'DISPATCH'|'DEAL'>('OVERVIEW');
   const [deepData,setDeepData]=useState<DeepDive>();
   const [deepError,setDeepError]=useState('');
-  const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${dayjs().format('YYYY-MM')}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
+  const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${data.selectedMonth}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
   const visibleGoals =
     data.user?.role === "SUPER_ADMIN"
-      ? data.goals.filter((g) => g.scope === "TEAM")
-      : data.goals;
+      ? data.goals.filter((g) => g.scope === "TEAM" && g.month===data.selectedMonth)
+      : data.goals.filter((g)=>g.month===data.selectedMonth);
   const relevant = visibleGoals
     .map((g) => ({
       ...g,
@@ -205,7 +209,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
             今天也从清晰的目标开始，把好工具变成好结果。
           </Typography.Paragraph>
         </div>
-        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button><Typography.Text>更新于 {data.lastUpdated?dayjs(data.lastUpdated).format('HH:mm'):'--'}</Typography.Text></div>
+        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button><Typography.Text>更新于 {data.lastUpdated?dayjs(data.lastUpdated).format('HH:mm'):'--'}</Typography.Text></div>
       </section>
       <Row gutter={[18, 18]}>
         {data.user!.role !== "OPERATOR" && (
@@ -303,7 +307,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <Spin spinning={deepLoading}>
           {deepError?<Typography.Text type="danger">{deepError}</Typography.Text>:<>
             <Segmented block value={deepMode} onChange={(value)=>setDeepMode(value as typeof deepMode)} options={[{label:'成交概览',value:'OVERVIEW'},{label:'派单项目占比',value:'DISPATCH'},{label:'成交项目',value:'DEAL'}]} />
-            <Typography.Paragraph type="secondary" style={{marginTop:14}}>统计当前月份客户；同一客户派单多个项目时，只归入最早派单的项目。</Typography.Paragraph>
+            <Typography.Paragraph type="secondary" style={{marginTop:14}}>统计{dayjs(data.selectedMonth).format('YYYY年M月')}客户；同一客户派单多个项目时，只归入最早派单的项目。</Typography.Paragraph>
             {deepMode==='OVERVIEW'&&<Row gutter={[12,12]}>{[['成交订单',deepData?.deal_orders,'单'],['成交客户',deepData?.deal_customers,'人'],['成交金额',deepData?.gmv,'元'],['平均客单价',deepData?.average_order_value,'元']].map(([name,value,unit])=><Col span={12} key={String(name)}><Card size="small"><Statistic title={name} value={Number(value??0)} suffix={unit} precision={name==='成交金额'||name==='平均客单价'?2:0}/></Card></Col>)}</Row>}
             {deepMode==='DISPATCH'&&<Table rowKey="name" size="small" pagination={false} dataSource={deepData?.dispatch_projects??[]} columns={[{title:'首次派单项目',dataIndex:'name'},{title:'派单客户',dataIndex:'dispatch_customers',render:(value:number)=>`${value}人`},{title:'占比',dataIndex:'share',render:(value:number)=><div style={{minWidth:130}}><Progress percent={value} size="small"/></div>},{title:'成交客户',dataIndex:'deal_customers'},{title:'成交订单',dataIndex:'deal_orders'},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
             {deepMode==='DEAL'&&<Table rowKey="name" size="small" pagination={false} dataSource={deepData?.deal_projects??[]} columns={[{title:'成交项目',dataIndex:'name'},{title:'成交客户',dataIndex:'deal_customers',render:(value:number)=>`${value}人`},{title:'成交订单',dataIndex:'deal_orders',render:(value:number)=>`${value}单`},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
@@ -311,7 +315,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </Spin>
       </Drawer>
       <div className="section-title">
-        <Typography.Title level={3}>本月目标</Typography.Title>
+        <Typography.Title level={3}>{dayjs(data.selectedMonth).format('YYYY年M月')}目标</Typography.Title>
         <Typography.Text type="secondary">
           目标按日跟踪，及时看见差距
         </Typography.Text>

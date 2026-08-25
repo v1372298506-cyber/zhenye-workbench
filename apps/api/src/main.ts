@@ -18,6 +18,7 @@ const setPassword = (member:any, password:string, mustChange=true) => { const sa
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
 const sessionSecret = () => new TextEncoder().encode(process.env.SESSION_SECRET ?? 'replace-this-session-secret');
 const shanghaiDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const shanghaiMonth = () => shanghaiDate().slice(0,7);
 const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
 
 const admin = store.members.find((member) => member.role === 'SUPER_ADMIN');
@@ -202,7 +203,7 @@ class ApiController {
     store.goals.splice(index,1); store.save(); return { success:true };
   }
   @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
-  @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = '2026-08') {
+  @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
     const user = currentUser(id);
     return store.goals.filter((g) => (month === 'all' || g.month === month) && (user.role === 'SUPER_ADMIN' || g.userId === user.id || (user.role === 'MANAGER' && g.teamId === user.teamId)));
   }
@@ -221,7 +222,7 @@ class ApiController {
   @Delete('daily-goals/:id') deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
     const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const member=store.members.find((item)=>item.id===store.dailyGoals[index].userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);store.save();return {success:true};
   }
-  @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = '2026-08', @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
+  @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
     const user = currentUser(id);
     const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
     let selected = user.role === 'OPERATOR' ? [user] : userId ? store.members.filter((m) => m.id === userId) : (user.role === 'MANAGER' || teamId) ? store.members.filter((m) => m.teamId === (user.role === 'MANAGER' ? user.teamId : teamId)) : [];
@@ -229,7 +230,7 @@ class ApiController {
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
     return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
   }
-  @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month='2026-08') {
+  @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const user=currentUser(id);if(user.role==='OPERATOR')return {error:'FORBIDDEN'};
     const selected=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
     const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];

@@ -160,6 +160,8 @@ body {
 }
 .hero-actions { display:flex; align-items:flex-end; flex-direction:column; gap:8px; }
 .hero-actions > .ant-typography { color:#bfc1d2; font-size:11px; }
+.hero-month { width:132px; background:#ffffff18 !important; border-color:#ffffff2e !important; }
+.hero-month input, .hero-month .ant-picker-suffix { color:#fff !important; }
 .hero-refresh { border:0 !important; color:#fff !important; background:#ffffff20 !important; }
 .hero-refresh:hover { background:#ffffff32 !important; }
 .panel,
