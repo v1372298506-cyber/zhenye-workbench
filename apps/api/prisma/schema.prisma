@@ -1,0 +1,102 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OPERATOR
+  MANAGER
+  SUPER_ADMIN
+}
+
+enum OpenMode {
+  EMBED
+  NEW_TAB
+}
+
+enum TaskStatus {
+  TODO
+  SUBMITTED
+  DONE
+  REJECTED
+}
+
+enum GoalScope {
+  TEAM
+  USER
+}
+
+model Company {
+  id String @id @default(cuid())
+  name String
+  teams Team[]
+}
+
+model Team {
+  id String @id @default(cuid())
+  name String
+  companyId String
+  company Company @relation(fields: [companyId], references: [id])
+  members Member[]
+}
+
+model Member {
+  id String @id
+  name String
+  username String @unique
+  authSubject String? @unique
+  role Role
+  teamId String?
+  active Boolean @default(true)
+  team Team? @relation(fields: [teamId], references: [id])
+}
+
+model RegisteredApp {
+  id String @id @default(cuid())
+  name String
+  description String
+  icon String
+  url String
+  openMode OpenMode @default(EMBED)
+  roles Role[]
+  teamIds String[]
+  sort Int @default(0)
+  enabled Boolean @default(true)
+}
+
+model MetricDefinition {
+  id String @id @default(cuid())
+  code String @unique
+  name String
+  unit String
+  crmField String?
+  enabled Boolean @default(true)
+}
+
+model Goal {
+  id String @id @default(cuid())
+  month String
+  scope GoalScope
+  teamId String?
+  userId String?
+  metricCode String
+  target Float
+}
+
+model Task {
+  id String @id @default(cuid())
+  title String
+  description String @default("")
+  assigneeId String
+  creatorId String
+  teamId String?
+  dueAt DateTime
+  requiresApproval Boolean @default(false)
+  status TaskStatus @default(TODO)
+  submittedAt DateTime?
+  completedAt DateTime?
+}

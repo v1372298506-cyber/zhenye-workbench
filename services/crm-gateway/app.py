@@ -1,0 +1,228 @@
+import hmac
+import runpy
+from calendar import monthrange
+from datetime import datetime
+from os import environ
+
+import clickhouse_connect
+import pymysql
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "deal_customers", "deal_amount"}
+ALLOWED_FILTERS = {"month", "date", "crm_employee_ids"}
+
+
+class Filter(BaseModel):
+    field: str
+    op: str
+    value: str
+
+
+class Query(BaseModel):
+    version: str
+    dimensions: list[str] = []
+    measures: list[str]
+    filters: list[Filter]
+    limit: int = 1
+
+
+class DeepDiveQuery(BaseModel):
+    month: str
+    crm_employee_ids: list[str] = []
+
+
+def authorize(value: str | None):
+    expected = environ.get("CRM_GATEWAY_TOKEN", "")
+    actual = (value or "").removeprefix("Bearer ")
+    if not expected or not hmac.compare_digest(expected, actual):
+        raise HTTPException(401, "unauthorized")
+
+
+def month_range(value: str):
+    try:
+        start = datetime.strptime(value, "%Y-%m")
+    except ValueError as exc:
+        raise HTTPException(400, "invalid month") from exc
+    end = start.replace(day=monthrange(start.year, start.month)[1], hour=23, minute=59, second=59)
+    return start, end
+
+
+def query_range(values: dict[str, str]):
+    if "date" in values:
+        try:
+            start = datetime.strptime(values["date"], "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(400, "invalid date") from exc
+        return start, start.replace(hour=23, minute=59, second=59)
+    if "month" in values:
+        return month_range(values["month"])
+    raise HTTPException(400, "month or date is required")
+
+
+def client():
+    config = runpy.run_path("/run/secrets/crm_settings.py")
+    return clickhouse_connect.get_client(
+        host=config["CLICKHOUSE_HOST"],
+        port=int(config["CLICKHOUSE_PORT"]),
+        username=config["CLICKHOUSE_USER"],
+        password=config["CLICKHOUSE_PASSWORD"],
+        database=config["CLICKHOUSE_DATABASE"],
+        connect_timeout=5,
+        send_receive_timeout=20,
+    )
+
+
+def employee_channel_ids(employee_ids: list[int]):
+    config = runpy.run_path("/run/secrets/crm_settings.py")
+    connection = pymysql.connect(
+        host=config["MYSQL_HOST"], port=int(config["MYSQL_PORT"]),
+        user=config["MYSQL_USER"], password=config["MYSQL_PASSWORD"],
+        database=config["MYSQL_DATABASE"], charset=config.get("MYSQL_CHARSET", "utf8mb4"),
+        connect_timeout=5, read_timeout=10,
+    )
+    try:
+        placeholders = ",".join(["%s"] * len(employee_ids))
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+                SELECT DISTINCT channel_id FROM channel_manager
+                WHERE tenant_id = 1 AND del_flag = 0 AND user_id IN ({placeholders})
+            """, employee_ids)
+            return [int(row[0]) for row in cursor.fetchall()]
+    finally:
+        connection.close()
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/v1/query")
+def query(body: Query, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    if body.version != "1.0" or body.dimensions or body.limit != 1:
+        raise HTTPException(400, "unsupported query shape")
+    if set(body.measures) != ALLOWED_MEASURES:
+        raise HTTPException(400, "unsupported measures")
+    if any(item.op != "eq" or item.field not in ALLOWED_FILTERS for item in body.filters):
+        raise HTTPException(400, "unsupported filters")
+    values = {item.field: item.value for item in body.filters}
+    start, end = query_range(values)
+    employee_value = values.get("crm_employee_ids")
+    employee_ids: list[int] = []
+    if employee_value:
+        parts = employee_value.split(",")
+        if not parts or any(not part.isdigit() for part in parts):
+            raise HTTPException(400, "invalid crm employee ids")
+        employee_ids = [int(part) for part in parts]
+    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
+    if employee_ids and not channel_ids:
+        return {"rows": [{
+            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0,
+            "deal_customers": 0, "deal_amount": 0,
+            "warning": "CRM员工ID尚未关联任何渠道",
+        }]}
+    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids}
+    channel_filter = "channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "channel_id IN (SELECT id FROM brand_channels)"
+    customer_channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    sql = """
+    WITH brand_channels AS (
+      SELECT id FROM ods.channel
+      WHERE del_flag = 0 AND enable_flag = 1 AND channel_name LIKE {brand:String}
+    ),
+    customer_metrics AS (
+      SELECT count() AS total_customers, countIf(customer_type != 6) AS valid_customers
+      FROM ods.customer
+      WHERE tenant_id = 1 AND del_flag = 0 AND __CHANNEL_FILTER__
+        AND create_time >= {start:DateTime} AND create_time <= {end:DateTime}
+    ),
+    dispatch_metrics AS (
+      SELECT countDistinct(d.customer_id) AS dispatch_customers
+      FROM ods.customer_dispatch d
+      INNER JOIN ods.customer c ON c.id = d.customer_id
+      WHERE d.del_flag = 0 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
+        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+    ),
+    deal_metrics AS (
+      SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount
+      FROM ods.customer_deal d
+      INNER JOIN ods.customer c ON c.id = d.customer_id
+      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND d.deal_status != 2 AND d.transaction_type != 0
+        AND c.del_flag = 0 AND c.customer_type != 6 AND __CUSTOMER_CHANNEL_FILTER__
+        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+    )
+    SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount
+    FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN deal_metrics
+    """.replace("__CHANNEL_FILTER__", channel_filter).replace("__CUSTOMER_CHANNEL_FILTER__", customer_channel_filter)
+    result = client().query(sql, parameters=params)
+    row = result.first_row or (0, 0, 0, 0, 0)
+    return {"rows": [{
+        "total_customers": int(row[0] or 0),
+        "valid_customers": int(row[1] or 0),
+        "dispatch_customers": int(row[2] or 0),
+        "deal_customers": int(row[3] or 0),
+        "deal_amount": float(row[4] or 0),
+    }]}
+
+
+@app.post("/v1/deep-dive")
+def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    start, end = month_range(body.month)
+    if any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    employee_ids = [int(value) for value in body.crm_employee_ids]
+    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
+    if employee_ids and not channel_ids:
+        return {"deal_orders": 0, "deal_customers": 0, "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": []}
+    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids}
+    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    common = f"""
+    WITH brand_channels AS (
+      SELECT id FROM ods.channel WHERE del_flag=0 AND enable_flag=1 AND channel_name LIKE {{brand:String}}
+    ), scoped_customers AS (
+      SELECT c.id AS customer_id FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
+        AND c.create_time >= {{start:DateTime}} AND c.create_time <= {{end:DateTime}}
+    ), dispatch_rows AS (
+      SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time, di.id AS item_id,
+        if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) project_name
+      FROM ods.customer_dispatch d
+      INNER JOIN scoped_customers c ON c.customer_id=d.customer_id
+      LEFT JOIN ods.dispatch_item di ON di.dispatch_id=d.id AND di.tenant_id=1 AND di.del_flag=0
+      LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
+      LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
+      WHERE d.tenant_id=1 AND d.del_flag=0
+    ), first_dispatch AS (
+      SELECT customer_id, argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
+      FROM dispatch_rows GROUP BY customer_id
+    ), valid_deals AS (
+      SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount
+      FROM ods.customer_deal de INNER JOIN scoped_customers c ON c.customer_id=de.customer_id
+      WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
+    )
+    """
+    overview = client().query(common + "SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount) FROM valid_deals", parameters=params).first_row or (0,0,0)
+    project_rows = client().query(common + """
+      SELECT fd.dispatch_project,uniqExact(fd.customer_id) dispatch_customers,
+        uniqExactIf(vd.customer_id,vd.deal_id!=0) deal_customers,uniqExactIf(vd.deal_id,vd.deal_id!=0) deal_orders,sum(vd.amount) gmv
+      FROM first_dispatch fd LEFT JOIN valid_deals vd ON vd.customer_id=fd.customer_id
+      GROUP BY fd.dispatch_project ORDER BY dispatch_customers DESC
+    """, parameters=params).result_rows
+    total_dispatch = sum(int(row[1] or 0) for row in project_rows)
+    dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0)} for row in project_rows]
+    deal_rows = client().query(common + """
+      SELECT if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) deal_project,
+        uniqExact(vd.deal_id) deal_orders,uniqExact(vd.customer_id) deal_customers,sum(toFloat64(di.amount)) gmv
+      FROM valid_deals vd
+      INNER JOIN ods.customer_deal_item di ON di.deal_id=vd.deal_id AND di.tenant_id=1 AND di.del_flag=0
+      LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
+      LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
+      GROUP BY deal_project ORDER BY deal_orders DESC
+    """, parameters=params).result_rows
+    orders, customers, gmv = int(overview[0] or 0), int(overview[1] or 0), float(overview[2] or 0)
+    return {"deal_orders":orders,"deal_customers":customers,"gmv":gmv,"average_order_value":round(gmv/orders,2) if orders else 0,
+      "dispatch_projects":dispatch_projects,
+      "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0)} for row in deal_rows]}

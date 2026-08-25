@@ -1,0 +1,103 @@
+export type GatewayScope = { month?: string; date?: string; crmEmployeeIds?: string[]; bindingRequired?: boolean };
+
+export type MetricSummary = {
+  month: string;
+  source: 'CRM_GATEWAY' | 'CRM_MOCK';
+  syncStatus: 'SUCCESS' | 'STALE' | 'MOCK';
+  syncedAt: string;
+  values: Record<string, number>;
+  warning?: string;
+};
+export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<{name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<{name:string;deal_orders:number;deal_customers:number;gmv:number}> };
+
+export function buildGatewayQuery(scope: GatewayScope) {
+  const filters: Array<{ field: string; op: 'eq'; value: string }> = [
+    { field: scope.date ? 'date' : 'month', op: 'eq', value: scope.date ?? scope.month ?? '' },
+  ];
+  if (scope.crmEmployeeIds?.length) filters.push({ field: 'crm_employee_ids', op: 'eq', value: scope.crmEmployeeIds.join(',') });
+  return {
+    version: '1.0',
+    dimensions: [],
+    measures: ['total_customers', 'valid_customers', 'dispatch_customers', 'deal_customers', 'deal_amount'],
+    filters,
+    limit: 1,
+  };
+}
+
+const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+export class CrmGatewayClient {
+  private lastGood = new Map<string, MetricSummary>();
+
+  async summary(scope: GatewayScope, mockSeed = 1): Promise<MetricSummary> {
+    const period=scope.date??scope.month??'';
+    const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
+    const key = JSON.stringify(scope);
+    if (mode !== 'gateway') return this.mock(period, mockSeed);
+    if (scope.bindingRequired && !scope.crmEmployeeIds?.length) {
+      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), values:{ total_customers:0, valid_leads:0, dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
+    }
+
+    const url = process.env.CRM_GATEWAY_URL;
+    const token = process.env.CRM_GATEWAY_TOKEN;
+    if (!url || !token) return this.staleOrMock(key, period, mockSeed, '数据网关尚未配置');
+
+    try {
+      const response = await fetch(`${url.replace(/\/$/, '')}/v1/query`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(buildGatewayQuery(scope)),
+        signal: AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS ?? 8000)),
+      });
+      if (!response.ok) throw new Error(`gateway status ${response.status}`);
+      const payload = await response.json() as { rows?: Array<Record<string, unknown>> };
+      const row = payload.rows?.[0] ?? {};
+      const total = toNumber(row.total_customers);
+      const valid = toNumber(row.valid_customers);
+      const dispatched = toNumber(row.dispatch_customers);
+      const result: MetricSummary = {
+        month: period,
+        source: 'CRM_GATEWAY',
+        syncStatus: 'SUCCESS',
+        syncedAt: new Date().toISOString(),
+        values: {
+          total_customers: total,
+          valid_leads: valid,
+          dispatch_customers: dispatched,
+          valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
+          dispatch_rate: total ? Math.round(dispatched / total * 10_000) / 100 : 0,
+          deal_customers: toNumber(row.deal_customers),
+          gmv: toNumber(row.deal_amount),
+        },
+        warning: typeof row.warning === 'string' ? row.warning : undefined,
+      };
+      this.lastGood.set(key, result);
+      return result;
+    } catch (error) {
+      return this.staleOrMock(key, period, mockSeed, `数据网关暂不可用：${error instanceof Error ? error.message : 'unknown error'}`);
+    }
+  }
+
+  async deepDive(scope: GatewayScope): Promise<DeepDive> {
+    const empty={deal_orders:0,deal_customers:0,gmv:0,average_order_value:0,dispatch_projects:[],deal_projects:[]};
+    const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
+    if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
+    const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});
+    if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;
+  }
+
+  private staleOrMock(key: string, month: string, seed: number, warning: string): MetricSummary {
+    const cached = this.lastGood.get(key);
+    return cached ? { ...cached, syncStatus: 'STALE', warning } : { ...this.mock(month, seed), warning };
+  }
+
+  private mock(month: string, seed: number): MetricSummary {
+    return {
+      month,
+      source: 'CRM_MOCK',
+      syncStatus: 'MOCK',
+      syncedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+      values: { valid_leads: 58 * seed, deal_customers: 7 * seed, gmv: 52680 * seed },
+    };
+  }
+}

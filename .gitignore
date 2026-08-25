@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+.DS_Store
+*.log
+*.pem
+*.key
+*.tsbuildinfo
+apps/api/prisma/dev.db
+data/workbench.json
+data/workbench.json.tmp
+secrets/

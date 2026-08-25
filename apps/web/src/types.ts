@@ -1,0 +1,11 @@
+export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN';
+export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean };
+export type Team = { id:string; companyId:string; name:string };
+export type WorkApp = { id:string; name:string; description:string; icon:string; url:string; openMode:'EMBED'|'NEW_TAB'; roles:Role[]; teamIds:string[]; sort:number; enabled:boolean };
+export type Goal = { id:string; month:string; scope:'TEAM'|'USER'; userId:string|null; teamId:string|null; metricCode:string; target:number };
+export type Metric = { id:string; code:string; name:string; unit:string };
+export type Summary = { month:string; source:'CRM_GATEWAY'|'CRM_MOCK'; syncStatus:'SUCCESS'|'STALE'|'MOCK'; syncedAt:string; values:Record<string,number>; warning?:string };
+export type Task = { id:string; title:string; description:string; assigneeId:string; creatorId:string; teamId:string|null; dueAt:string; requiresApproval:boolean; status:'TODO'|'SUBMITTED'|'DONE'|'REJECTED' };
+export type DailyGoal = { id:string; date:string; userId:string; target:number; creatorId:string; createdAt:string };
+export type TodayData = { date:string; personal:Summary; team?:Summary };
+export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<{name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<{name:string;deal_orders:number;deal_customers:number;gmv:number}> };

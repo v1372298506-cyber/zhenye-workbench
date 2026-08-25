@@ -1,0 +1,1342 @@
+import { useEffect, useMemo, useState } from "react";
+import dayjs from "dayjs";
+import {
+  AppstoreOutlined,
+  BarChartOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  DashboardOutlined,
+  LogoutOutlined,
+  MessageOutlined,
+  PictureOutlined,
+  SettingOutlined,
+  TeamOutlined,
+  ThunderboltOutlined,
+  UserOutlined,
+} from "@ant-design/icons";
+import {
+  Avatar,
+  Button,
+  Card,
+  Col,
+  DatePicker,
+  Drawer,
+  Empty,
+  Flex,
+  Form,
+  Input,
+  InputNumber,
+  Layout,
+  Menu,
+  Modal,
+  Progress,
+  Row,
+  Segmented,
+  Select,
+  Space,
+  Spin,
+  Statistic,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from "antd";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
+import { api, setAccessToken } from "./api";
+import { logout } from "./auth";
+import type {
+  Goal,
+  DailyGoal,
+  DeepDive,
+  Metric,
+  Role,
+  Summary,
+  Task,
+  TodayData,
+  Team,
+  User,
+  WorkApp,
+} from "./types";
+
+const { Header, Sider, Content } = Layout;
+const roleLabel = {
+  OPERATOR: "业务专员",
+  MANAGER: "组长",
+  SUPER_ADMIN: "超级管理员",
+};
+const iconMap: Record<string, React.ReactNode> = {
+  PictureOutlined: <PictureOutlined />,
+  MessageOutlined: <MessageOutlined />,
+  ThunderboltOutlined: <ThunderboltOutlined />,
+};
+
+function useWorkspace() {
+  const [loading, setLoading] = useState(true);
+  const [refreshing,setRefreshing]=useState(false);
+  const [error, setError] = useState("");
+  const [user, setUser] = useState<User>();
+  const [apps, setApps] = useState<WorkApp[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [metrics, setMetrics] = useState<Metric[]>([]);
+  const [summary, setSummary] = useState<Summary>();
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [members, setMembers] = useState<User[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [dailyGoals,setDailyGoals]=useState<DailyGoal[]>([]);
+  const [today,setToday]=useState<TodayData>();
+  const [lastUpdated,setLastUpdated]=useState<string>();
+  const refreshLive=async()=>{
+    setRefreshing(true);
+    try {
+      const [s,td,dg,t]=await Promise.all([
+        api<Summary>("/metrics/summary"),
+        api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
+        api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
+        api<Task[]>("/tasks"),
+      ]);
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);setLastUpdated(new Date().toISOString());
+    } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
+  };
+  const reload = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [u, a, g, m, s, t, ms, ts, dg, td] = await Promise.all([
+        api<User>("/me"),
+        api<WorkApp[]>("/apps"),
+        api<Goal[]>("/goals?month=all"),
+        api<Metric[]>("/metric-definitions"),
+        api<Summary>("/metrics/summary"),
+        api<Task[]>("/tasks"),
+        api<User[]>("/members"),
+        api<Team[]>("/teams"),
+        api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
+        api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
+      ]);
+      setUser(u);
+      setApps(a);
+      setGoals(g);
+      setMetrics(m);
+      setSummary(s);
+      setTasks(t);
+      setMembers(ms);
+      setTeams(ts);
+      setDailyGoals(dg);
+      setToday(td);
+      setLastUpdated(new Date().toISOString());
+    } catch {
+      setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    reload();
+  }, []);
+  useEffect(()=>{
+    const timer=window.setInterval(()=>void refreshLive(),5*60_000);
+    const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive();};
+    document.addEventListener('visibilitychange',onVisibility);
+    return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);};
+  },[]);
+  return {
+    loading,
+    error,
+    user,
+    apps,
+    goals,
+    metrics,
+    summary,
+    tasks,
+    members,
+    teams,
+    dailyGoals,
+    today,
+    refreshing,
+    lastUpdated,
+    refreshLive,
+    reload,
+  };
+}
+
+function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
+  const nav = useNavigate();
+  const [deepOpen,setDeepOpen]=useState(false);
+  const [deepLoading,setDeepLoading]=useState(false);
+  const [deepMode,setDeepMode]=useState<'OVERVIEW'|'DISPATCH'|'DEAL'>('OVERVIEW');
+  const [deepData,setDeepData]=useState<DeepDive>();
+  const [deepError,setDeepError]=useState('');
+  const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${dayjs().format('YYYY-MM')}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
+  const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
+  const visibleGoals =
+    data.user?.role === "SUPER_ADMIN"
+      ? data.goals.filter((g) => g.scope === "TEAM")
+      : data.goals;
+  const relevant = visibleGoals
+    .map((g) => ({
+      ...g,
+      current: data.summary?.values[g.metricCode] ?? 0,
+      metric: metricMap[g.metricCode],
+    }))
+    .filter((g) => g.metric);
+  const dailyGoal=data.dailyGoals.find((goal)=>goal.userId===data.user?.id);
+  const todayValid=data.today?.personal.values.valid_leads??0;
+  const todayTarget=dailyGoal?.target??0;
+  const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
+  return (
+    <div className="page home-page">
+      <section className="welcome">
+        <div>
+          <Typography.Text className="eyebrow">
+            {roleLabel[data.user!.role]}
+          </Typography.Text>
+          <Typography.Title level={1}>
+            早上好，{data.user!.name}
+          </Typography.Title>
+          <Typography.Paragraph>
+            今天也从清晰的目标开始，把好工具变成好结果。
+          </Typography.Paragraph>
+        </div>
+        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button><Typography.Text>更新于 {data.lastUpdated?dayjs(data.lastUpdated).format('HH:mm'):'--'}</Typography.Text></div>
+      </section>
+      <Row gutter={[18, 18]}>
+        {data.user!.role !== "OPERATOR" && (
+          <Col xs={24} lg={16}>
+            <Card
+              className="panel overview-card"
+              title="团队经营概览"
+              extra={
+                <Space><Button type="link" onClick={()=>void openDeep()}>查看深层数据 →</Button><Tag
+                  color={
+                    data.summary?.syncStatus === "SUCCESS" ? "green" : "gold"
+                  }
+                >
+                  {data.summary?.source === "CRM_GATEWAY"
+                    ? "CRM 数据网关"
+                    : "CRM 模拟数据"}
+                </Tag></Space>
+              }
+            >
+              <Row gutter={16}>
+                {[
+                  ["总客户", data.summary?.values.total_customers, "人"],
+                  ["有效客户", data.summary?.values.valid_leads, "人"],
+                  ["派单客户", data.summary?.values.dispatch_customers, "人"],
+                  ["有效率", data.summary?.values.valid_rate, "%"],
+                  ["派单率", data.summary?.values.dispatch_rate, "%"],
+                  ["成交金额", data.summary?.values.gmv, "元"],
+                ].map(([n, v, u]) => (
+                  <Col xs={12} md={8} key={String(n)} className="overview-stat">
+                    <Statistic title={n} value={Number(v ?? 0)} suffix={u} />
+                  </Col>
+                ))}
+              </Row>
+              {data.summary?.warning && (
+                <Typography.Text type="warning">
+                  {data.summary.warning}
+                </Typography.Text>
+              )}
+            </Card>
+          </Col>
+        )}
+        <Col xs={24} lg={data.user!.role === "OPERATOR" ? 24 : 8}>
+          <Card className="panel soft-purple reminder-card" title="今日提醒">
+            <Typography.Title level={2}>
+              {data.tasks.filter((t) => t.status !== "DONE").length}
+            </Typography.Title>
+            <Typography.Text>项任务等待处理</Typography.Text>
+            <Button type="link" onClick={() => nav("/tasks")}>
+              查看任务 →
+            </Button>
+          </Card>
+        </Col>
+      </Row>
+      <div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日新增有效客资实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
+      <Row gutter={[18,18]}>
+        <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={92} strokeWidth={9} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
+        {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
+      </Row>
+      <div className="section-title">
+        <div>
+          <Typography.Title level={3}>常用工具</Typography.Title>
+          <Typography.Text type="secondary">
+            按你的身份和团队展示
+          </Typography.Text>
+        </div>
+        <Button onClick={() => nav("/apps")}>全部应用</Button>
+      </div>
+      <Row gutter={[18, 18]}>
+        {data.apps.map((app) => (
+          <Col xs={24} sm={12} lg={8} key={app.id}>
+            <Card
+              hoverable
+              className="app-card"
+              onClick={() =>
+                app.openMode === "NEW_TAB"
+                  ? window.open(app.url, "_blank")
+                  : nav(`/apps/${app.id}`)
+              }
+            >
+              <div className="app-icon">
+                {iconMap[app.icon] ?? <AppstoreOutlined />}
+              </div>
+              <Typography.Title level={4}>{app.name}</Typography.Title>
+              <Typography.Paragraph type="secondary">
+                {app.description}
+              </Typography.Paragraph>
+              <Tag>
+                {app.openMode === "EMBED" ? "工作台内打开" : "新标签页"}
+              </Tag>
+            </Card>
+          </Col>
+        ))}
+      </Row>
+      <Drawer title="团队经营深层数据" open={deepOpen} onClose={()=>setDeepOpen(false)} width={760}>
+        <Spin spinning={deepLoading}>
+          {deepError?<Typography.Text type="danger">{deepError}</Typography.Text>:<>
+            <Segmented block value={deepMode} onChange={(value)=>setDeepMode(value as typeof deepMode)} options={[{label:'成交概览',value:'OVERVIEW'},{label:'派单项目占比',value:'DISPATCH'},{label:'成交项目',value:'DEAL'}]} />
+            <Typography.Paragraph type="secondary" style={{marginTop:14}}>统计当前月份客户；同一客户派单多个项目时，只归入最早派单的项目。</Typography.Paragraph>
+            {deepMode==='OVERVIEW'&&<Row gutter={[12,12]}>{[['成交订单',deepData?.deal_orders,'单'],['成交客户',deepData?.deal_customers,'人'],['成交金额',deepData?.gmv,'元'],['平均客单价',deepData?.average_order_value,'元']].map(([name,value,unit])=><Col span={12} key={String(name)}><Card size="small"><Statistic title={name} value={Number(value??0)} suffix={unit} precision={name==='成交金额'||name==='平均客单价'?2:0}/></Card></Col>)}</Row>}
+            {deepMode==='DISPATCH'&&<Table rowKey="name" size="small" pagination={false} dataSource={deepData?.dispatch_projects??[]} columns={[{title:'首次派单项目',dataIndex:'name'},{title:'派单客户',dataIndex:'dispatch_customers',render:(value:number)=>`${value}人`},{title:'占比',dataIndex:'share',render:(value:number)=><div style={{minWidth:130}}><Progress percent={value} size="small"/></div>},{title:'成交客户',dataIndex:'deal_customers'},{title:'成交订单',dataIndex:'deal_orders'},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
+            {deepMode==='DEAL'&&<Table rowKey="name" size="small" pagination={false} dataSource={deepData?.deal_projects??[]} columns={[{title:'成交项目',dataIndex:'name'},{title:'成交客户',dataIndex:'deal_customers',render:(value:number)=>`${value}人`},{title:'成交订单',dataIndex:'deal_orders',render:(value:number)=>`${value}单`},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
+          </>}
+        </Spin>
+      </Drawer>
+      <div className="section-title">
+        <Typography.Title level={3}>本月目标</Typography.Title>
+        <Typography.Text type="secondary">
+          目标按日跟踪，及时看见差距
+        </Typography.Text>
+      </div>
+      <Row gutter={[18, 18]}>
+        {relevant.map((g) => {
+          const p = Math.min(100, Math.round((g.current / g.target) * 100));
+          return (
+            <Col xs={24} md={12} key={g.id}>
+              <Card className="goal-card">
+                <Flex justify="space-between">
+                  <div>
+                    <Typography.Text type="secondary">
+                      {g.metric.name}
+                    </Typography.Text>
+                    <Typography.Title level={3}>
+                      {g.current.toLocaleString()} / {g.target.toLocaleString()}{" "}
+                      {g.metric.unit}
+                    </Typography.Title>
+                  </div>
+                  <Typography.Title level={3}>{p}%</Typography.Title>
+                </Flex>
+                <Progress percent={p} showInfo={false} />
+                <Typography.Text type="secondary">
+                  距离目标还差{" "}
+                  {Math.max(0, g.target - g.current).toLocaleString()}{" "}
+                  {g.metric.unit}
+                </Typography.Text>
+              </Card>
+            </Col>
+          );
+        })}
+      </Row>
+    </div>
+  );
+}
+
+function AppsPage({ apps }: { apps: WorkApp[] }) {
+  const nav = useNavigate();
+  return (
+    <div className="page">
+      <Typography.Title level={2}>应用中心</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        所有工具独立升级，工作台统一入口与权限。
+      </Typography.Paragraph>
+      <Row gutter={[18, 18]}>
+        {apps.map((a) => (
+          <Col xs={24} md={8} key={a.id}>
+            <Card
+              hoverable
+              className="app-card"
+              onClick={() =>
+                a.openMode === "EMBED"
+                  ? nav(`/apps/${a.id}`)
+                  : window.open(a.url, "_blank")
+              }
+            >
+              <div className="app-icon">{iconMap[a.icon]}</div>
+              <Typography.Title level={4}>{a.name}</Typography.Title>
+              <Typography.Paragraph>{a.description}</Typography.Paragraph>
+              <Tag color={a.openMode === "EMBED" ? "purple" : "default"}>
+                {a.openMode === "EMBED" ? "内嵌" : "新窗口"}
+              </Tag>
+            </Card>
+          </Col>
+        ))}
+      </Row>
+    </div>
+  );
+}
+function EmbeddedApp({ apps }: { apps: WorkApp[] }) {
+  const { id } = useParams();
+  const app = apps.find((a) => a.id === id);
+  const [warn, setWarn] = useState(false);
+  if (!app) return <Empty />;
+  return (
+    <div className="embed-page">
+      <div className="embed-bar">
+        <div>
+          <Typography.Title level={4}>{app.name}</Typography.Title>
+          <Typography.Text type="secondary">
+            独立应用 · 保持单独升级
+          </Typography.Text>
+        </div>
+        <Space>
+          <Button onClick={() => setWarn(true)}>无法显示？</Button>
+          <Button type="primary" onClick={() => window.open(app.url, "_blank")}>
+            新页面打开
+          </Button>
+        </Space>
+      </div>
+      <iframe title={app.name} src={app.url} />
+      <Modal
+        open={warn}
+        onCancel={() => setWarn(false)}
+        onOk={() => window.open(app.url, "_blank")}
+        okText="新页面打开"
+        cancelText="取消"
+        title="应用无法内嵌？"
+      >
+        <p>
+          部分旧系统会禁止被其他网页嵌入。这不影响工具本身，先使用新页面打开；后续升级模板时再接入统一外壳。
+        </p>
+      </Modal>
+    </div>
+  );
+}
+function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
+  const [msg, ctx] = message.useMessage();
+  const [open, setOpen] = useState(false);
+  const [form] = Form.useForm();
+  const submit = async (id: string) => {
+    await api(`/tasks/${id}/submit`, { method: "PATCH" });
+    msg.success("任务状态已更新");
+    data.reload();
+  };
+  const approve = async (id: string) => {
+    await api(`/tasks/${id}/approve`, { method: "PATCH" });
+    msg.success("已验收");
+    data.reload();
+  };
+  const create = async () => {
+    const v = await form.validateFields();
+    await api("/tasks", {
+      method: "POST",
+      body: JSON.stringify({ ...v, dueAt: v.dueAt.toISOString() }),
+    });
+    msg.success("任务已派发");
+    setOpen(false);
+    form.resetFields();
+    data.reload();
+  };
+  return (
+    <div className="page">
+      {ctx}
+      <Flex justify="space-between" align="center">
+        <div>
+          <Typography.Title level={2}>目标与任务</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            任务可直接完成，也可提交后由管理者验收。
+          </Typography.Paragraph>
+        </div>
+        {data.user?.role !== "OPERATOR" && (
+          <Button type="primary" onClick={() => setOpen(true)}>
+            派发任务
+          </Button>
+        )}
+      </Flex>
+      <Table
+        rowKey="id"
+        dataSource={data.tasks}
+        pagination={false}
+        columns={[
+          {
+            title: "任务",
+            dataIndex: "title",
+            render: (v, record) => (
+              <div>
+                <b>{v}</b>
+                <br />
+                <Typography.Text type="secondary">
+                  {record.description}
+                </Typography.Text>
+              </div>
+            ),
+          },
+          {
+            title: "截止时间",
+            dataIndex: "dueAt",
+            render: (v) => new Date(v).toLocaleString("zh-CN"),
+          },
+          {
+            title: "状态",
+            dataIndex: "status",
+            render: (v) => (
+              <Tag
+                color={
+                  v === "DONE" ? "green" : v === "SUBMITTED" ? "blue" : "orange"
+                }
+              >
+                {v === "TODO"
+                  ? "待完成"
+                  : v === "SUBMITTED"
+                    ? "待验收"
+                    : "已完成"}
+              </Tag>
+            ),
+          },
+          {
+            title: "操作",
+            render: (_, r) => (
+              <Space>
+                {r.status === "TODO" && r.assigneeId === data.user?.id && (
+                  <Button type="primary" onClick={() => submit(r.id)}>
+                    {r.requiresApproval ? "提交验收" : "完成"}
+                  </Button>
+                )}
+                {r.status === "SUBMITTED" && data.user?.role !== "OPERATOR" && (
+                  <Button onClick={() => approve(r.id)}>验收通过</Button>
+                )}
+              </Space>
+            ),
+          },
+        ]}
+      />
+      <Modal
+        title="派发新任务"
+        open={open}
+        onCancel={() => setOpen(false)}
+        onOk={create}
+        okText="确认派发"
+      >
+        <Form form={form} layout="vertical">
+          <Form.Item
+            label="任务名称"
+            name="title"
+            rules={[{ required: true, message: "请输入任务名称" }]}
+          >
+            <Input />
+          </Form.Item>
+          <Form.Item label="任务说明" name="description">
+            <Input.TextArea rows={3} />
+          </Form.Item>
+          <Form.Item
+            label="执行人"
+            name="assigneeId"
+            rules={[{ required: true, message: "请选择执行人" }]}
+          >
+            <Select
+              options={data.members
+                .filter((m) => m.role === "OPERATOR" || m.role === "MANAGER")
+                .map((m) => ({ label: m.name, value: m.id }))}
+            />
+          </Form.Item>
+          <Form.Item
+            label="截止时间"
+            name="dueAt"
+            rules={[{ required: true, message: "请选择截止时间" }]}
+          >
+            <DatePicker showTime style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item
+            label="完成后需要验收"
+            name="requiresApproval"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}
+function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
+  const [open, setOpen] = useState<"team" | "member">();
+  const [resetting, setResetting] = useState<User>();
+  const [editing, setEditing] = useState<User>();
+  const [deletingMember, setDeletingMember] = useState<User>();
+  const [deletingTeam, setDeletingTeam] = useState<Team>();
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [form] = Form.useForm();
+  const [resetForm] = Form.useForm();
+  const [editForm] = Form.useForm();
+  const [msg, ctx] = message.useMessage();
+  const create = async () => {
+    try {
+      const v = await form.validateFields();
+      await api(open === "team" ? "/admin/teams" : "/admin/members", {
+        method: "POST",
+        body: JSON.stringify(v),
+      });
+      msg.success(open === "team" ? "团队已创建" : "成员已创建");
+      setOpen(undefined);
+      form.resetFields();
+      data.reload();
+    } catch (error) {
+      const code=error instanceof Error ? error.message : '';
+      msg.error(code.includes('DUPLICATE_CRM_EMPLOYEE_ID') ? 'CRM员工ID已被其他正常账号绑定' : code.includes('INVALID_OR_DUPLICATE_USERNAME') ? '登录账号已存在' : '保存失败，请检查填写内容');
+    }
+  };
+  const toggle = async (m: User) => {
+    await api(`/admin/members/${m.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ active: !m.active }),
+    });
+    msg.success(m.active ? "成员已停用" : "成员已启用");
+    data.reload();
+  };
+  const resetPassword = async () => {
+    const values = await resetForm.validateFields();
+    await api(`/admin/members/${resetting!.id}/reset-password`, { method: "POST", body: JSON.stringify(values) });
+    msg.success("密码已重置，成员下次登录后需修改密码");
+    setResetting(undefined); resetForm.resetFields();
+  };
+  const openEdit = (member: User) => {
+    setEditing(member);
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined });
+  };
+  const saveEdit = async () => {
+    if (!editing) return;
+    try {
+      const values = await editForm.validateFields();
+      await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(values) });
+      msg.success("成员资料已更新");
+      setEditing(undefined);
+      await data.reload();
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      msg.error(code.includes("TEAM_MANAGER_EXISTS") ? "该团队已经有组长，每个团队只能设置一名组长" : code.includes("MANAGER_TEAM_REQUIRED") ? "组长必须选择所属团队" : code.includes("DUPLICATE_CRM_EMPLOYEE_ID") ? "CRM员工ID已被其他正常账号绑定" : code.includes("DUPLICATE_USERNAME") ? "登录账号已存在" : "资料修改失败，请检查填写内容");
+    }
+  };
+  const confirmDeleteMember = async () => {
+    if (!deletingMember) return;
+    setDeleteLoading(true);
+    try {
+      await api(`/admin/members/${deletingMember.id}`, { method: "DELETE" });
+      msg.success(`成员“${deletingMember.name}”已删除`);
+      setDeletingMember(undefined);
+      await data.reload();
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      msg.error(code.includes("CANNOT_DELETE") ? "超级管理员账号不能删除" : "成员删除失败，请稍后重试");
+    } finally { setDeleteLoading(false); }
+  };
+  const confirmDeleteTeam = async () => {
+    if (!deletingTeam) return;
+    setDeleteLoading(true);
+    try {
+      await api(`/admin/teams/${deletingTeam.id}`, { method: "DELETE" });
+      msg.success(`团队“${deletingTeam.name}”已删除`);
+      setDeletingTeam(undefined);
+      await data.reload();
+    } catch (error) {
+      msg.error(error instanceof Error && error.message.includes("TEAM_NOT_EMPTY") ? "团队内还有成员，请先转移或删除成员" : "团队删除失败，请稍后重试");
+    } finally { setDeleteLoading(false); }
+  };
+  const teamName = (id: string | null) =>
+    data.teams.find((t) => t.id === id)?.name ?? "全公司";
+  return (
+    <div className="page">
+      {ctx}
+      <Flex justify="space-between" align="center">
+        <div>
+          <Typography.Title level={2}>团队管理</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            当前账号只展示权限范围内的团队成员。
+          </Typography.Paragraph>
+        </div>
+        {data.user?.role === "SUPER_ADMIN" && (
+          <Space>
+            <Button onClick={() => setOpen("team")}>新增团队</Button>
+            <Button type="primary" onClick={() => setOpen("member")}>
+              新增成员
+            </Button>
+          </Space>
+        )}
+      </Flex>
+      <Row gutter={[16, 16]} className="team-summary">
+        {data.teams.map((t) => (
+          <Col xs={24} md={8} key={t.id}>
+            <Card extra={data.user?.role==='SUPER_ADMIN'?<Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button>:undefined}>
+              <Statistic
+                title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{data.members.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
+                value={
+                  data.members.filter((m) => m.teamId === t.id && m.active)
+                    .length
+                }
+                suffix="人"
+              />
+            </Card>
+          </Col>
+        ))}
+      </Row>
+      <Table
+        rowKey="id"
+        dataSource={data.members}
+        pagination={false}
+        columns={[
+          { title: "成员", dataIndex: "name" },
+          { title: "登录账号", dataIndex: "username" },
+          {
+            title: "身份",
+            dataIndex: "role",
+            render: (v) => <Tag>{roleLabel[v as keyof typeof roleLabel]}</Tag>,
+          },
+          { title: "团队", dataIndex: "teamId", render: teamName },
+          {
+            title: "状态",
+            dataIndex: "active",
+            render: (v) => (
+              <Tag color={v ? "green" : "red"}>{v ? "正常" : "停用"}</Tag>
+            ),
+          },
+          ...(data.user?.role === "SUPER_ADMIN"
+            ? [
+                {
+                  title: "操作",
+                  render: (_: unknown, m: User) => (
+                    <Space><Button disabled={m.role==='SUPER_ADMIN'} onClick={() => openEdit(m)}>编辑资料</Button><Button onClick={() => setResetting(m)}>重置密码</Button><Button
+                      danger={m.active}
+                      disabled={m.id === "u-admin"}
+                      onClick={() => toggle(m)}
+                    >
+                      {m.active ? "停用" : "启用"}
+                    </Button>{m.id===data.user?.id||m.role==='SUPER_ADMIN'?<Typography.Text type="secondary">当前超管不可删除</Typography.Text>:<Button danger type="link" onClick={()=>setDeletingMember(m)}>删除</Button>}</Space>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <Modal
+        title={open === "team" ? "新增团队" : "新增成员"}
+        open={!!open}
+        onCancel={() => setOpen(undefined)}
+        onOk={create}
+        okText="保存"
+      >
+        <Form form={form} layout="vertical">
+          <Form.Item
+            label={open === "team" ? "团队名称" : "成员姓名"}
+            name="name"
+            rules={[{ required: true }]}
+          >
+            <Input />
+          </Form.Item>
+          {open === "member" && (
+            <>
+              <Form.Item
+                label="登录账号"
+                name="username"
+                extra="员工使用该账号登录工作台"
+                rules={[{ required: true, message: "请输入登录账号" }]}
+              >
+                <Input placeholder="例如 zhangsan" />
+              </Form.Item>
+              <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据">
+                <Input placeholder="例如 1836329200961851392" />
+              </Form.Item>
+              <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工首次登录后必须修改">
+                <Input.Password />
+              </Form.Item>
+              <Form.Item label="身份" name="role" initialValue="OPERATOR">
+                <Select
+                  options={Object.entries(roleLabel).map(([value, label]) => ({
+                    value,
+                    label,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item label="所属团队" name="teamId">
+                <Select
+                  allowClear
+                  options={data.teams.map((t) => ({
+                    label: t.name,
+                    value: t.id,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item
+                label="立即启用"
+                name="active"
+                initialValue
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+            </>
+          )}
+        </Form>
+      </Modal>
+      <Modal title={`重置密码·${resetting?.name ?? ""}`} open={!!resetting} onCancel={() => setResetting(undefined)} onOk={resetPassword} okText="确认重置">
+        <Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
+      </Modal>
+      <Modal title={`编辑成员·${editing?.name ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={saveEdit} okText="保存修改">
+        <Form form={editForm} layout="vertical">
+          <Form.Item label="成员姓名" name="name" rules={[{required:true,message:"请输入成员姓名"}]}><Input /></Form.Item>
+          <Form.Item label="登录账号" name="username" rules={[{required:true,message:"请输入登录账号"}]}><Input /></Form.Item>
+          <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据"><Input /></Form.Item>
+          <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
+          <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
+          <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text>
+        </Form>
+      </Modal>
+      <Modal title={`删除成员“${deletingMember?.name ?? ""}”？`} open={!!deletingMember} okText="确认删除" okButtonProps={{ danger: true, loading: deleteLoading }} cancelText="取消" onCancel={() => !deleteLoading && setDeletingMember(undefined)} onOk={confirmDeleteMember}>
+        删除后，该成员的个人目标和相关任务也会删除，绑定的 CRM 员工ID将被释放。此操作不可撤销。
+      </Modal>
+      <Modal title={`删除团队“${deletingTeam?.name ?? ""}”？`} open={!!deletingTeam} okText="确认删除" okButtonProps={{ danger: true, loading: deleteLoading }} cancelText="取消" onCancel={() => !deleteLoading && setDeletingTeam(undefined)} onOk={confirmDeleteTeam}>
+        仅空团队可以删除；团队内仍有成员时，系统会阻止删除并给出提示。
+      </Modal>
+    </div>
+  );
+}
+function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
+  const [kind, setKind] = useState<"metric" | "goal">();
+  const [deletingGoal,setDeletingGoal]=useState<Goal>();
+  const [goalDeleteLoading,setGoalDeleteLoading]=useState(false);
+  const [dailyOpen,setDailyOpen]=useState(false);
+  const [dailyMode,setDailyMode]=useState<'DATE'|'LONG_TERM'>('DATE');
+  const [dailyForm]=Form.useForm();
+  const [goalView,setGoalView]=useState<'ALL'|'USER'|'TEAM'>('ALL');
+  const [goalMonth,setGoalMonth]=useState<string>('all');
+  const [goalMetric,setGoalMetric]=useState<string>('all');
+  const [form] = Form.useForm();
+  const [msg, ctx] = message.useMessage();
+  const create = async () => {
+    const v = await form.validateFields();
+    if (v.month?.format) v.month = v.month.format("YYYY-MM");
+    await api(
+      kind === "metric" ? "/admin/metric-definitions" : "/admin/goals",
+      { method: "POST", body: JSON.stringify(v) },
+    );
+    msg.success(kind === "metric" ? "指标已创建" : "批量目标已保存");
+    setKind(undefined);
+    form.resetFields();
+    data.reload();
+  };
+  const metricName = (code: string) =>
+    data.metrics.find((m) => m.code === code)?.name ?? code;
+  const targetName = (g: Goal) =>
+    g.scope === "TEAM"
+      ? (data.teams.find((t) => t.id === g.teamId)?.name ?? "团队")
+      : (data.members.find((m) => m.id === g.userId)?.name ?? "成员");
+  const visibleGoals=data.goals.filter((goal)=>(goalView==='ALL'||goal.scope===goalView)&&(goalMonth==='all'||goal.month===goalMonth)&&(goalMetric==='all'||goal.metricCode===goalMetric));
+  const totalValid=visibleGoals.filter((goal)=>goal.metricCode==='valid_leads').reduce((sum,goal)=>sum+goal.target,0);
+  const totalGmv=visibleGoals.filter((goal)=>goal.metricCode==='gmv').reduce((sum,goal)=>sum+goal.target,0);
+  const confirmDeleteGoal=async()=>{
+    if(!deletingGoal)return;
+    setGoalDeleteLoading(true);
+    try{await api(`/admin/goals/${deletingGoal.id}`,{method:'DELETE'});msg.success('目标已删除');setDeletingGoal(undefined);await data.reload();}
+    catch{msg.error('目标删除失败，请稍后重试');}
+    finally{setGoalDeleteLoading(false);}
+  };
+  const saveDailyGoals=async()=>{const values=await dailyForm.validateFields();await api('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':values.date.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日客资目标已保存':'当日客资目标已保存');setDailyOpen(false);dailyForm.resetFields();await data.reload();};
+  const dailyMembers=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(data.user?.role==='SUPER_ADMIN'||member.teamId===data.user?.teamId));
+  return (
+    <div className="page">
+      {ctx}
+      <Flex justify="space-between" align="center">
+        <div>
+          <Typography.Title level={2}>指标与目标</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            指标绑定CRM字段，目标按月配置到团队或个人。
+          </Typography.Paragraph>
+        </div>
+        {data.user?.role !== "OPERATOR" && (
+          <Space wrap>
+            <Button onClick={()=>{setDailyMode('DATE');dailyForm.setFieldsValue({date:dayjs(),targetIds:dailyMembers.map((member)=>member.id)});setDailyOpen(true);}}>设置每日目标</Button>
+            {data.user?.role === "SUPER_ADMIN"&&<>
+            <Button onClick={() => setKind("metric")}>新增指标</Button>
+            <Button type="primary" onClick={() => setKind("goal")}>
+              创建目标
+            </Button>
+            </>}
+          </Space>
+        )}
+      </Flex>
+      <Typography.Title level={4}>指标库</Typography.Title>
+      <Table
+        rowKey="id"
+        dataSource={data.metrics}
+        pagination={false}
+        columns={[
+          { title: "指标", dataIndex: "name" },
+          { title: "编码", dataIndex: "code" },
+          { title: "单位", dataIndex: "unit" },
+        ]}
+      />
+      <Typography.Title level={4} style={{marginTop:28}}>今日客资目标</Typography.Title>
+      <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`}]}/>
+      <Typography.Title level={4} style={{ marginTop: 28 }}>
+        目标管理
+      </Typography.Title>
+      <Flex gap={12} wrap="wrap" align="center" style={{marginBottom:16}}>
+        <Segmented value={goalView} onChange={(value)=>setGoalView(value as typeof goalView)} options={[{label:'全部',value:'ALL'},{label:'个人',value:'USER'},{label:'团队',value:'TEAM'}]}/>
+        <Select value={goalMonth} onChange={setGoalMonth} style={{width:150}} options={[{label:'全部月份',value:'all'},...[...new Set(data.goals.map((goal)=>goal.month))].sort().reverse().map((month)=>({label:`${month.slice(0,4)}年${Number(month.slice(5))}月`,value:month}))]}/>
+        <Select value={goalMetric} onChange={setGoalMetric} style={{width:150}} options={[{label:'全部指标',value:'all'},...data.metrics.map((metric)=>({label:metric.name,value:metric.code}))]}/>
+      </Flex>
+      <Row gutter={[16,16]} style={{marginBottom:16}}><Col xs={24} md={12}><Card><Statistic title="有效客资目标合计" value={totalValid} suffix="人"/></Card></Col><Col xs={24} md={12}><Card><Statistic title="成交金额目标合计" value={totalGmv} prefix="¥" precision={0}/></Card></Col></Row>
+      <Table
+        rowKey="id"
+        dataSource={visibleGoals}
+        pagination={{pageSize:10,showSizeChanger:true,showTotal:(total)=>`共 ${total} 条`}}
+        columns={[
+          { title: "对象", render: (_, g) => targetName(g), sorter:(a,b)=>targetName(a).localeCompare(targetName(b),'zh-CN') },
+          {
+            title: "类型",
+            dataIndex: "scope",
+            render: (v) => <Tag>{v === "TEAM" ? "团队" : "个人"}</Tag>,
+          },
+          { title: "指标", dataIndex: "metricCode", render: metricName, sorter:(a,b)=>metricName(a.metricCode).localeCompare(metricName(b.metricCode),'zh-CN') },
+          { title: "目标值", dataIndex: "target", render:(v:number)=>v.toLocaleString(), sorter:(a,b)=>a.target-b.target },
+          { title: "月份", dataIndex: "month", render: (v:string) => `${v.slice(0,4)}年${Number(v.slice(5))}月`, sorter:(a,b)=>a.month.localeCompare(b.month), defaultSortOrder:'descend' as const },
+          ...(data.user?.role==='SUPER_ADMIN'?[{title:'操作',width:90,render:(_:unknown,goal:Goal)=><Button danger type="link" onClick={()=>setDeletingGoal(goal)}>删除</Button>}]:[]),
+        ]}
+      />
+      <Modal
+        title={kind === "metric" ? "新增指标" : "创建月目标"}
+        open={!!kind}
+        width={kind === "goal" ? 720 : undefined}
+        onCancel={() => setKind(undefined)}
+        onOk={create}
+        okText="保存"
+      >
+        <Form form={form} layout="vertical">
+          {kind === "metric" ? (
+            <>
+              <Form.Item
+                label="指标名称"
+                name="name"
+                rules={[{ required: true }]}
+              >
+                <Input />
+              </Form.Item>
+              <Form.Item
+                label="指标编码"
+                name="code"
+                rules={[{ required: true, pattern: /^[a-z][a-z0-9_]*$/ }]}
+              >
+                <Input placeholder="例如 valid_customers" />
+              </Form.Item>
+              <Form.Item label="单位" name="unit" rules={[{ required: true }]}>
+                <Input placeholder="人、元、单" />
+              </Form.Item>
+              <Form.Item label="CRM字段" name="crmField">
+                <Input />
+              </Form.Item>
+            </>
+          ) : (
+            <>
+              <Form.Item label="月份" name="month" rules={[{ required: true }]}>
+                <DatePicker picker="month" format="YYYY年MM月" placeholder="请选择月份" style={{ width: "100%" }} />
+              </Form.Item>
+              <Form.Item label="目标类型" name="scope" initialValue="TEAM">
+                <Select
+                  options={[
+                    { label: "团队目标", value: "TEAM" },
+                    { label: "个人目标", value: "USER" },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(a, b) => a.scope !== b.scope}>
+                {({ getFieldValue }) =>
+                  getFieldValue("scope") === "USER" ? (
+                    <Form.Item
+                      label="选择成员（可多选）"
+                      name="targetIds"
+                      rules={[{ required: true }]}
+                    >
+                      <Select mode="multiple" maxTagCount="responsive" placeholder="选择一个或多个已注册账号"
+                        options={data.members.filter((m)=>m.active).map((m) => ({
+                          label: `${m.name}（${m.username}）`,
+                          value: m.id,
+                        }))}
+                      />
+                    </Form.Item>
+                  ) : (
+                    <Form.Item
+                      label="选择团队（可多选）"
+                      name="targetIds"
+                      rules={[{ required: true }]}
+                    >
+                      <Select mode="multiple" maxTagCount="responsive"
+                        options={data.teams.map((t) => ({
+                          label: t.name,
+                          value: t.id,
+                        }))}
+                      />
+                    </Form.Item>
+                  )
+                }
+              </Form.Item>
+              <Form.List name="metricTargets" initialValue={[{}]}>
+                {(fields,{add,remove})=><><Typography.Text strong>指标与目标值（可添加多项）</Typography.Text>{fields.map((field,index)=><Row gutter={12} key={field.key} style={{marginTop:12}}><Col span={11}><Form.Item name={[field.name,'metricCode']} rules={[{required:true,message:'请选择指标'}]}><Select placeholder="选择指标" options={data.metrics.map((m)=>({label:m.name,value:m.code}))}/></Form.Item></Col><Col span={10}><Form.Item name={[field.name,'target']} rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} placeholder="目标值" style={{width:'100%'}}/></Form.Item></Col><Col span={3}><Button danger disabled={fields.length===1} onClick={()=>remove(field.name)}>删除</Button></Col></Row>)}<Button type="dashed" block onClick={()=>add()}>＋ 添加指标</Button></>}
+              </Form.List>
+            </>
+          )}
+        </Form>
+      </Modal>
+      <Modal title="批量设置每日客资目标" open={dailyOpen} onCancel={()=>setDailyOpen(false)} onOk={saveDailyGoals} okText="保存目标">
+        <Form form={dailyForm} layout="vertical"><Form.Item label="生效方式"><Segmented block value={dailyMode} onChange={(value)=>setDailyMode(value as typeof dailyMode)} options={[{label:'指定日期',value:'DATE'},{label:'长期每日',value:'LONG_TERM'}]}/></Form.Item>{dailyMode==='DATE'&&<Form.Item label="日期" name="date" rules={[{required:true}]}><DatePicker format="YYYY年MM月DD日" style={{width:'100%'}}/></Form.Item>}<Form.Item label="选择成员（可多选）" name="targetIds" rules={[{required:true,message:'请选择成员'}]}><Select mode="multiple" maxTagCount="responsive" options={dailyMembers.map((member)=>({label:`${member.name}（${member.username}）`,value:member.id}))}/></Form.Item><Form.Item label="每人每日有效客资目标" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item></Form>
+      </Modal>
+      <Modal title="确认删除这条目标？" open={!!deletingGoal} okText="确认删除" okButtonProps={{danger:true,loading:goalDeleteLoading}} cancelText="取消" onCancel={()=>!goalDeleteLoading&&setDeletingGoal(undefined)} onOk={confirmDeleteGoal}>
+        {deletingGoal&&`${targetName(deletingGoal)} · ${metricName(deletingGoal.metricCode)} · ${deletingGoal.target.toLocaleString()}`}<br/><Typography.Text type="secondary">删除后无法恢复。</Typography.Text>
+      </Modal>
+    </div>
+  );
+}
+function AppsAdminPage({
+  reloadWorkspace,
+}: {
+  reloadWorkspace: () => Promise<void>;
+}) {
+  const [items, setItems] = useState<WorkApp[]>([]);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<WorkApp>();
+  const [form] = Form.useForm();
+  const [msg, ctx] = message.useMessage();
+  const load = async () => setItems(await api<WorkApp[]>("/admin/apps"));
+  useEffect(() => {
+    load();
+  }, []);
+  const show = (item?: WorkApp) => {
+    setEditing(item);
+    form.setFieldsValue(
+      item ?? {
+        openMode: "EMBED",
+        roles: ["OPERATOR", "MANAGER", "SUPER_ADMIN"],
+        teamIds: [],
+        sort: items.length + 1,
+        enabled: true,
+        icon: "AppstoreOutlined",
+      },
+    );
+    setOpen(true);
+  };
+  const save = async () => {
+    const values = await form.validateFields();
+    await api(editing ? `/admin/apps/${editing.id}` : "/admin/apps", {
+      method: editing ? "PATCH" : "POST",
+      body: JSON.stringify(values),
+    });
+    msg.success(editing ? "应用已更新" : "应用已添加");
+    setOpen(false);
+    setEditing(undefined);
+    form.resetFields();
+    await load();
+    await reloadWorkspace();
+  };
+  const toggle = async (item: WorkApp) => {
+    await api(`/admin/apps/${item.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !item.enabled }),
+    });
+    msg.success(item.enabled ? "应用已停用" : "应用已启用");
+    await load();
+    await reloadWorkspace();
+  };
+  return (
+    <div className="page">
+      {ctx}
+      <Flex justify="space-between" align="center">
+        <div>
+          <Typography.Title level={2}>应用管理</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            新增工具、设置打开方式，并按身份或团队控制可见范围。
+          </Typography.Paragraph>
+        </div>
+        <Button type="primary" onClick={() => show()}>
+          添加应用
+        </Button>
+      </Flex>
+      <Table
+        rowKey="id"
+        dataSource={items}
+        pagination={false}
+        columns={[
+          { title: "排序", dataIndex: "sort", width: 70 },
+          {
+            title: "应用",
+            render: (_, r) => (
+              <div>
+                <b>{r.name}</b>
+                <br />
+                <Typography.Text type="secondary">{r.url}</Typography.Text>
+              </div>
+            ),
+          },
+          {
+            title: "打开方式",
+            dataIndex: "openMode",
+            render: (v) => <Tag>{v === "EMBED" ? "工作台内" : "新标签页"}</Tag>,
+          },
+          {
+            title: "可见身份",
+            dataIndex: "roles",
+            render: (v: Role[]) =>
+              v.map((x) => <Tag key={x}>{roleLabel[x]}</Tag>),
+          },
+          {
+            title: "状态",
+            dataIndex: "enabled",
+            render: (v) => (
+              <Tag color={v ? "green" : "default"}>
+                {v ? "已启用" : "已停用"}
+              </Tag>
+            ),
+          },
+          {
+            title: "操作",
+            render: (_, r) => (
+              <Space>
+                <Button onClick={() => show(r)}>编辑</Button>
+                <Button danger={r.enabled} onClick={() => toggle(r)}>
+                  {r.enabled ? "停用" : "启用"}
+                </Button>
+              </Space>
+            ),
+          },
+        ]}
+      />
+      <Modal
+        width={680}
+        title={editing ? "编辑应用" : "添加应用"}
+        open={open}
+        onCancel={() => setOpen(false)}
+        onOk={save}
+        okText="保存"
+      >
+        <Form form={form} layout="vertical">
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                label="应用名称"
+                name="name"
+                rules={[{ required: true, message: "请输入应用名称" }]}
+              >
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="图标" name="icon">
+                <Select
+                  options={[
+                    "AppstoreOutlined",
+                    "PictureOutlined",
+                    "MessageOutlined",
+                    "ThunderboltOutlined",
+                  ].map((v) => ({ label: v, value: v }))}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item
+            label="网页地址"
+            name="url"
+            rules={[
+              { required: true, message: "请输入网页地址" },
+              { type: "url", message: "请输入完整的 http 或 https 地址" },
+            ]}
+          >
+            <Input placeholder="https://" />
+          </Form.Item>
+          <Form.Item label="简介" name="description">
+            <Input.TextArea rows={2} />
+          </Form.Item>
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item label="打开方式" name="openMode">
+                <Select
+                  options={[
+                    { label: "工作台内打开", value: "EMBED" },
+                    { label: "新标签页", value: "NEW_TAB" },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="首页排序" name="sort">
+                <InputNumber min={1} style={{ width: "100%" }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item
+            label="可见身份"
+            name="roles"
+            rules={[{ required: true, message: "至少选择一种身份" }]}
+          >
+            <Select
+              mode="multiple"
+              options={Object.entries(roleLabel).map(([value, label]) => ({
+                value,
+                label,
+              }))}
+            />
+          </Form.Item>
+          <Form.Item label="限制团队（留空代表全部团队）" name="teamIds">
+            <Select
+              mode="multiple"
+              options={[
+                { label: "增长一组", value: "team-1" },
+                { label: "增长二组", value: "team-2" },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="立即启用" name="enabled" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}
+function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {
+  return (
+    <div className="page">
+      <Typography.Title level={2}>{title}</Typography.Title>
+      <Card className="panel">
+        <Empty description={`${kind}管理界面已预留，首版数据接口已建立`} />
+      </Card>
+    </div>
+  );
+}
+
+export default function App() {
+  const data = useWorkspace();
+  const [passwordForm] = Form.useForm();
+  const [passwordMessage, passwordContext] = message.useMessage();
+  const loc = useLocation();
+  const nav = useNavigate();
+  const [mobile, setMobile] = useState(false);
+  const isAdmin = data.user?.role !== "OPERATOR";
+  const menu = useMemo(
+    () => [
+      { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
+      { key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" },
+      { key: "/tasks", icon: <CheckCircleOutlined />, label: "目标与任务" },
+      ...(isAdmin
+        ? [
+            { key: "/team", icon: <TeamOutlined />, label: "团队管理" },
+            { key: "/metrics", icon: <BarChartOutlined />, label: "指标设置" },
+          ]
+        : []),
+      ...(data.user?.role === "SUPER_ADMIN"
+        ? [{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" }]
+        : []),
+    ],
+    [isAdmin, data.user?.role],
+  );
+  if (data.loading)
+    return (
+      <div className="loading">
+        <Spin size="large" />
+        <span>正在进入工作台</span>
+      </div>
+    );
+  if (data.error || !data.user)
+    return (
+      <main className="login-page">
+        <section className="login-card">
+          <Typography.Title level={2}>暂时无法进入工作台</Typography.Title>
+          <Typography.Paragraph>{data.error}</Typography.Paragraph>
+          <Button type="primary" onClick={() => void logout()}>
+            退出并更换账号
+          </Button>
+        </section>
+      </main>
+    );
+  return (
+    <>{passwordContext}<Layout className="shell">
+      <Header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">帧</div>
+          <div>
+            <b>帧野工作台</b>
+            <small>让工具创造结果</small>
+          </div>
+        </div>
+        <Space className="user-actions" size={12}>
+          <Avatar className="user-avatar" icon={<UserOutlined />} />
+          <div className="user-name">
+            <b>{data.user!.name}</b>
+            <small>{roleLabel[data.user!.role]}</small>
+          </div>
+          <Button
+            type="text"
+            className="logout-button"
+            aria-label="退出登录"
+            icon={<LogoutOutlined />}
+            onClick={() => void logout()}
+          >
+            退出登录
+          </Button>
+        </Space>
+      </Header>
+      <Layout>
+        <Sider
+          breakpoint="lg"
+          collapsedWidth="0"
+          onBreakpoint={setMobile}
+          className="sidebar"
+        >
+          <Menu
+            mode="inline"
+            selectedKeys={[loc.pathname]}
+            items={menu}
+            onClick={({ key }) => nav(key)}
+          />
+          <div className="sidebar-note">
+            <ThunderboltOutlined />
+            <span>
+              首个可运行版本
+              <br />
+              <small>CRM 真实数据</small>
+            </span>
+          </div>
+        </Sider>
+        <Content className="content">
+          <Routes>
+            <Route path="/" element={<Home data={data} />} />
+            <Route path="/apps" element={<AppsPage apps={data.apps} />} />
+            <Route
+              path="/apps/:id"
+              element={<EmbeddedApp apps={data.apps} />}
+            />
+            <Route path="/tasks" element={<TasksPage data={data} />} />
+            <Route path="/team" element={<TeamPage data={data} />} />
+            <Route path="/metrics" element={<MetricPage data={data} />} />
+            <Route
+              path="/settings"
+              element={
+                data.user?.role === "SUPER_ADMIN" ? (
+                  <AppsAdminPage reloadWorkspace={data.reload} />
+                ) : (
+                  <Navigate to="/" replace />
+                )
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Content>
+      </Layout>
+      <Drawer open={mobile && false} onClose={() => setMobile(false)} />
+    </Layout><Modal title="首次登录，请修改密码" open={!!data.user.mustChangePassword} closable={false} maskClosable={false} cancelButtonProps={{style:{display:'none'}}} okText="保存新密码" onOk={async()=>{const values=await passwordForm.validateFields();if(values.newPassword!==values.confirmPassword){passwordMessage.error('两次输入的新密码不一致');return;}try{const result=await api<{token:string}>('/auth/change-password',{method:'POST',body:JSON.stringify(values)});setAccessToken(result.token);passwordMessage.success('密码已更新');await data.reload();}catch{passwordMessage.error('当前密码不正确');}}}>
+      <Form form={passwordForm} layout="vertical"><Form.Item label="当前初始密码" name="currentPassword" rules={[{required:true}]}><Input.Password/></Form.Item><Form.Item label="新密码" name="newPassword" rules={[{required:true,min:8,message:'新密码至少 8 位'}]}><Input.Password/></Form.Item><Form.Item label="再次输入新密码" name="confirmPassword" rules={[{required:true}]}><Input.Password/></Form.Item></Form>
+    </Modal></>
+  );
+}

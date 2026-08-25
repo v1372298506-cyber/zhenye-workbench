@@ -1,0 +1,4 @@
+fastapi==0.116.1
+uvicorn==0.35.0
+clickhouse-connect==0.8.18
+pymysql==1.1.1
