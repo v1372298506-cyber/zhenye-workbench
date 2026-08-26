@@ -49,6 +49,7 @@ model Member {
   passwordSalt String?
   mustChangePassword Boolean @default(true)
   tokenVersion Int @default(0)
+  permissions String[] @default([])
   @@index([teamId])
   @@index([crmEmployeeId])
 }

@@ -90,6 +90,8 @@ const roleLabel = {
   MANAGER: "组长",
   SUPER_ADMIN: "超级管理员",
 };
+const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'目标与任务'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'指标设置'},{value:'DATA_CENTER',label:'数据中心'}];
+const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||!user.permissions?.length||user.permissions.includes(feature);
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
@@ -796,7 +798,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const openEdit = (member: User) => {
     setEditing(member);
-    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined });
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,permissions:member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value) });
   };
   const saveEdit = async () => {
     if (!editing) return;
@@ -950,6 +952,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}
                 />
               </Form.Item>
+              <Form.Item noStyle shouldUpdate>{({getFieldValue})=>data.user?.role==='SUPER_ADMIN'&&getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" initialValue={managerFeatureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]}><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>
               <Form.Item label="所属团队" name="teamId">
                 <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
@@ -982,6 +985,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据"><Input /></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
+          <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>
           <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text>
         </Form>
       </Modal>
@@ -1473,14 +1477,14 @@ export default function App() {
   const menu = useMemo(
     () => [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
-      { key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" },
-      { key: "/learning", icon: <ReadOutlined />, label: data.user?.role==='SUPER_ADMIN'?"学习内容":"学习地图" },
-      { key: "/tasks", icon: <CheckCircleOutlined />, label: "目标与任务" },
+      ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
+      ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: data.user?.role==='SUPER_ADMIN'?"学习内容":"学习地图" }]:[]),
+      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "目标与任务" }]:[]),
       ...(isAdmin
         ? [
-            { key: "/team", icon: <TeamOutlined />, label: "团队管理" },
-            { key: "/metrics", icon: <BarChartOutlined />, label: "指标设置" },
-            { key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" },
+            ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
+            ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "指标设置" }]:[]),
+            ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
           ]
         : []),
       ...(data.user?.role === "SUPER_ADMIN"
@@ -1561,16 +1565,16 @@ export default function App() {
         <Content className="content">
           <Routes>
             <Route path="/" element={<Home data={data} />} />
-            <Route path="/apps" element={<AppsPage apps={data.apps} />} />
-            <Route path="/learning" element={<LearningPage data={data}/>} />
+            <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
+            <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route
               path="/apps/:id"
               element={<EmbeddedApp apps={data.apps} />}
             />
-            <Route path="/tasks" element={<TasksPage data={data} />} />
-            <Route path="/team" element={<TeamPage data={data} />} />
-            <Route path="/metrics" element={<MetricPage data={data} />} />
-            <Route path="/data-center" element={data.user?.role!=='OPERATOR'?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
+            <Route path="/tasks" element={canViewFeature(data.user,'TASKS')?<TasksPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/data-center" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
               element={

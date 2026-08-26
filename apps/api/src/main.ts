@@ -13,7 +13,7 @@ import { WorkbenchStore } from './store';
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
 const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
-const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword });
+const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[] });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
@@ -175,7 +175,7 @@ class ApiController {
     const previousBinding=crmEmployeeId ? store.members.find((item)=>item.crmEmployeeId===crmEmployeeId) : undefined;
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
-    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0 };
+    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[] };
     setPassword(member,initialPassword,true); store.members.push(member); await store.save(); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
@@ -190,7 +190,7 @@ class ApiController {
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
-    Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,id:member.id});
+    Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],id:member.id});
     if(securityChanged)member.tokenVersion++; await store.save(); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active}); return publicMember(member);
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
