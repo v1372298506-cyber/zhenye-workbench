@@ -1,0 +1,8 @@
+[Unit]
+Description=Zhenye Workbench PostgreSQL backup
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/zhenyan-workbench
+ExecStart=/opt/zhenyan-workbench/scripts/backup-workbench.sh

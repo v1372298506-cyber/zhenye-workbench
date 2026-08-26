@@ -5,6 +5,7 @@ import { ValidationPipe } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { company, Role } from './data';
 import { CrmGatewayClient } from './crm-gateway';
 import { WorkbenchStore } from './store';
@@ -69,6 +70,8 @@ class AuthMiddleware implements NestMiddleware {
 class ApiController {
   private readonly crm = new CrmGatewayClient();
   private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
+  private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
+  private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
   @Get('health') health() { return { status: 'ok', time: new Date().toISOString() }; }
   @Post('auth/login') async login(@Body() body:any) {
     const username=String(body.username??'').trim(); const password=String(body.password??''); const attempt=this.loginAttempts.get(username);
@@ -81,7 +84,7 @@ class ApiController {
     const member=currentUser(id); const current=String(body.currentPassword??''); const next=String(body.newPassword??'');
     if (!validPassword(member,current)) return { error:'CURRENT_PASSWORD_INCORRECT' };
     if (next.length<8) return { error:'PASSWORD_TOO_SHORT' };
-    setPassword(member,next,false); await store.save(); return { token:await issueToken(member), user:publicMember(member) };
+    setPassword(member,next,false); await store.save(); await this.audit(id,'PASSWORD_CHANGE','MEMBER',member.id); return { token:await issueToken(member), user:publicMember(member) };
   }
   @Get('me') me(@Headers('x-demo-user') id?: string) { return publicMember(currentUser(id)); }
   @Get('companies') companies() { return [company]; }
@@ -97,31 +100,36 @@ class ApiController {
   @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
     return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };
   }
+  @Get('admin/operations') async operations(@Headers('x-demo-user') id?:string) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const [database,crm,auditLogs]=await Promise.all([store.databaseHealth(),this.crm.health(),store.recentAudit(100)]);
+    return {checkedAt:new Date().toISOString(),services:{api:{status:'HEALTHY'},database,crm},backup:this.runtimeFile(process.env.BACKUP_STATUS_FILE??'/app/backups/latest.json'),monitor:this.runtimeFile(process.env.MONITOR_STATUS_FILE??'/app/backups/monitor-latest.json'),auditLogs};
+  }
   @Post('admin/apps') async createApp(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const app = { id: `app-${Date.now()}`, name: body.name, description: body.description ?? '', icon: body.icon ?? 'AppstoreOutlined', url: body.url, openMode: body.openMode === 'NEW_TAB' ? 'NEW_TAB' as const : 'EMBED' as const, roles: body.roles?.length ? body.roles : ['OPERATOR','MANAGER','SUPER_ADMIN'], teamIds: body.teamIds ?? [], sort: Number(body.sort ?? store.apps.length + 1), enabled: body.enabled !== false };
-    store.apps.push(app); await store.save(); return app;
+    store.apps.push(app); await store.save(); await this.audit(id,'APP_CREATE','APP',app.id,{name:app.name}); return app;
   }
   @Patch('admin/apps/:id') async updateApp(@Headers('x-demo-user') userId: string | undefined, @Param('id') appId: string, @Body() body: any) {
     if (currentUser(userId).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const app = store.apps.find((item) => item.id === appId); if (!app) return { error: 'NOT_FOUND' };
-    Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); await store.save(); return app;
+    Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); await store.save(); await this.audit(userId,'APP_UPDATE','APP',app.id,{name:app.name,enabled:app.enabled}); return app;
   }
   @Post('admin/teams') async createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const team = { id: `team-${Date.now()}`, companyId: company.id, name: String(body.name ?? '').trim() };
-    store.teams.push(team); await store.save(); return team;
+    store.teams.push(team); await store.save(); await this.audit(id,'TEAM_CREATE','TEAM',team.id,{name:team.name}); return team;
   }
   @Patch('admin/teams/:id') async updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const team = store.teams.find((item) => item.id === teamId); if (!team) return { error: 'NOT_FOUND' };
-    if (body.name) team.name = String(body.name).trim(); await store.save(); return team;
+    if (body.name) team.name = String(body.name).trim(); await store.save(); await this.audit(id,'TEAM_UPDATE','TEAM',team.id,{name:team.name}); return team;
   }
   @Delete('admin/teams/:id') async deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
     if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
     if(store.members.some((member)=>member.teamId===teamId))return {error:'TEAM_NOT_EMPTY'};
     const index=store.teams.findIndex((team)=>team.id===teamId);if(index<0)return {error:'NOT_FOUND'};
-    store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); await store.save();return {success:true};
+    const teamName=store.teams[index].name;store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); await store.save();await this.audit(id,'TEAM_DELETE','TEAM',teamId,{name:teamName});return {success:true};
   }
   @Post('admin/members') async createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
@@ -136,7 +144,7 @@ class ApiController {
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0 };
-    setPassword(member,initialPassword,true); store.members.push(member); await store.save(); return publicMember(member);
+    setPassword(member,initialPassword,true); store.members.push(member); await store.save(); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
@@ -151,27 +159,27 @@ class ApiController {
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
     Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,id:member.id});
-    if(securityChanged)member.tokenVersion++; await store.save(); return publicMember(member);
+    if(securityChanged)member.tokenVersion++; await store.save(); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active}); return publicMember(member);
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
     const index=store.members.findIndex((member)=>member.id===memberId);if(index<0)return {error:'NOT_FOUND'};if(store.members[index].role==='SUPER_ADMIN')return {error:'CANNOT_DELETE_SUPER_ADMIN'};
-    store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();return {success:true};
+    const memberName=store.members[index].name;store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();await this.audit(id,'MEMBER_DELETE','MEMBER',memberId,{name:memberName});return {success:true};
   }
   @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' }; const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
-    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); return { success:true };
+    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name}); return { success:true };
   }
   @Post('admin/metric-definitions') async createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     if (store.metrics.some((item) => item.code === body.code)) return { error: 'DUPLICATE_CODE' };
     const metric = { id: `metric-${Date.now()}`, code: String(body.code), name: String(body.name), unit: String(body.unit), crmField: body.crmField ?? null, enabled: body.enabled !== false };
-    store.metrics.push(metric); await store.save(); return metric;
+    store.metrics.push(metric); await store.save(); await this.audit(id,'METRIC_CREATE','METRIC',metric.id,{code:metric.code,name:metric.name}); return metric;
   }
   @Patch('admin/metric-definitions/:id') async updateMetric(@Headers('x-demo-user') id: string | undefined, @Param('id') metricId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const metric = store.metrics.find((item) => item.id === metricId); if (!metric) return { error: 'NOT_FOUND' };
-    Object.assign(metric, { ...body, id: metric.id, code: metric.code }); await store.save(); return metric;
+    Object.assign(metric, { ...body, id: metric.id, code: metric.code }); await store.save(); await this.audit(id,'METRIC_UPDATE','METRIC',metric.id,{code:metric.code,name:metric.name,enabled:metric.enabled}); return metric;
   }
   @Post('admin/goals') async createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
@@ -188,17 +196,17 @@ class ApiController {
       const goal:any = { id: `goal-${Date.now()}-${results.length}`, month: String(body.month), scope, teamId: scope === 'TEAM' ? targetId : null, userId: scope === 'USER' ? targetId : null, metricCode: String(item.metricCode), target: Number(item.target) };
       store.goals.push(goal); results.push(goal);
     }
-    await store.save(); return { created:results.length, goals:results };
+    await store.save(); await this.audit(id,'GOAL_BATCH_SAVE','GOAL',undefined,{month:String(body.month),scope,count:results.length}); return { created:results.length, goals:results };
   }
   @Patch('admin/goals/:id') async updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const goal = store.goals.find((item) => item.id === goalId); if (!goal) return { error: 'NOT_FOUND' };
-    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); await store.save(); return goal;
+    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); await store.save(); await this.audit(id,'GOAL_UPDATE','GOAL',goal.id,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return goal;
   }
   @Delete('admin/goals/:id') async deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' };
     const index=store.goals.findIndex((goal)=>goal.id===goalId); if(index<0)return { error:'NOT_FOUND' };
-    store.goals.splice(index,1); await store.save(); return { success:true };
+    const goal=store.goals[index];store.goals.splice(index,1); await store.save(); await this.audit(id,'GOAL_DELETE','GOAL',goalId,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return { success:true };
   }
   @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
   @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
@@ -215,10 +223,10 @@ class ApiController {
     if(!(date==='LONG_TERM'||/^\d{4}-\d{2}-\d{2}$/.test(date))||!Number.isFinite(target)||target<0||!targetIds.length)return {error:'INVALID_DAILY_GOAL'};
     const allowed=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(actor.role==='SUPER_ADMIN'||member.teamId===actor.teamId));if(targetIds.some((targetId)=>!allowed.some((member)=>member.id===targetId)))return {error:'OUTSIDE_TEAM'};
     const results:any[]=[];for(const targetId of targetIds){const existing=store.dailyGoals.find((goal)=>goal.date===date&&goal.userId===targetId);if(existing){existing.target=target;existing.creatorId=actor.id;results.push(existing);}else{const goal:any={id:`daily-${Date.now()}-${results.length}`,date,userId:targetId,target,creatorId:actor.id,createdAt:new Date().toISOString()};store.dailyGoals.push(goal);results.push(goal);}}
-    await store.save();return {saved:results.length,goals:results};
+    await store.save();await this.audit(id,'DAILY_GOAL_BATCH_SAVE','DAILY_GOAL',undefined,{date,target,count:results.length});return {saved:results.length,goals:results};
   }
   @Delete('daily-goals/:id') async deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
-    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const member=store.members.find((item)=>item.id===store.dailyGoals[index].userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);await store.save();return {success:true};
+    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const goal=store.dailyGoals[index];const member=store.members.find((item)=>item.id===goal.userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);await store.save();await this.audit(id,'DAILY_GOAL_DELETE','DAILY_GOAL',goalId,{date:goal.date,userId:goal.userId,target:goal.target});return {success:true};
   }
   @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
     const user = currentUser(id);
@@ -276,7 +284,7 @@ class ApiController {
     const assignee = currentUser(body.assigneeId);
     if (user.role === 'MANAGER' && assignee.teamId !== user.teamId) return { error: 'OUTSIDE_TEAM' };
     const task = { id: `t${Date.now()}`, title: body.title, description: body.description ?? '', assigneeId: assignee.id, creatorId: user.id, teamId: assignee.teamId, dueAt: body.dueAt, requiresApproval: !!body.requiresApproval, status: 'TODO' as const };
-    store.tasks.push(task); await store.save();
+    store.tasks.push(task); await store.save(); await this.audit(id,'TASK_CREATE','TASK',task.id,{title:task.title,assigneeId:task.assigneeId,requiresApproval:task.requiresApproval});
     return task;
   }
   @Patch('tasks/:id/submit') async submit(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
@@ -284,13 +292,13 @@ class ApiController {
     if (!task || task.assigneeId !== user.id) return { error: 'FORBIDDEN' };
     task.status = task.requiresApproval ? 'SUBMITTED' : 'DONE'; task.submittedAt = new Date().toISOString();
     if (!task.requiresApproval) task.completedAt = task.submittedAt;
-    await store.save();
+    await store.save(); await this.audit(id,'TASK_SUBMIT','TASK',task.id,{status:task.status});
     return task;
   }
   @Patch('tasks/:id/approve') async approve(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
     const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
     if (!task || !canManage(user.role) || (user.role === 'MANAGER' && task.teamId !== user.teamId)) return { error: 'FORBIDDEN' };
-    task.status = 'DONE'; task.completedAt = new Date().toISOString(); await store.save(); return task;
+    task.status = 'DONE'; task.completedAt = new Date().toISOString(); await store.save(); await this.audit(id,'TASK_APPROVE','TASK',task.id,{assigneeId:task.assigneeId}); return task;
   }
 }
 

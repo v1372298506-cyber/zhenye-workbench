@@ -1,6 +1,7 @@
 import { GoalScope, OpenMode, PrismaClient } from '@prisma/client';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { Role } from './data';
 import { apps as seedApps, dailyGoals as seedDailyGoals, goals as seedGoals, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
@@ -35,6 +36,9 @@ export class WorkbenchStore {
     this.writeRecoveryFile();
   }
   async disconnect(){await this.prisma.$disconnect();}
+  async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
+  async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
   private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length};}
 
   private async loadDatabase():Promise<StoreData>{

@@ -257,6 +257,13 @@ body {
 .management-alert:last-child { border-bottom:0; }
 .management-alert > div { display:flex; flex-direction:column; gap:3px; }
 .all-good { color:#389e0d; padding:18px 4px; display:flex; gap:9px; align-items:center; }
+.service-card { height:100%; }
+.service-card h3 { margin:8px 0 2px !important; }
+.service-dot { width:13px; height:13px; border-radius:50%; box-shadow:0 0 0 6px currentColor; margin:9px 7px; }
+.service-dot.healthy { color:#52c41a33; background:#52c41a; }
+.service-dot.warning { color:#ff4d4f2b; background:#ff4d4f; }
+.operations-row { margin-top:16px; }
+.operations-row .panel { height:100%; }
 .embed-page {
   height: calc(100vh - 72px);
   display: flex;

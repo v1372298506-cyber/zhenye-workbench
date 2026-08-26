@@ -43,11 +43,17 @@ services:
       CASDOOR_AUDIENCE: ${CASDOOR_AUDIENCE:-}
     volumes:
       - workbench_data:/app/data
+      - ./backups:/app/backups:ro
     depends_on:
       postgres:
         condition: service_healthy
       crm-gateway:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   crm-gateway:
     build:
@@ -69,6 +75,11 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   nginx:
     image: nginx:1.27-alpine

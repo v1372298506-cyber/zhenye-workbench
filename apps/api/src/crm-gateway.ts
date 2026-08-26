@@ -29,6 +29,13 @@ const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(val
 export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
 
+  async health() {
+    const started=Date.now();const url=process.env.CRM_GATEWAY_URL;
+    if((process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return {status:'MOCK' as const,latencyMs:0,checkedAt:new Date().toISOString()};
+    if(!url)return {status:'UNCONFIGURED' as const,latencyMs:0,checkedAt:new Date().toISOString()};
+    try{const response=await fetch(`${url.replace(/\/$/,'')}/health`,{signal:AbortSignal.timeout(3000)});return {status:response.ok?'HEALTHY' as const:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}catch{return {status:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}
+  }
+
   async summary(scope: GatewayScope, mockSeed = 1): Promise<MetricSummary> {
     const period=scope.date??scope.month??'';
     const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
