@@ -78,6 +78,7 @@ import type {
   BattleStep,
   LearningModule,
   InterventionEffect,
+  TeamOverviewRow,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -233,6 +234,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [dealRevealed,setDealRevealed]=useState(false);
   const [dealOpen,setDealOpen]=useState(false);
   const [scratchComplete,setScratchComplete]=useState(false);
+  const [adminTeams,setAdminTeams]=useState<TeamOverviewRow[]>([]);
+  const [adminTeamId,setAdminTeamId]=useState<string>();
+  const [adminRanking,setAdminRanking]=useState<TeamRanking>();
+  const [adminPerformance,setAdminPerformance]=useState<TeamPerformance>();
   const surpriseInitialized=useRef('');
   const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${data.selectedMonth}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
@@ -282,6 +287,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   ];
   const managementDone=managementSteps.filter((step)=>step.done).length;const managementPercent=Math.round(managementDone/managementSteps.length*100);const nextManagement=managementSteps.find((step)=>!step.done);
   const runManagement=(path:string)=>{if(path==='#ranking'||path==='#performance'){document.querySelector(path)?.scrollIntoView({behavior:'smooth',block:'start'});return;}nav(path);};
+  useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`).then((result)=>{setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);});},[data.user?.role,data.selectedMonth,data.lastUpdated]);
+  useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN'||!adminTeamId)return;void Promise.all([api<TeamRanking>(`/metrics/team-ranking?teamId=${adminTeamId}&date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?teamId=${adminTeamId}&month=${data.selectedMonth}`)]).then(([ranking,performance])=>{setAdminRanking(ranking);setAdminPerformance(performance);});},[data.user?.role,adminTeamId,data.selectedMonth,data.lastUpdated]);
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
     const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const revealKey=`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`;const current=Number(gmv);const acknowledged=Number(localStorage.getItem(revealKey)??0);
@@ -397,6 +404,15 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Col xs={24} xl={14}><Card className="panel" title="较上月变化"><Row gutter={[12,12]}>{data.teamPerformance?.comparison.map((item)=>{const labels:Record<string,string>={valid_leads:'有效客资',dispatch_customers:'派单客户',deal_customers:'成交客户',gmv:'成交金额'};const up=item.changeRate>=0;return <Col xs={12} md={6} key={item.key}><div className="compare-item"><Typography.Text type="secondary">{labels[item.key]}</Typography.Text><b>{item.current.toLocaleString()}{item.key==='gmv'?'元':'人'}</b><Tag color={up?'green':'red'}>{up?'+':''}{item.changeRate}%</Tag></div></Col>})}</Row></Card></Col>
           <Col xs={24} xl={10}><Card className="panel alert-card" title={<Space><WarningOutlined/>管理提醒</Space>}>{data.teamPerformance?.alerts.length?data.teamPerformance.alerts.slice(0,3).map((item,index)=><div className="management-alert" key={`${item.title}-${index}`}><Tag color={item.level==='HIGH'?'red':'orange'}>{item.level==='HIGH'?'重点':'关注'}</Tag><div><b>{item.title}</b><Typography.Text type="secondary">{item.detail}</Typography.Text></div></div>):<div className="all-good"><CheckCircleOutlined/> 当前核心指标未发现明显异常</div>}</Card></Col>
         </Row>
+      </>}
+      {data.user?.role==='SUPER_ADMIN'&&<>
+        <div className="section-title"><div><Typography.Title level={3}>跨团队经营驾驶舱</Typography.Title><Typography.Text type="secondary">统一比较各小组经营结果，并下钻查看任意团队</Typography.Text></div><Space><Tag color="red">{adminTeams.filter((team)=>team.status==='RISK').length} 个风险团队</Tag><Tag color="orange">{adminTeams.filter((team)=>team.status==='ATTENTION').length} 个待关注</Tag></Space></div>
+        <Row gutter={[14,14]} className="company-team-summary"><Col xs={12} lg={6}><Card><Statistic title="团队数量" value={adminTeams.length} suffix="组"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="在岗成员" value={adminTeams.reduce((sum,team)=>sum+team.memberCount,0)} suffix="人"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="本月成交" value={adminTeams.reduce((sum,team)=>sum+team.gmv,0)} prefix="¥"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="待处理任务" value={adminTeams.reduce((sum,team)=>sum+team.pendingTasks,0)} suffix="项"/></Card></Col></Row>
+        <Card className="panel company-team-table" title="团队经营排名"><Table rowKey="teamId" pagination={false} dataSource={adminTeams} scroll={{x:1380}} rowClassName={(row)=>row.teamId===adminTeamId?'selected-team-row':''} onRow={(row)=>({onClick:()=>setAdminTeamId(row.teamId)})} columns={[
+          {title:'排名',dataIndex:'rank',width:64,render:(value:number)=><span className={`rank-badge rank-${value}`}>{value}</span>},{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'状态',width:100,render:(_,row)=><Tag color={row.status==='RISK'?'red':row.status==='ATTENTION'?'orange':'green'}>{row.status==='RISK'?'风险':row.status==='ATTENTION'?'关注':'正常'}</Tag>},{title:'今日目标',width:180,render:(_,row)=><div><b>{row.goalCompletionRate}%</b><Progress percent={Math.min(100,Math.round(row.goalCompletionRate))} size="small" status={row.goalCompletionRate<80?'exception':'normal'}/></div>},{title:'成员',dataIndex:'memberCount',render:(value:number)=>`${value}人`},{title:'总客资',dataIndex:'totalCustomers',sorter:(a,b)=>a.totalCustomers-b.totalCustomers},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'有效率',dataIndex:'validRate',render:(value:number)=>`${value}%`,sorter:(a,b)=>a.validRate-b.validRate},{title:'派单客户',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'派单率',dataIndex:'dispatchRate',render:(value:number)=>`${value}%`,sorter:(a,b)=>a.dispatchRate-b.dispatchRate},{title:'成交客户',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`,sorter:(a,b)=>a.gmv-b.gmv},{title:'待处理',dataIndex:'pendingTasks',render:(value:number)=><Tag color={value?'orange':'green'}>{value}项</Tag>}
+        ]}/></Card>
+        <div className="section-title"><div><Typography.Title level={3}>小组经营下钻</Typography.Title><Typography.Text type="secondary">切换团队查看组员表现和经营趋势</Typography.Text></div><Select value={adminTeamId} style={{minWidth:180}} onChange={setAdminTeamId} options={adminTeams.map((team)=>({value:team.teamId,label:`${team.teamName} · ${team.managerName}`}))}/></div>
+        <Row gutter={[18,18]}><Col xs={24} xl={14}><Card className="panel" title="成员表现"><Table rowKey="memberId" size="small" pagination={false} dataSource={adminRanking?.rows??[]} columns={[{title:'排名',dataIndex:'rank',width:60},{title:'成员',dataIndex:'name'},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'成交',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} /></Card></Col><Col xs={24} xl={10}><Card className="panel trend-card" title="近6个月有效客资趋势">{adminPerformance?.trend?.length?<TrendChart data={adminPerformance.trend}/>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}/>}</Card></Col></Row>
       </>}
       <div className="section-title">
         <div>
