@@ -146,6 +146,7 @@ class ApiController {
     const app = store.apps.find((item) => item.id === appId); if (!app) return { error: 'NOT_FOUND' };
     Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); await store.save(); await this.audit(userId,'APP_UPDATE','APP',app.id,{name:app.name,enabled:app.enabled}); return app;
   }
+  @Delete('admin/apps/:id') async deleteApp(@Headers('x-demo-user') id:string|undefined,@Param('id') appId:string) {if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.apps.findIndex((app)=>app.id===appId);if(index<0)return {error:'NOT_FOUND'};const [app]=store.apps.splice(index,1);await store.save();await this.audit(id,'APP_DELETE','APP',appId,{name:app.name});return {success:true};}
   @Post('admin/teams') async createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const team = { id: `team-${Date.now()}`, companyId: company.id, name: String(body.name ?? '').trim() };
@@ -360,6 +361,8 @@ class ApiController {
     store.tasks.push(task); await store.save(); await this.audit(id,'TASK_CREATE','TASK',task.id,{title:task.title,assigneeId:task.assigneeId,requiresApproval:task.requiresApproval});
     return task;
   }
+  @Patch('tasks/:id') async updateTask(@Headers('x-demo-user') id:string|undefined,@Param('id') taskId:string,@Body() body:any) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task)return {error:'NOT_FOUND'};if(actor.role==='OPERATOR'||(actor.role==='MANAGER'&&task.teamId!==actor.teamId))return {error:'FORBIDDEN'};if(task.status==='DONE')return {error:'TASK_ALREADY_DONE'};const assignee=body.assigneeId?store.members.find((member)=>member.id===String(body.assigneeId)):undefined;if(assignee&&actor.role==='MANAGER'&&assignee.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};Object.assign(task,{title:body.title??task.title,description:body.description??task.description,assigneeId:assignee?.id??task.assigneeId,teamId:assignee?.teamId??task.teamId,dueAt:body.dueAt??task.dueAt,requiresApproval:body.requiresApproval??task.requiresApproval});await store.save();await this.audit(id,'TASK_UPDATE','TASK',taskId,{title:task.title});return task;}
+  @Delete('tasks/:id') async deleteTask(@Headers('x-demo-user') id:string|undefined,@Param('id') taskId:string) {const actor=currentUser(id);const index=store.tasks.findIndex((item)=>item.id===taskId);if(index<0)return {error:'NOT_FOUND'};const task=store.tasks[index];if(actor.role==='OPERATOR'||(actor.role==='MANAGER'&&task.teamId!==actor.teamId))return {error:'FORBIDDEN'};store.tasks.splice(index,1);await store.save();await this.audit(id,'TASK_DELETE','TASK',taskId,{title:task.title});return {success:true};}
   @Patch('tasks/:id/submit') async submit(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
     const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
     if (!task || task.assigneeId !== user.id) return { error: 'FORBIDDEN' };
@@ -373,6 +376,7 @@ class ApiController {
     if (!task || !canManage(user.role) || (user.role === 'MANAGER' && task.teamId !== user.teamId)) return { error: 'FORBIDDEN' };
     task.status = 'DONE'; task.completedAt = new Date().toISOString(); await store.save(); await this.audit(id,'TASK_APPROVE','TASK',task.id,{assigneeId:task.assigneeId}); return task;
   }
+  @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
 @Module({ controllers: [ApiController] })

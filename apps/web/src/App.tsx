@@ -596,6 +596,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [msg, ctx] = message.useMessage();
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
+  const [statusFilter,setStatusFilter]=useState<string>('ALL');
   const [searchParams,setSearchParams]=useSearchParams();
   useEffect(()=>{
     const assigneeId=searchParams.get('assigneeId');
@@ -615,6 +616,8 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     msg.success("已验收");
     data.reload();
   };
+  const reject=async(id:string)=>{await api(`/tasks/${id}/reject`,{method:'PATCH'});msg.success('已驳回，执行人可重新处理');await data.reload();};
+  const remove=(task:Task)=>Modal.confirm({title:`删除任务“${task.title}”？`,content:'删除后将从双方任务列表移除。',okText:'确认删除',okButtonProps:{danger:true},cancelText:'取消',onOk:async()=>{await api(`/tasks/${task.id}`,{method:'DELETE'});msg.success('任务已删除');await data.reload();}});
   const create = async () => {
     const v = await form.validateFields();
     await api("/tasks", {
@@ -642,9 +645,10 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Button>
         )}
       </Flex>
+      <Flex gap={10} style={{marginBottom:14}}><Segmented value={statusFilter} onChange={(value)=>setStatusFilter(String(value))} options={[{label:'全部',value:'ALL'},{label:'待完成',value:'TODO'},{label:'待验收',value:'SUBMITTED'},{label:'已驳回',value:'REJECTED'},{label:'已完成',value:'DONE'}]}/></Flex>
       <Table
         rowKey="id"
-        dataSource={data.tasks}
+        dataSource={data.tasks.filter((task)=>statusFilter==='ALL'||task.status===statusFilter)}
         pagination={false}
         columns={[
           {
@@ -678,7 +682,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   ? "待完成"
                   : v === "SUBMITTED"
                     ? "待验收"
-                    : "已完成"}
+                    : v === 'REJECTED' ? '已驳回' : "已完成"}
               </Tag>
             ),
           },
@@ -692,8 +696,9 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   </Button>
                 )}
                 {r.status === "SUBMITTED" && data.user?.role !== "OPERATOR" && (
-                  <Button onClick={() => approve(r.id)}>验收通过</Button>
+                  <><Button type="primary" onClick={() => approve(r.id)}>验收通过</Button><Button onClick={()=>reject(r.id)}>驳回</Button></>
                 )}
+                {data.user?.role!=='OPERATOR'&&<Button danger type="text" onClick={()=>remove(r)}>删除</Button>}
               </Space>
             ),
           },
@@ -1261,6 +1266,7 @@ function AppsAdminPage({
     await load();
     await reloadWorkspace();
   };
+  const remove=(item:WorkApp)=>Modal.confirm({title:`删除应用“${item.name}”？`,content:'删除后所有员工将不再看到该入口，不会删除独立工具本身。',okText:'确认删除',okButtonProps:{danger:true},cancelText:'取消',onOk:async()=>{await api(`/admin/apps/${item.id}`,{method:'DELETE'});msg.success('应用入口已删除');await load();await reloadWorkspace();}});
   return (
     <div className="page">
       {ctx}
@@ -1319,6 +1325,7 @@ function AppsAdminPage({
                 <Button danger={r.enabled} onClick={() => toggle(r)}>
                   {r.enabled ? "停用" : "启用"}
                 </Button>
+                <Button danger type="text" onClick={()=>remove(r)}>删除</Button>
               </Space>
             ),
           },
