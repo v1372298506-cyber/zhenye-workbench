@@ -49,6 +49,7 @@ import {
   useLocation,
   useNavigate,
   useParams,
+  useSearchParams,
 } from "react-router-dom";
 import { api, setAccessToken } from "./api";
 import { logout } from "./auth";
@@ -62,6 +63,7 @@ import type {
   Task,
   TodayData,
   Team,
+  TeamRanking,
   User,
   WorkApp,
 } from "./types";
@@ -93,17 +95,19 @@ function useWorkspace() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [dailyGoals,setDailyGoals]=useState<DailyGoal[]>([]);
   const [today,setToday]=useState<TodayData>();
+  const [teamRanking,setTeamRanking]=useState<TeamRanking>();
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t]=await Promise.all([
+      const [s,td,dg,t,tr]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<Task[]>("/tasks"),
+        user?.role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -132,6 +136,7 @@ function useWorkspace() {
       setTeams(ts);
       setDailyGoals(dg);
       setToday(td);
+      if(u.role==='MANAGER')setTeamRanking(await api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`));
       setLastUpdated(new Date().toISOString());
     } catch {
       setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
@@ -148,7 +153,7 @@ function useWorkspace() {
     const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive();};
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);};
-  },[selectedMonth]);
+  },[selectedMonth,user?.role]);
   return {
     loading,
     error,
@@ -162,6 +167,7 @@ function useWorkspace() {
     teams,
     dailyGoals,
     today,
+    teamRanking,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -268,6 +274,19 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={92} strokeWidth={9} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
         {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
       </Row>
+      {data.user?.role==='MANAGER'&&<>
+        <div className="section-title"><div><Typography.Title level={3}>团队成员今日进度</Typography.Title><Typography.Text type="secondary">自动识别未达标成员，组长可直接安排跟进</Typography.Text></div><Tag color={(data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0)>0?'orange':'green'}>{data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0} 人未达标</Tag></div>
+        <Card className="panel ranking-card"><Table rowKey="memberId" pagination={false} dataSource={data.teamRanking?.rows??[]} scroll={{x:920}} columns={[
+          {title:'排名',dataIndex:'rank',width:68,render:(value:number)=><span className={`rank-badge rank-${value}`}>{value}</span>},
+          {title:'成员',dataIndex:'name',fixed:'left',width:120,render:(value:string,row)=><div><b>{value}</b><br/><Typography.Text type="secondary">{row.role==='MANAGER'?'组长':'业务专员'}</Typography.Text></div>},
+          {title:'今日有效客资',dataIndex:'validLeads',width:190,sorter:(a,b)=>a.validLeads-b.validLeads,render:(value:number,row)=><div><b>{value} / {row.target||'--'} 人</b><Progress percent={row.target?Math.min(100,Math.round(row.completionRate)):0} size="small" status={row.target&&row.completionRate<100?'exception':'normal'} format={()=>row.target?`${Math.round(row.completionRate)}%`:'未设目标'}/></div>},
+          {title:'总客资',dataIndex:'totalCustomers',sorter:(a,b)=>a.totalCustomers-b.totalCustomers},
+          {title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},
+          {title:'成交客户',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},
+          {title:'成交金额',dataIndex:'gmv',sorter:(a,b)=>a.gmv-b.gmv,render:(value:number)=>`¥${value.toLocaleString()}`},
+          {title:'管理动作',fixed:'right',width:120,render:(_,row)=><Button size="small" type={row.target>0&&row.completionRate<100?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&template=FOLLOW_UP`)}>派跟进任务</Button>},
+        ]}/></Card>
+      </>}
       <div className="section-title">
         <div>
           <Typography.Title level={3}>常用工具</Typography.Title>
@@ -427,6 +446,14 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [msg, ctx] = message.useMessage();
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
+  const [searchParams,setSearchParams]=useSearchParams();
+  useEffect(()=>{
+    const assigneeId=searchParams.get('assigneeId');
+    if(!assigneeId||data.user?.role==='OPERATOR')return;
+    const member=data.members.find((item)=>item.id===assigneeId);
+    form.setFieldsValue({title:'今日客资未达标跟进',description:`请跟进${member?.name??'该成员'}今日客资进度，确认差距原因并在完成后提交复盘。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true});
+    setOpen(true);setSearchParams({}, {replace:true});
+  },[data.members,data.user?.role,form,searchParams,setSearchParams]);
   const submit = async (id: string) => {
     await api(`/tasks/${id}/submit`, { method: "PATCH" });
     msg.success("任务状态已更新");

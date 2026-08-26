@@ -237,6 +237,20 @@ class ApiController {
     const user=currentUser(id);const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):user.role==='SUPER_ADMIN'?store.members.filter((member)=>member.active):[];const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     const personal=await this.crm.summary({date,crmEmployeeIds:personalIds,bindingRequired:true},1);const team=user.role==='OPERATOR'?undefined:await this.crm.summary({date,crmEmployeeIds:teamIds,bindingRequired:user.role==='MANAGER'},user.role==='MANAGER'?4:8);return {date,personal,team};
   }
+  @Get('metrics/team-ranking') async teamRanking(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate(),@Query('teamId') requestedTeamId?:string) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
+    if(!teamId)return {date,teamId:null,rows:[]};
+    const members=store.members.filter((member)=>member.active&&member.teamId===teamId&&member.role!=='SUPER_ADMIN');
+    const rows=await Promise.all(members.map(async(member)=>{
+      const summary=await this.crm.summary({date,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);
+      const goal=store.dailyGoals.find((item)=>item.userId===member.id&&item.date===date)??store.dailyGoals.find((item)=>item.userId===member.id&&item.date==='LONG_TERM');
+      const validLeads=summary.values.valid_leads??0;const target=goal?.target??0;const completionRate=target?Math.round(validLeads/target*10_000)/100:0;
+      return {memberId:member.id,name:member.name,role:member.role,target,completionRate,totalCustomers:summary.values.total_customers??0,validLeads,dispatchCustomers:summary.values.dispatch_customers??0,dealCustomers:summary.values.deal_customers??0,gmv:summary.values.gmv??0,syncStatus:summary.syncStatus,warning:summary.warning};
+    }));
+    rows.sort((a,b)=>b.completionRate-a.completionRate||b.validLeads-a.validLeads||b.gmv-a.gmv);
+    return {date,teamId,rows:rows.map((row,index)=>({...row,rank:index+1}))};
+  }
   @Get('tasks') listTasks(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
     if (user.role === 'SUPER_ADMIN') return store.tasks;

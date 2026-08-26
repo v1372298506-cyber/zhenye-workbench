@@ -9,3 +9,5 @@ export type Task = { id:string; title:string; description:string; assigneeId:str
 export type DailyGoal = { id:string; date:string; userId:string; target:number; creatorId:string; createdAt:string };
 export type TodayData = { date:string; personal:Summary; team?:Summary };
 export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<{name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<{name:string;deal_orders:number;deal_customers:number;gmv:number}> };
+export type TeamRankingRow = { rank:number; memberId:string; name:string; role:Role; target:number; completionRate:number; totalCustomers:number; validLeads:number; dispatchCustomers:number; dealCustomers:number; gmv:number; syncStatus:Summary['syncStatus']; warning?:string };
+export type TeamRanking = { date:string; teamId:string|null; rows:TeamRankingRow[] };

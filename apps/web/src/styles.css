@@ -229,6 +229,12 @@ body {
 .personal-today-card { height:100%; }
 .personal-stat { background:#f7f7fa; border-radius:14px; padding:12px 14px; }
 .personal-stat .ant-statistic-content { font-size:21px; font-weight:700; }
+.ranking-card .ant-card-body { padding:10px; }
+.ranking-card .ant-table-wrapper { padding:0; }
+.rank-badge { width:28px; height:28px; border-radius:9px; display:inline-grid; place-items:center; background:#f0f1f4; font-weight:800; }
+.rank-1 { color:#8b5a00; background:#fff0bc; }
+.rank-2 { color:#5d6470; background:#e9edf2; }
+.rank-3 { color:#94542c; background:#f7ddca; }
 .embed-page {
   height: calc(100vh - 72px);
   display: flex;
