@@ -277,6 +277,15 @@ class ApiController {
     const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
     return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
   }
+  @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
+    const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
+    const allowedMembers=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(!teamId||member.teamId===teamId));if(requestedUserId&&!allowedMembers.some((member)=>member.id===requestedUserId))return {error:'OUTSIDE_SCOPE'};
+    const selected=requestedUserId?allowedMembers.filter((member)=>member.id===requestedUserId):teamId?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const summary=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!teamId||!!requestedUserId},8);
+    const entities=teamId?allowedMembers:store.teams;const rows=await Promise.all(entities.map(async(entity:any)=>{const members=teamId?[entity]:store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&member.teamId===entity.id);const ids=[...new Set(members.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const item=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:ids,bindingRequired:true},4);return {id:entity.id,name:entity.name,kind:teamId?'MEMBER':'TEAM',memberCount:members.length,...item.values};}));
+    return {brand,startDate,endDate,teamId:teamId??null,userId:requestedUserId??null,summary,rows};
+  }
   @Get('admin/brand-goals') brandGoals(@Headers('x-demo-user') id:string|undefined,@Query('month') month=shanghaiMonth(),@Query('brand') brand='ALL') {
     if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};return store.brandGoals.filter((goal)=>goal.month===month&&goal.brand===brand);
   }
