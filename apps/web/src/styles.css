@@ -238,6 +238,7 @@ body {
 .masked-amount b { font-size:25px; line-height:1; letter-spacing:3px; filter:blur(1.2px); }
 .deal-surprise-button { position:relative; z-index:1; width:max-content; max-width:100%; border:1px solid rgba(244,210,143,.25); border-radius:999px; background:rgba(255,255,255,.06); cursor:pointer; display:flex; align-items:center; gap:7px; padding:6px 10px; color:#f3dfb6; font-size:11px; }
 .deal-surprise-button b { color:#fff; font-size:11px; font-weight:600; }
+.deal-surprise-button.big-deal{border-color:rgba(255,210,102,.55);background:linear-gradient(90deg,rgba(184,125,26,.3),rgba(255,255,255,.08));box-shadow:0 0 22px rgba(255,190,68,.12)}
 .deal-live-dot { width:7px; height:7px; border-radius:50%; background:#f4c467; box-shadow:0 0 0 4px rgba(244,196,103,.12); animation:dealPulse 1.4s ease-in-out infinite; }
 .deal-reveal-modal .ant-modal-content { padding:0 !important; overflow:hidden; background:#f7f7f9; border-radius:26px !important; }
 .deal-reveal-modal .ant-modal-close { color:#fff; background:rgba(255,255,255,.1); border-radius:50%; }
@@ -248,6 +249,8 @@ body {
 .deal-reveal-hero h1 { color:#f5d99e !important; margin:4px 0 8px !important; font-size:50px !important; letter-spacing:-1px; }
 .deal-reveal-hero h1 small { font-size:24px; margin-right:5px; }
 .deal-reveal-hero p { color:#a9a4af !important; margin:0 !important; }
+.deal-reveal-hero.scratch-mode{padding-bottom:30px;background:radial-gradient(circle at 50% 25%,rgba(184,127,35,.36),transparent 45%),linear-gradient(150deg,#17161b,#302819)}
+.scratch-amount{position:relative;width:min(430px,100%);height:132px;margin:18px auto 14px;border-radius:20px;overflow:hidden;box-shadow:0 18px 45px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.12)}.scratch-prize{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 0,#fff5d5,#efd18b 65%,#c99d45);color:#4e3510}.scratch-prize small{font-size:12px;letter-spacing:2px}.scratch-prize b{font-size:42px;line-height:1.2}.scratch-prize b span{font-size:22px;margin-right:4px}.scratch-prize em{font-size:11px;font-style:normal;opacity:.7}.scratch-amount canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;transition:opacity .45s ease}.scratch-amount.done canvas{opacity:0;pointer-events:none}.scratch-amount>button{position:absolute;right:10px;bottom:8px;border:0;background:rgba(58,39,12,.12);color:#5f461f;border-radius:999px;padding:4px 9px;font-size:10px;cursor:pointer}.scratch-amount.done>button{display:none}
 .deal-orbit { position:absolute; border:1px solid rgba(244,210,143,.12); border-radius:50%; }
 .orbit-one { width:320px; height:320px; left:calc(50% - 160px); top:-208px; animation:orbitFloat 4s ease-in-out infinite; }
 .orbit-two { width:430px; height:430px; left:calc(50% - 215px); top:-262px; }

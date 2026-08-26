@@ -215,6 +215,13 @@ function TrendChart({data}:{data:TeamPerformance['trend']}) {
   return <div className="trend-chart"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="近六个月有效客资趋势"><defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6d5dfc" stopOpacity=".26"/><stop offset="1" stopColor="#6d5dfc" stopOpacity="0"/></linearGradient></defs><polygon points={`0,96 ${points} 100,96`} fill="url(#trendFill)"/><polyline points={points} fill="none" stroke="#6d5dfc" strokeWidth="2.3" vectorEffect="non-scaling-stroke"/></svg><div className="trend-labels">{data.map((item)=><div key={item.month}><b>{item.validLeads}</b><span>{dayjs(item.month).format('M月')}</span></div>)}</div></div>;
 }
 
+function ScratchAmount({amount,onComplete}:{amount:number;onComplete:()=>void}) {
+  const canvasRef=useRef<HTMLCanvasElement>(null);const drawing=useRef(false);const strokes=useRef(0);const [done,setDone]=useState(false);
+  useEffect(()=>{const canvas=canvasRef.current;if(!canvas)return;const draw=()=>{const width=canvas.clientWidth,height=canvas.clientHeight,dpr=window.devicePixelRatio||1;canvas.width=width*dpr;canvas.height=height*dpr;const ctx=canvas.getContext('2d');if(!ctx)return;ctx.scale(dpr,dpr);const gradient=ctx.createLinearGradient(0,0,width,height);gradient.addColorStop(0,'#d7b86a');gradient.addColorStop(.5,'#f4dc9c');gradient.addColorStop(1,'#b78d35');ctx.fillStyle=gradient;ctx.fillRect(0,0,width,height);ctx.fillStyle='rgba(55,39,16,.78)';ctx.font='600 15px PingFang SC';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('刮开涂层 · 揭晓成交金额',width/2,height/2);};requestAnimationFrame(draw);},[]);
+  const scratch=(event:React.PointerEvent<HTMLCanvasElement>)=>{if(!drawing.current||done)return;const canvas=canvasRef.current;if(!canvas)return;const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,ctx=canvas.getContext('2d');if(!ctx)return;ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation='destination-out';ctx.beginPath();ctx.arc((event.clientX-rect.left)*dpr,(event.clientY-rect.top)*dpr,25*dpr,0,Math.PI*2);ctx.fill();ctx.restore();strokes.current++;if(strokes.current>26){setDone(true);onComplete();}};
+  return <div className={`scratch-amount ${done?'done':''}`}><div className="scratch-prize"><small>本笔成交</small><b><span>¥</span>{amount.toLocaleString()}</b><em>恭喜成交，继续创造好结果</em></div><canvas ref={canvasRef} onPointerDown={(event)=>{drawing.current=true;event.currentTarget.setPointerCapture(event.pointerId);scratch(event);}} onPointerMove={scratch} onPointerUp={()=>drawing.current=false} onPointerCancel={()=>drawing.current=false}/>{!done&&<button onClick={()=>{setDone(true);onComplete();}}>无法刮动？点击揭晓</button>}</div>;
+}
+
 function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const nav = useNavigate();
   const [deepOpen,setDeepOpen]=useState(false);
@@ -222,9 +229,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deepMode,setDeepMode]=useState<'OVERVIEW'|'DISPATCH'|'DEAL'>('OVERVIEW');
   const [deepData,setDeepData]=useState<DeepDive>();
   const [deepError,setDeepError]=useState('');
-  const [dealSurprise,setDealSurprise]=useState<{delta:number;deals:RecentDeal[];kind:'CURRENT'|'NEW'}|null>(null);
+  const [dealSurprise,setDealSurprise]=useState<{delta:number;snapshot:number;deals:RecentDeal[];kind:'CURRENT'|'NEW'}|null>(null);
   const [dealRevealed,setDealRevealed]=useState(false);
   const [dealOpen,setDealOpen]=useState(false);
+  const [scratchComplete,setScratchComplete]=useState(false);
   const surpriseInitialized=useRef('');
   const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${data.selectedMonth}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
@@ -276,11 +284,13 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const runManagement=(path:string)=>{if(path==='#ranking'||path==='#performance'){document.querySelector(path)?.scrollIntoView({behavior:'smooth',block:'start'});return;}nav(path);};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
-    const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const previousRaw=localStorage.getItem(key);const current=Number(gmv);
-    if(surpriseInitialized.current!==key){surpriseInitialized.current=key;if(current>0){setDealSurprise({delta:current,deals:data.recentDeals,kind:'CURRENT'});setDealRevealed(false);}}
-    else if(previousRaw!==null&&current>Number(previousRaw)){const delta=current-Number(previousRaw);let covered=0;const deals:RecentDeal[]=[];for(const deal of data.recentDeals){deals.push(deal);covered+=deal.amount;if(covered>=delta)break;}setDealSurprise({delta,deals,kind:'NEW'});setDealRevealed(false);}
+    const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const revealKey=`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`;const current=Number(gmv);const acknowledged=Number(localStorage.getItem(revealKey)??0);
+    if(surpriseInitialized.current!==`${key}:${current}`){surpriseInitialized.current=`${key}:${current}`;if(current>acknowledged){const delta=acknowledged?current-acknowledged:current;let covered=0;const deals:RecentDeal[]=[];for(const deal of data.recentDeals){deals.push(deal);covered+=deal.amount;if(covered>=delta)break;}setDealSurprise({delta,snapshot:current,deals,kind:acknowledged?'NEW':'CURRENT'});setDealRevealed(false);setScratchComplete(false);}else{setDealSurprise(null);setDealRevealed(true);}}
     localStorage.setItem(key,String(current));
   },[data.summary?.values.gmv,data.selectedMonth,data.user?.id,data.recentDeals]);
+  const scratchDeal=dealSurprise?.deals.find((deal)=>deal.amount>=50_000);
+  const acknowledgeDeal=()=>{if(!dealSurprise||!data.user)return;localStorage.setItem(`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`,String(dealSurprise.snapshot));setDealRevealed(true);};
+  const revealDeal=()=>{if(!scratchDeal)acknowledgeDeal();setDealOpen(true);};
   return (
     <div className="page home-page">
       <section className="welcome">
@@ -325,7 +335,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   ["成交金额", data.summary?.values.gmv, "元"],
                 ].map(([n, v, u]) => (
                   <Col xs={12} md={8} key={String(n)} className={`overview-stat ${n==='成交金额'&&dealSurprise&&!dealRevealed?'new-deal-active':''}`}>
-                    {n==='成交金额'&&dealSurprise&&!dealRevealed?<div className="deal-locked"><Typography.Text>成交金额</Typography.Text><div className="masked-amount"><span>¥</span><b>••••••</b></div><button className="deal-surprise-button" onClick={()=>{setDealRevealed(true);setDealOpen(true);}}><span className="deal-live-dot"/><span>{dealSurprise.kind==='NEW'?'有一笔新成交':'本月喜报待揭晓'}</span><b>点击查看 →</b></button></div>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
+                    {n==='成交金额'&&dealSurprise&&!dealRevealed?<div className="deal-locked"><Typography.Text>成交金额</Typography.Text><div className="masked-amount"><span>¥</span><b>••••••</b></div><button className={`deal-surprise-button ${scratchDeal?'big-deal':''}`} onClick={revealDeal}><span className="deal-live-dot"/><span>{scratchDeal?'大额成交待刮开':dealSurprise.kind==='NEW'?'有一笔新成交':'首次喜报待揭晓'}</span><b>{scratchDeal?'去刮奖':'点击查看'} →</b></button></div>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
                   </Col>
                 ))}
               </Row>
@@ -434,7 +444,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </>}
         </Spin>
       </Drawer>
-      <Modal className="deal-reveal-modal" width={640} title={null} open={dealOpen} footer={null} onCancel={()=>setDealOpen(false)}><div className="deal-reveal-hero"><div className="deal-orbit orbit-one"/><div className="deal-orbit orbit-two"/><div className="deal-reveal-badge"><GiftOutlined/> ZHENYE · GOOD NEWS</div><Typography.Text>{dealSurprise?.kind==='NEW'?'新的成交已经发生':'本月成交金额'}</Typography.Text><Typography.Title>{dealSurprise?.kind==='NEW'?'+ ':''}<small>¥</small>{dealSurprise?.delta.toLocaleString()}</Typography.Title><Typography.Paragraph>好结果，来自每一个标准动作的持续积累</Typography.Paragraph></div><div className="deal-reveal-body"><div className="deal-detail-heading"><div><b>成交明细</b><span>CRM 实时数据</span></div><Tag color="gold">{dealSurprise?.deals.length??0} 笔成交</Tag></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal,index)=><div key={deal.id} className="deal-detail-card"><div className="deal-index">{String(index+1).padStart(2,'0')}</div><div className="deal-main"><b>{deal.organization}</b><span>{deal.projects}</span><small>{dayjs(deal.dealDate).format('YYYY年M月D日')} · 成交周期 {deal.cycleDays} 天</small></div><div className="deal-amount">¥{deal.amount.toLocaleString()}</div></div>)}</div><Button className="deal-accept-button" type="primary" size="large" block onClick={()=>setDealOpen(false)}>收下喜报，继续创造结果</Button></div></Modal>
+      <Modal className="deal-reveal-modal" width={640} title={null} open={dealOpen} footer={null} onCancel={()=>setDealOpen(false)}><div className={`deal-reveal-hero ${scratchDeal?'scratch-mode':''}`}><div className="deal-orbit orbit-one"/><div className="deal-orbit orbit-two"/><div className="deal-reveal-badge"><GiftOutlined/> ZHENYE · GOOD NEWS</div><Typography.Text>{scratchDeal?'恭喜获得一笔大额成交':dealSurprise?.kind==='NEW'?'新的成交已经发生':'首次成交喜报'}</Typography.Text>{scratchDeal?<ScratchAmount key={scratchDeal.id} amount={scratchDeal.amount} onComplete={()=>{setScratchComplete(true);acknowledgeDeal();}}/>:<Typography.Title>{dealSurprise?.kind==='NEW'?'+ ':''}<small>¥</small>{dealSurprise?.delta.toLocaleString()}</Typography.Title>}<Typography.Paragraph>{scratchDeal&&!scratchComplete?'亲手刮开奖励，揭晓这一笔好结果':'好结果，来自每一个标准动作的持续积累'}</Typography.Paragraph></div>{(!scratchDeal||scratchComplete)&&<div className="deal-reveal-body"><div className="deal-detail-heading"><div><b>成交明细</b><span>CRM 实时数据</span></div><Tag color="gold">{dealSurprise?.deals.length??0} 笔成交</Tag></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal,index)=><div key={deal.id} className="deal-detail-card"><div className="deal-index">{String(index+1).padStart(2,'0')}</div><div className="deal-main"><b>{deal.organization}</b><span>{deal.projects}</span><small>{dayjs(deal.dealDate).format('YYYY年M月D日')} · 成交周期 {deal.cycleDays} 天</small></div><div className="deal-amount">¥{deal.amount.toLocaleString()}</div></div>)}</div><Button className="deal-accept-button" type="primary" size="large" block onClick={()=>setDealOpen(false)}>收下喜报，继续创造结果</Button></div>}</Modal>
       <div className="section-title">
         <Typography.Title level={3}>{dayjs(data.selectedMonth).format('YYYY年M月')}目标</Typography.Title>
         <Typography.Text type="secondary">
