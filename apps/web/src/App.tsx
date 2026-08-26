@@ -81,6 +81,7 @@ import type {
   LearningModule,
   InterventionEffect,
   TeamOverviewRow,
+  Effectiveness,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -123,11 +124,12 @@ function useWorkspace() {
   const [recentDeals,setRecentDeals]=useState<RecentDeal[]>([]);
   const [battleSteps,setBattleSteps]=useState<BattleStep[]>([]);
   const [interventionEffects,setInterventionEffects]=useState<InterventionEffect[]>([]);
+  const [effectiveness,setEffectiveness]=useState<Effectiveness>();
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr,tp,rd,ie]=await Promise.all([
+      const [s,td,dg,t,tr,tp,rd,ie,ef]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
@@ -136,8 +138,9 @@ function useWorkspace() {
         user?.role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
         api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
         user?.role==='MANAGER'?api<InterventionEffect[]>('/metrics/intervention-effects'):Promise.resolve(undefined),
+        api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -170,6 +173,7 @@ function useWorkspace() {
       setToday(td);
       setRecentDeals(rd.deals);
       setBattleSteps(bs);
+      setEffectiveness(await api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`));
       if(u.role==='MANAGER'){const [ranking,performance,effects]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`),api<InterventionEffect[]>('/metrics/intervention-effects')]);setTeamRanking(ranking);setTeamPerformance(performance);setInterventionEffects(effects);}
       setLastUpdated(new Date().toISOString());
     } catch {
@@ -206,6 +210,7 @@ function useWorkspace() {
     recentDeals,
     battleSteps,
     interventionEffects,
+    effectiveness,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -313,6 +318,9 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   },[data.summary?.values.gmv,data.selectedMonth,data.user?.id,data.recentDeals]);
   const scratchDeal=dealSurprise?.deals.find((deal)=>deal.amount>=50_000);
   const overviewSummary=data.user?.role==='SUPER_ADMIN'&&brandSummary?brandSummary.month:data.summary;
+  const effectivenessTeam=data.effectiveness?.teams.find((team)=>team.teamId===data.user?.teamId)??data.effectiveness?.teams[0];
+  const selfEffectiveness=effectivenessTeam?.members.find((member)=>member.memberId===data.user?.id);
+  const effectivenessStatus=(status:string)=>status==='AVERAGE_REACHED'?{label:'已达团队平均',color:'green'}:status==='NEAR_AVERAGE'?{label:'接近团队平均',color:'gold'}:{label:'需要重点提升',color:'red'};
   const acknowledgeDeal=()=>{if(!dealSurprise||!data.user)return;localStorage.setItem(`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`,String(dealSurprise.snapshot));setDealRevealed(true);};
   const revealDeal=()=>{if(!scratchDeal)acknowledgeDeal();setDealOpen(true);};
   return (
@@ -437,6 +445,18 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         ]}/></Card>
         <div className="section-title"><div><Typography.Title level={3}>小组经营下钻</Typography.Title><Typography.Text type="secondary">切换团队查看组员表现和经营趋势</Typography.Text></div><Select value={adminTeamId} style={{minWidth:180}} onChange={setAdminTeamId} options={adminTeams.map((team)=>({value:team.teamId,label:`${team.teamName} · ${team.managerName}`}))}/></div>
         <Row gutter={[18,18]}><Col xs={24} xl={14}><Card className="panel" title="成员表现"><Table rowKey="memberId" size="small" pagination={false} dataSource={adminRanking?.rows??[]} columns={[{title:'排名',dataIndex:'rank',width:60},{title:'成员',dataIndex:'name'},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'成交',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} /></Card></Col><Col xs={24} xl={10}><Card className="panel trend-card" title="近6个月有效客资趋势">{adminPerformance?.trend?.length?<TrendChart data={adminPerformance.trend}/>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}/>}</Card></Col></Row>
+      </>}
+      {selfEffectiveness&&<>
+        <div className="section-title"><div><Typography.Title level={3}>我的成长进度</Typography.Title><Typography.Text type="secondary">用本月有效客资、派单和成交对比团队人均水平</Typography.Text></div><Tag color={effectivenessStatus(selfEffectiveness.status).color}>{effectivenessStatus(selfEffectiveness.status).label}</Tag></div>
+        <Card className="panel effectiveness-personal"><Row gutter={[18,18]} align="middle"><Col xs={24} lg={7}><div className="effectiveness-score"><Progress type="dashboard" percent={Math.min(100,selfEffectiveness.averageScore)} size={132}/><div><b>{selfEffectiveness.stage}</b><span>入职第 {selfEffectiveness.daysInRole} 天</span></div></div></Col><Col xs={24} lg={17}><Row gutter={[12,12]}>{[['有效客资',selfEffectiveness.values.validLeads,effectivenessTeam?.benchmarks.validLeads],['派单客户',selfEffectiveness.values.dispatchCustomers,effectivenessTeam?.benchmarks.dispatchCustomers],['成交金额',selfEffectiveness.values.gmv,effectivenessTeam?.benchmarks.gmv]].map(([name,value,average])=><Col xs={24} md={8} key={String(name)}><div className="growth-metric"><span>{name}</span><b>{Number(value).toLocaleString()}{name==='成交金额'?'元':'人'}</b><small>团队人均 {Math.round(Number(average??0)).toLocaleString()}{name==='成交金额'?'元':'人'}</small></div></Col>)}</Row><div className="growth-footer"><span>学习完成率 <b>{selfEffectiveness.learningRate}%</b></span><span>待完成任务 <b>{selfEffectiveness.openTasks} 项</b></span><Button type="primary" onClick={()=>nav(selfEffectiveness.status==='AVERAGE_REACHED'?'/learning':'/learning')}>{selfEffectiveness.status==='AVERAGE_REACHED'?'继续巩固':'补齐能力差距'}</Button></div></Col></Row></Card>
+      </>}
+      {data.user?.role==='MANAGER'&&effectivenessTeam&&<>
+        <div className="section-title"><div><Typography.Title level={3}>新人培养与管理执行</Typography.Title><Typography.Text type="secondary">用统一标准确认新人有没有进步、管理动作有没有闭环</Typography.Text></div><Tag color={effectivenessTeam.management.score>=80?'green':'orange'}>管理执行率 {effectivenessTeam.management.score}%</Tag></div>
+        <Row gutter={[18,18]}><Col xs={24} xl={8}><Card className="panel management-effect-card"><Progress type="dashboard" percent={effectivenessTeam.management.score} size={144}/><div className="management-effect-grid"><span>目标覆盖<b>{effectivenessTeam.management.goalCoverage}%</b></span><span>异常干预<b>{effectivenessTeam.management.interventionCoverage}%</b></span><span>任务闭环<b>{effectivenessTeam.management.taskClosure}%</b></span></div></Card></Col><Col xs={24} xl={16}><Card className="panel" title="成员成长状态"><Table rowKey="memberId" size="small" pagination={false} dataSource={effectivenessTeam.members} columns={[{title:'成员',render:(_,row)=><div><b>{row.name}</b><br/><Typography.Text type="secondary">{row.stage} · 第{row.daysInRole}天</Typography.Text></div>},{title:'达到人均水平',dataIndex:'averageScore',render:(value,row)=><div><Tag color={effectivenessStatus(row.status).color}>{effectivenessStatus(row.status).label}</Tag><Progress percent={Math.min(100,value)} size="small"/></div>},{title:'学习',dataIndex:'learningRate',render:(value)=>`${value}%`},{title:'待办',dataIndex:'openTasks',render:(value)=>`${value}项`},{title:'动作',render:(_,row)=><Button size="small" type={row.status==='BELOW_AVERAGE'?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&issue=${encodeURIComponent('成长跟进')}`)}>安排跟进</Button>}]} /></Card></Col></Row>
+      </>}
+      {data.user?.role==='SUPER_ADMIN'&&data.effectiveness&&<>
+        <div className="section-title"><div><Typography.Title level={3}>人才培养与组长履职</Typography.Title><Typography.Text type="secondary">跨团队比较新人达标效果与管理标准执行质量</Typography.Text></div><Tag color="purple">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></div>
+        <Card className="panel effectiveness-company"><Table rowKey="teamId" pagination={false} dataSource={data.effectiveness.teams} scroll={{x:1050}} columns={[{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'组长履职',dataIndex:['management','score'],sorter:(a,b)=>a.management.score-b.management.score,render:(value:number)=><div><b>{value}%</b><Progress percent={value} size="small" status={value<70?'exception':'normal'}/></div>},{title:'目标覆盖',dataIndex:['management','goalCoverage'],render:(value:number)=>`${value}%`},{title:'异常干预',dataIndex:['management','interventionCoverage'],render:(value:number)=>`${value}%`},{title:'任务闭环',dataIndex:['management','taskClosure'],render:(value:number)=>`${value}%`},{title:'新人',dataIndex:'newcomerCount',render:(value:number)=>`${value}人`},{title:'已达人均',dataIndex:'reachedCount',render:(value:number)=>`${value}人`},{title:'重点提升',dataIndex:'atRiskCount',render:(value:number)=><Tag color={value?'red':'green'}>{value}人</Tag>}]} /></Card>
       </>}
       <div className="section-title">
         <div>
@@ -770,6 +790,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const create = async () => {
     try {
       const v = await form.validateFields();
+      if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
       await api(open === "team" ? "/admin/teams" : "/admin/members", {
         method: "POST",
         body: JSON.stringify(v),
@@ -799,12 +820,13 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const openEdit = (member: User) => {
     setEditing(member);
-    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,permissions:member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value) });
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),permissions:member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value) });
   };
   const saveEdit = async () => {
     if (!editing) return;
     try {
       const values = await editForm.validateFields();
+      if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
       await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(values) });
       msg.success("成员资料已更新");
       setEditing(undefined);
@@ -942,6 +964,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据">
                 <Input placeholder="例如 1836329200961851392" />
               </Form.Item>
+              <Form.Item label="入职日期" name="joinedAt" initialValue={dayjs()} rules={[{required:true,message:'请选择入职日期'}]} extra="用于计算新人阶段与达到团队平均水平所需时间"><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
               <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工首次登录后必须修改">
                 <Input.Password />
               </Form.Item>
@@ -984,6 +1007,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="成员姓名" name="name" rules={[{required:true,message:"请输入成员姓名"}]}><Input /></Form.Item>
           <Form.Item label="登录账号" name="username" rules={[{required:true,message:"请输入登录账号"}]}><Input /></Form.Item>
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据"><Input /></Form.Item>
+          <Form.Item label="入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>

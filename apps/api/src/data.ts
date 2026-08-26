@@ -7,9 +7,9 @@ export const teams = [
   { id: 'team-2', companyId: company.id, name: '增长二组' },
 ];
 export const members = [
-  { id: 'u-admin', name: '超级管理员', username: 'admin', authSubject: null, crmEmployeeId:null, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], role: 'SUPER_ADMIN' as Role, teamId: null, active: true },
-  { id: 'u-manager', name: '王组长', username: 'manager', authSubject: null, crmEmployeeId:null, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], role: 'MANAGER' as Role, teamId: 'team-1', active: true },
-  { id: 'u-operator', name: '小帧', username: 'operator', authSubject: null, crmEmployeeId: '1836329200961851392', passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], role: 'OPERATOR' as Role, teamId: 'team-1', active: true },
+  { id: 'u-admin', name: '超级管理员', username: 'admin', authSubject: null, crmEmployeeId:null, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], joinedAt:'2026-08-01T00:00:00.000Z', role: 'SUPER_ADMIN' as Role, teamId: null, active: true },
+  { id: 'u-manager', name: '王组长', username: 'manager', authSubject: null, crmEmployeeId:null, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], joinedAt:'2026-08-01T00:00:00.000Z', role: 'MANAGER' as Role, teamId: 'team-1', active: true },
+  { id: 'u-operator', name: '小帧', username: 'operator', authSubject: null, crmEmployeeId: '1836329200961851392', passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], joinedAt:'2026-08-01T00:00:00.000Z', role: 'OPERATOR' as Role, teamId: 'team-1', active: true },
 ];
 export const apps = [
   { id: 'image-ai', name: 'AI 生图', description: '快速生成获客与沟通素材', icon: 'PictureOutlined', url: 'https://image.grsai.ai/', openMode: 'EMBED', roles: ['OPERATOR','MANAGER','SUPER_ADMIN'] as Role[], teamIds: [], sort: 1, enabled: true },

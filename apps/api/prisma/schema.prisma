@@ -50,6 +50,7 @@ model Member {
   mustChangePassword Boolean @default(true)
   tokenVersion Int @default(0)
   permissions String[] @default([])
+  joinedAt DateTime @default(now())
   @@index([teamId])
   @@index([crmEmployeeId])
 }

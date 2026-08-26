@@ -1,5 +1,5 @@
 export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN';
-export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[] };
+export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[];joinedAt:string };
 export type Team = { id:string; companyId:string; name:string };
 export type WorkApp = { id:string; name:string; description:string; icon:string; url:string; openMode:'EMBED'|'NEW_TAB'; roles:Role[]; teamIds:string[]; sort:number; enabled:boolean };
 export type Goal = { id:string; month:string; scope:'TEAM'|'USER'; userId:string|null; teamId:string|null; metricCode:string; target:number };
@@ -22,3 +22,6 @@ export type OperationsStatus = { checkedAt:string; services:{api:{status:string}
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type BattleStep = { id:string; title:string; description:string; completionType:'DAILY_GOAL'|'METRIC'|'TASKS_CLOSED'; metricCode:string|null; threshold:number; actionType:'APP'|'TASKS'|'NONE'; appId:string|null; teamIds:string[]; sort:number; enabled:boolean };
 export type LearningModule = { id:string; stage:string; title:string; description:string; content:string; appId:string|null; teamIds:string[]; sort:number; enabled:boolean; completedAt?:string|null };
+export type EffectivenessMember = { memberId:string;name:string;joinedAt:string;daysInRole:number;stage:string;status:'AVERAGE_REACHED'|'NEAR_AVERAGE'|'BELOW_AVERAGE';averageScore:number;learningRate:number;openTasks:number;values:{validLeads:number;dispatchCustomers:number;gmv:number};today:{validLeads:number;dispatchCustomers:number;gmv:number} };
+export type EffectivenessTeam = { teamId:string;teamName:string;managerId:string|null;managerName:string;benchmarks:{validLeads:number;dispatchCustomers:number;gmv:number};memberCount:number;newcomerCount:number;reachedCount:number;atRiskCount:number;management:{score:number;goalCoverage:number;interventionCoverage:number;taskClosure:number};members:EffectivenessMember[] };
+export type Effectiveness = { month:string;date:string;teams:EffectivenessTeam[] };
