@@ -231,6 +231,19 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const todayValid=data.today?.personal.values.valid_leads??0;
   const todayTarget=dailyGoal?.target??0;
   const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
+  const todayValues=data.today?.personal.values??{};
+  const openAssignedTasks=data.tasks.filter((task)=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;
+  const battleSteps=[
+    {key:'target',title:'确认今日目标',description:todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标',done:todayTarget>0,action:'目标'},
+    {key:'acquire',title:'启动获客',description:'使用获客工具完成第一批客资入库',done:Number(todayValues.total_customers??0)>0,action:'AI自动获客'},
+    {key:'qualify',title:'筛选有效客资',description:'判断需求并用聊天辅助推进沟通',done:Number(todayValues.valid_leads??0)>0,action:'聊天辅助'},
+    {key:'dispatch',title:'推进首次派单',description:'把有效客户推进到明确项目和机构',done:Number(todayValues.dispatch_customers??0)>0,action:'聊天辅助'},
+    {key:'tasks',title:'完成今日待办',description:openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环',done:openAssignedTasks===0,action:'查看任务'},
+  ];
+  const battleCompleted=battleSteps.filter((step)=>step.done).length;
+  const battlePercent=Math.round(battleCompleted/battleSteps.length*100);
+  const nextBattleStep=battleSteps.find((step)=>!step.done);
+  const runBattleAction=(action:string)=>{if(action==='查看任务')return nav('/tasks');const app=data.apps.find((item)=>item.name.includes(action));if(!app)return;app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`);};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
     const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const previousRaw=localStorage.getItem(key);const current=Number(gmv);
@@ -311,6 +324,13 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={92} strokeWidth={9} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
         {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
       </Row>
+      {data.user?.role==='OPERATOR'&&<>
+        <div className="section-title"><div><Typography.Title level={3}>新人今日作战台</Typography.Title><Typography.Text type="secondary">跟着标准动作执行，逐步达到团队平均水平</Typography.Text></div><Tag color={battlePercent===100?'green':'purple'}>{battleCompleted}/{battleSteps.length} 已完成</Tag></div>
+        <Row gutter={[18,18]}>
+          <Col xs={24} lg={9}><Card className="battle-focus-card"><div className="battle-progress"><Progress type="circle" percent={battlePercent} size={108} strokeWidth={8}/><div><Typography.Text>当前重点</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持节奏，等待新的客户和任务反馈。'}</Typography.Paragraph></div></div>{nextBattleStep&&<Button type="primary" size="large" block disabled={nextBattleStep.action==='目标'} onClick={()=>runBattleAction(nextBattleStep.action)}>{nextBattleStep.action==='目标'?'请组长设置目标':`立即执行 · ${nextBattleStep.action}`}</Button>}<div className="benchmark-line"><span>我的今日有效客资 <b>{Number(todayValues.valid_leads??0)}</b></span><span>团队人均 <b>{Number(data.today?.benchmark?.values.valid_leads??0)}</b></span></div></Card></Col>
+          <Col xs={24} lg={15}><Card className="panel battle-list-card" title="今日标准动作"><div className="battle-list">{battleSteps.map((step,index)=><div className={`battle-step ${step.done?'done':nextBattleStep?.key===step.key?'current':''}`} key={step.key}><div className="battle-step-index">{step.done?<CheckCircleOutlined/>:index+1}</div><div className="battle-step-copy"><b>{step.title}</b><span>{step.description}</span></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" disabled={step.action==='目标'} onClick={()=>runBattleAction(step.action)}>{step.action==='目标'?'待设置':step.action}</Button>}</div>)}</div></Card></Col>
+        </Row>
+      </>}
       {data.user?.role==='MANAGER'&&<>
         <div className="section-title"><div><Typography.Title level={3}>团队成员今日进度</Typography.Title><Typography.Text type="secondary">自动识别未达标成员，组长可直接安排跟进</Typography.Text></div><Tag color={(data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0)>0?'orange':'green'}>{data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0} 人未达标</Tag></div>
         <Card className="panel ranking-card"><Table rowKey="memberId" pagination={false} dataSource={data.teamRanking?.rows??[]} scroll={{x:920}} columns={[

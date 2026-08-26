@@ -303,6 +303,25 @@ body {
 .service-dot.warning { color:#ff4d4f2b; background:#ff4d4f; }
 .operations-row { margin-top:16px; }
 .operations-row .panel { height:100%; }
+.battle-focus-card { height:100%; border:0 !important; border-radius:22px !important; color:#fff; background:radial-gradient(circle at 90% 0,#8f82ff 0,transparent 34%),linear-gradient(145deg,#282633,#45405e) !important; box-shadow:0 16px 38px rgba(49,44,74,.16); }
+.battle-focus-card .ant-card-body { height:100%; display:flex; flex-direction:column; }
+.battle-focus-card .ant-progress-text, .battle-focus-card .ant-typography, .battle-focus-card h3 { color:#fff !important; }
+.battle-focus-card p { color:#c9c5d4 !important; }
+.battle-progress { display:flex; gap:18px; align-items:center; flex:1; }
+.battle-progress h3 { margin:5px 0 !important; }
+.battle-focus-card .ant-btn-primary { margin-top:18px; height:46px; background:#fff !important; color:#5145c7 !important; border:0; font-weight:700; }
+.benchmark-line { display:flex; justify-content:space-between; gap:12px; border-top:1px solid rgba(255,255,255,.12); margin-top:18px; padding-top:15px; color:#bbb7c8; font-size:11px; }
+.benchmark-line b { display:block; color:#fff; font-size:19px; }
+.battle-list-card { height:100%; }
+.battle-list { display:flex; flex-direction:column; }
+.battle-step { min-height:65px; display:grid; grid-template-columns:38px 1fr auto; gap:12px; align-items:center; padding:9px 10px; border-radius:13px; }
+.battle-step + .battle-step { border-top:1px solid #f0f0f3; }
+.battle-step.current { background:#f2f0ff; border-top-color:transparent; }
+.battle-step-index { width:30px; height:30px; display:grid; place-items:center; border-radius:10px; background:#f0f1f4; color:#747986; font-weight:700; }
+.battle-step.done .battle-step-index { color:#389e0d; background:#f0faeb; }
+.battle-step.current .battle-step-index { color:#fff; background:#6d5dfc; }
+.battle-step-copy { display:flex; flex-direction:column; min-width:0; }
+.battle-step-copy span { color:#9296a0; font-size:12px; }
 .embed-page {
   height: calc(100vh - 72px);
   display: flex;
@@ -427,6 +446,10 @@ body {
   .deal-detail-card { grid-template-columns:34px 1fr; }
   .deal-amount { grid-column:2; }
   .deal-surprise-button > span:nth-child(2) { display:none; }
+  .battle-progress { align-items:flex-start; }
+  .battle-progress .ant-progress { flex:0 0 auto; }
+  .battle-step { grid-template-columns:34px 1fr; }
+  .battle-step > .ant-btn, .battle-step > .ant-tag { grid-column:2; width:max-content; }
   .embed-bar {
     gap: 10px;
   }
