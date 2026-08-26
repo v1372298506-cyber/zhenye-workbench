@@ -1,7 +1,7 @@
 import hmac
 import runpy
 from calendar import monthrange
-from datetime import datetime
+from datetime import datetime, timedelta
 from os import environ
 
 import clickhouse_connect
@@ -12,7 +12,7 @@ from pydantic import BaseModel
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "deal_customers", "deal_amount"}
-ALLOWED_FILTERS = {"month", "date", "crm_employee_ids"}
+ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
 
 
 class Filter(BaseModel):
@@ -53,16 +53,27 @@ def month_range(value: str):
     except ValueError as exc:
         raise HTTPException(400, "invalid month") from exc
     end = start.replace(day=monthrange(start.year, start.month)[1], hour=23, minute=59, second=59)
-    return start, end
+    return start - timedelta(hours=8), end - timedelta(hours=8)
 
 
 def query_range(values: dict[str, str]):
+    if "date_from" in values or "date_to" in values:
+        if not values.get("date_from") or not values.get("date_to"):
+            raise HTTPException(400, "date_from and date_to are both required")
+        try:
+            start = datetime.strptime(values["date_from"], "%Y-%m-%d")
+            end = datetime.strptime(values["date_to"], "%Y-%m-%d").replace(hour=23, minute=59, second=59)
+        except ValueError as exc:
+            raise HTTPException(400, "invalid date range") from exc
+        if end < start:
+            raise HTTPException(400, "invalid date range")
+        return start - timedelta(hours=8), end - timedelta(hours=8)
     if "date" in values:
         try:
             start = datetime.strptime(values["date"], "%Y-%m-%d")
         except ValueError as exc:
             raise HTTPException(400, "invalid date") from exc
-        return start, start.replace(hour=23, minute=59, second=59)
+        return start - timedelta(hours=8), start.replace(hour=23, minute=59, second=59) - timedelta(hours=8)
     if "month" in values:
         return month_range(values["month"])
     raise HTTPException(400, "month or date is required")
@@ -131,13 +142,20 @@ def query(body: Query, authorization: str | None = Header(default=None)):
             "deal_customers": 0, "deal_amount": 0,
             "warning": "CRM员工ID尚未关联任何渠道",
         }]}
-    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids}
-    channel_filter = "channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "channel_id IN (SELECT id FROM brand_channels)"
-    customer_channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    brand = values.get("brand", "ZHENYAN")
+    if brand not in {"ALL", "ZHENYAN", "YEMEI"}:
+        raise HTTPException(400, "invalid brand")
+    params = {"start": start, "end": end, "channel_ids": channel_ids, "brand": brand}
+    channel_filter = "channel_id IN {channel_ids:Array(UInt64)} AND channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "channel_id IN (SELECT id FROM brand_channels)"
+    customer_channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
     sql = """
     WITH brand_channels AS (
       SELECT id FROM ods.channel
-      WHERE del_flag = 0 AND enable_flag = 1 AND channel_name LIKE {brand:String}
+      WHERE del_flag = 0 AND (
+        ({brand:String}='ZHENYAN' AND channel_name LIKE '%帧颜%') OR
+        ({brand:String}='YEMEI' AND (channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')) OR
+        ({brand:String}='ALL' AND (channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%'))
+      )
     ),
     customer_metrics AS (
       SELECT count() AS total_customers, countIf(customer_type != 6) AS valid_customers
@@ -158,7 +176,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
       INNER JOIN ods.customer c ON c.id = d.customer_id
       WHERE d.tenant_id = 1 AND d.del_flag = 0 AND d.deal_status != 2 AND d.transaction_type != 0
         AND c.del_flag = 0 AND c.customer_type != 6 AND __CUSTOMER_CHANNEL_FILTER__
-        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     )
     SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount
     FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN deal_metrics

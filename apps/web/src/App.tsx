@@ -76,12 +76,15 @@ import type {
   OperationsStatus,
   RecentDeal,
   BattleStep,
+  BrandKey,
+  BrandSummary,
   LearningModule,
   InterventionEffect,
   TeamOverviewRow,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
+const { RangePicker } = DatePicker;
 const roleLabel = {
   OPERATOR: "业务专员",
   MANAGER: "组长",
@@ -238,6 +241,12 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [adminTeamId,setAdminTeamId]=useState<string>();
   const [adminRanking,setAdminRanking]=useState<TeamRanking>();
   const [adminPerformance,setAdminPerformance]=useState<TeamPerformance>();
+  const [brand,setBrand]=useState<BrandKey>('ALL');
+  const [brandRange,setBrandRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(()=>{const month=dayjs().startOf('month');return [month,dayjs().subtract(1,'day')];});
+  const [brandSummary,setBrandSummary]=useState<BrandSummary>();
+  const [brandLoading,setBrandLoading]=useState(false);
+  const [brandGoalOpen,setBrandGoalOpen]=useState(false);
+  const [brandGoalForm]=Form.useForm();
   const surpriseInitialized=useRef('');
   const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${data.selectedMonth}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
@@ -289,6 +298,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const runManagement=(path:string)=>{if(path==='#ranking'||path==='#performance'){document.querySelector(path)?.scrollIntoView({behavior:'smooth',block:'start'});return;}nav(path);};
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`).then((result)=>{setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);});},[data.user?.role,data.selectedMonth,data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN'||!adminTeamId)return;void Promise.all([api<TeamRanking>(`/metrics/team-ranking?teamId=${adminTeamId}&date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?teamId=${adminTeamId}&month=${data.selectedMonth}`)]).then(([ranking,performance])=>{setAdminRanking(ranking);setAdminPerformance(performance);});},[data.user?.role,adminTeamId,data.selectedMonth,data.lastUpdated]);
+  useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);},[data.user?.role,data.selectedMonth]);
+  useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const [start,end]=brandRange;setBrandLoading(true);void api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`).then(setBrandSummary).finally(()=>setBrandLoading(false));},[data.user?.role,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
+  const saveBrandGoals=async()=>{const values=await brandGoalForm.validateFields();await api('/admin/brand-goals/batch',{method:'POST',body:JSON.stringify({month:brandRange[0].format('YYYY-MM'),brand,goals:[{metricCode:'valid_leads',target:values.valid_leads},{metricCode:'dispatch_customers',target:values.dispatch_customers},{metricCode:'gmv',target:values.gmv}]})});setBrandGoalOpen(false);message.success('渠道目标已保存');const result=await api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${brandRange[0].format('YYYY-MM-DD')}&endDate=${brandRange[1].format('YYYY-MM-DD')}`);setBrandSummary(result);};
+  const openBrandGoals=()=>{const goals=Object.fromEntries((brandSummary?.goals??[]).map((goal)=>[goal.metricCode,goal.target]));brandGoalForm.setFieldsValue(goals);setBrandGoalOpen(true);};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
     const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const revealKey=`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`;const current=Number(gmv);const acknowledged=Number(localStorage.getItem(revealKey)??0);
@@ -296,6 +309,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     localStorage.setItem(key,String(current));
   },[data.summary?.values.gmv,data.selectedMonth,data.user?.id,data.recentDeals]);
   const scratchDeal=dealSurprise?.deals.find((deal)=>deal.amount>=50_000);
+  const overviewSummary=data.user?.role==='SUPER_ADMIN'&&brandSummary?brandSummary.month:data.summary;
   const acknowledgeDeal=()=>{if(!dealSurprise||!data.user)return;localStorage.setItem(`zhenye:revealed-gmv:${data.user.id}:${data.selectedMonth}`,String(dealSurprise.snapshot));setDealRevealed(true);};
   const revealDeal=()=>{if(!scratchDeal)acknowledgeDeal();setDealOpen(true);};
   return (
@@ -332,23 +346,26 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 </Tag></Space>
               }
             >
+              {data.user?.role==='SUPER_ADMIN'&&<div className="brand-toolbar"><Segmented value={brand} onChange={(value)=>setBrand(value as BrandKey)} options={[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/><RangePicker allowClear={false} value={brandRange} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setBrandRange([values[0],values[1]])}/></div>}
+              <Spin spinning={data.user?.role==='SUPER_ADMIN'&&brandLoading}>
               <Row gutter={16}>
                 {[
-                  ["总客户", data.summary?.values.total_customers, "人"],
-                  ["有效客户", data.summary?.values.valid_leads, "人"],
-                  ["派单客户", data.summary?.values.dispatch_customers, "人"],
-                  ["有效率", data.summary?.values.valid_rate, "%"],
-                  ["派单率", data.summary?.values.dispatch_rate, "%"],
-                  ["成交金额", data.summary?.values.gmv, "元"],
+                  ["总客户", overviewSummary?.values.total_customers, "人"],
+                  ["有效客户", overviewSummary?.values.valid_leads, "人"],
+                  ["派单客户", overviewSummary?.values.dispatch_customers, "人"],
+                  ["有效率", overviewSummary?.values.valid_rate, "%"],
+                  ["派单率", overviewSummary?.values.dispatch_rate, "%"],
+                  ["成交金额", overviewSummary?.values.gmv, "元"],
                 ].map(([n, v, u]) => (
                   <Col xs={12} md={8} key={String(n)} className={`overview-stat ${n==='成交金额'&&dealSurprise&&!dealRevealed?'new-deal-active':''}`}>
                     {n==='成交金额'&&dealSurprise&&!dealRevealed?<div className="deal-locked"><Typography.Text>成交金额</Typography.Text><div className="masked-amount"><span>¥</span><b>••••••</b></div><button className={`deal-surprise-button ${scratchDeal?'big-deal':''}`} onClick={revealDeal}><span className="deal-live-dot"/><span>{scratchDeal?'大额成交待刮开':dealSurprise.kind==='NEW'?'有一笔新成交':'首次喜报待揭晓'}</span><b>{scratchDeal?'去刮奖':'点击查看'} →</b></button></div>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
                   </Col>
                 ))}
               </Row>
-              {data.summary?.warning && (
+              </Spin>
+              {overviewSummary?.warning && (
                 <Typography.Text type="warning">
-                  {data.summary.warning}
+                  {overviewSummary.warning}
                 </Typography.Text>
               )}
             </Card>
@@ -366,11 +383,15 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Card>
         </Col>
       </Row>
-      <div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日新增有效客资实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
+      {data.user?.role==='SUPER_ADMIN'&&brandSummary&&<>
+        <div className="section-title"><div><Typography.Title level={3}>渠道目标与今日数据</Typography.Title><Typography.Text type="secondary">{brand==='ALL'?'全部（帧颜 + 野美 + 智美星翰）':brand==='ZHENYAN'?'帧颜渠道':'野美渠道（含智美星翰）'} · {brandRange[0].format('M月D日')}—{brandRange[1].format('M月D日')}</Typography.Text></div><Button type="primary" onClick={openBrandGoals}>设置目标</Button></div>
+        <Row gutter={[18,18]}><Col xs={24} xl={15}><Card className="panel brand-goals-card" title="目标完成率"><Row gutter={[14,14]}>{[{code:'valid_leads',name:'有效客户',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}].map((metric)=>{const goal=brandSummary.goals.find((item)=>item.metricCode===metric.code);const actual=Number(brandSummary.month.values[metric.code]??0);const percent=goal?.target?Math.round(actual/goal.target*100):0;return <Col xs={24} md={8} key={metric.code}><div className="brand-goal-item"><Flex justify="space-between"><Typography.Text>{metric.name}</Typography.Text><b>{goal?`${percent}%`:'未设置'}</b></Flex><Typography.Title level={4}>{actual.toLocaleString()} <small>/ {goal?goal.target.toLocaleString():'--'} {metric.unit}</small></Typography.Title><Progress percent={Math.min(100,percent)} showInfo={false}/></div></Col>})}</Row></Card></Col><Col xs={24} xl={9}><Card className="panel brand-today-card" title={`今日数据 · ${dayjs(brandSummary.today.month).format('M月D日')}`}><Row gutter={[10,12]}>{[['总客户','total_customers'],['有效客户','valid_leads'],['派单客户','dispatch_customers'],['成交客户','deal_customers'],['成交金额','gmv']].map(([name,code])=><Col span={code==='gmv'?24:12} key={code}><Statistic title={name} value={Number(brandSummary.today.values[code]??0)} suffix={code==='gmv'?'元':'人'}/></Col>)}</Row></Card></Col></Row>
+      </>}
+      {data.user?.role!=='SUPER_ADMIN'&&<><div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日新增有效客资实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
       <Row gutter={[18,18]}>
         <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={92} strokeWidth={9} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
         {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
-      </Row>
+      </Row></>}
       {data.user?.role==='OPERATOR'&&<>
         <div className="section-title"><div><Typography.Title level={3}>新人今日作战台</Typography.Title><Typography.Text type="secondary">跟着标准动作执行，逐步达到团队平均水平</Typography.Text></div><Tag color={battlePercent===100?'green':'purple'}>{battleCompleted}/{battleSteps.length} 已完成</Tag></div>
         <Row gutter={[18,18]}>
@@ -449,6 +470,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Col>
         ))}
       </Row>
+      <Modal title={`设置${brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美（含智美星翰）'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="有效客户目标" name="valid_leads" rules={[{required:true,message:'请输入有效客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="派单客户目标" name="dispatch_customers" rules={[{required:true,message:'请输入派单客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
       <Drawer title="团队经营深层数据" open={deepOpen} onClose={()=>setDeepOpen(false)} width={760}>
         <Spin spinning={deepLoading}>
           {deepError?<Typography.Text type="danger">{deepError}</Typography.Text>:<>

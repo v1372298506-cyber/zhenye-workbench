@@ -4,7 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { company, Role } from './data';
 import { CrmGatewayClient } from './crm-gateway';
@@ -266,6 +266,26 @@ class ApiController {
     if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId);
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
     return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
+  }
+  @Get('metrics/brand-summary') async brandSummary(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') requestedStart?:string,@Query('endDate') requestedEnd?:string) {
+    const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
+    const today=shanghaiDate();const month=today.slice(0,7);const startDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedStart??'')?String(requestedStart):`${month}-01`;const endDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedEnd??'')?String(requestedEnd):today;
+    if(startDate>endDate)return {error:'INVALID_DATE_RANGE'};
+    const [rangeSummary,todaySummary]=await Promise.all([this.crm.summary({startDate,endDate,brand},8),this.crm.summary({date:today,brand},8)]);
+    const goals=store.brandGoals.filter((goal)=>goal.month===startDate.slice(0,7)&&goal.brand===brand);
+    const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
+    return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
+  }
+  @Get('admin/brand-goals') brandGoals(@Headers('x-demo-user') id:string|undefined,@Query('month') month=shanghaiMonth(),@Query('brand') brand='ALL') {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};return store.brandGoals.filter((goal)=>goal.month===month&&goal.brand===brand);
+  }
+  @Post('admin/brand-goals/batch') async saveBrandGoals(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const month=String(body.month??'');const brand=String(body.brand??'');const goals=Array.isArray(body.goals)?body.goals:[];
+    if(!/^\d{4}-\d{2}$/.test(month)||!['ALL','ZHENYAN','YEMEI'].includes(brand)||!goals.length)return {error:'INVALID_BRAND_GOALS'};
+    const allowed=new Set(['valid_leads','dispatch_customers','gmv']);const normalized=goals.map((goal:any)=>({metricCode:String(goal.metricCode),target:Number(goal.target)}));if(normalized.some((goal:any)=>!allowed.has(goal.metricCode)||!Number.isFinite(goal.target)||goal.target<0))return {error:'INVALID_BRAND_GOALS'};
+    const results=[];for(const input of normalized){const existing=store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===input.metricCode);if(existing){existing.target=input.target;results.push(existing);}else{const goal={id:randomUUID(),month,brand,metricCode:input.metricCode,target:input.target};store.brandGoals.push(goal);results.push(goal);}}
+    await store.save();await this.audit(id,'BRAND_GOAL_BATCH_SAVE','BRAND_GOAL',undefined,{month,brand,count:results.length});return {saved:results.length,goals:results};
   }
   @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const user=currentUser(id);if(user.role==='OPERATOR')return {error:'FORBIDDEN'};

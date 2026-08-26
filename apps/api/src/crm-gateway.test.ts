@@ -16,4 +16,11 @@ describe('CRM gateway adapter', () => {
     expect(result.values).toEqual({valid_leads:116,deal_customers:14,gmv:105360});
     expect(result.syncStatus).toBe('MOCK');
   });
+  it('builds the exact validation range and includes the selected brand', () => {
+    expect(buildGatewayQuery({startDate:'2026-08-01',endDate:'2026-08-25',brand:'YEMEI'}).filters).toEqual([
+      {field:'date_from',op:'eq',value:'2026-08-01'},
+      {field:'date_to',op:'eq',value:'2026-08-25'},
+      {field:'brand',op:'eq',value:'YEMEI'},
+    ]);
+  });
 });

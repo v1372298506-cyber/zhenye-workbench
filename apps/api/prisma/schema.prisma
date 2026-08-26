@@ -88,6 +88,16 @@ model Goal {
   @@index([userId])
 }
 
+model BrandGoal {
+  id String @id
+  month String
+  brand String
+  metricCode String
+  target Float
+  @@unique([month, brand, metricCode])
+  @@index([month])
+}
+
 model DailyGoal {
   id String @id
   date String

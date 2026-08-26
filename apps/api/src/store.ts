@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Role } from './data';
-import { apps as seedApps, battleSteps as seedBattleSteps, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
+import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
 export type StoredApp = (typeof seedApps)[number];
 export type StoredTask = (typeof seedTasks)[number];
@@ -11,13 +11,14 @@ export type StoredTeam = (typeof seedTeams)[number];
 export type StoredMember = { id:string; name:string; username:string; authSubject:string|null; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; passwordHash:string|null; passwordSalt:string|null; mustChangePassword:boolean; tokenVersion:number };
 export type StoredMetric = (typeof seedMetrics)[number];
 export type StoredGoal = (typeof seedGoals)[number];
+export type StoredBrandGoal = (typeof seedBrandGoals)[number];
 export type StoredDailyGoal = (typeof seedDailyGoals)[number];
 export type StoredBattleStep = (typeof seedBattleSteps)[number];
 export type StoredLearningModule = (typeof seedLearningModules)[number];
 export type StoredLearningProgress = (typeof seedLearningProgress)[number];
-type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; members: StoredMember[]; metrics: StoredMetric[]; goals: StoredGoal[]; dailyGoals: StoredDailyGoal[]; battleSteps: StoredBattleStep[]; learningModules:StoredLearningModule[]; learningProgress:StoredLearningProgress[] };
+type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; members: StoredMember[]; metrics: StoredMetric[]; goals: StoredGoal[]; brandGoals:StoredBrandGoal[]; dailyGoals: StoredDailyGoal[]; battleSteps: StoredBattleStep[]; learningModules:StoredLearningModule[]; learningProgress:StoredLearningProgress[] };
 
-const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),members:structuredClone(seedMembers),metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),dailyGoals:structuredClone(seedDailyGoals),battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
+const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),members:structuredClone(seedMembers),metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),brandGoals:structuredClone(seedBrandGoals),dailyGoals:structuredClone(seedDailyGoals),battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
 const clone = <T>(value:T):T => structuredClone(value);
 
 export class WorkbenchStore {
@@ -26,7 +27,7 @@ export class WorkbenchStore {
   private data:StoreData;
   constructor(){this.data=this.loadFile();}
   get apps(){return this.data.apps;} get tasks(){return this.data.tasks;} get teams(){return this.data.teams;}
-  get members(){return this.data.members;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get dailyGoals(){return this.data.dailyGoals;} get battleSteps(){return this.data.battleSteps;} get learningModules(){return this.data.learningModules;} get learningProgress(){return this.data.learningProgress;}
+  get members(){return this.data.members;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get brandGoals(){return this.data.brandGoals;} get dailyGoals(){return this.data.dailyGoals;} get battleSteps(){return this.data.battleSteps;} get learningModules(){return this.data.learningModules;} get learningProgress(){return this.data.learningProgress;}
 
   async initialize(){
     await this.prisma.$connect();
@@ -42,20 +43,21 @@ export class WorkbenchStore {
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
   async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
   async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
-  private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
+  private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,brandGoals:this.data.brandGoals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
 
   private async loadDatabase():Promise<StoreData>{
-    const [apps,tasks,teams,members,metrics,goals,dailyGoals,battleSteps,learningModules,learningProgress]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}}),this.prisma.learningModule.findMany({orderBy:{sort:'asc'}}),this.prisma.learningProgress.findMany()]);
-    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString(),baselineAt:item.baselineAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
+    const [apps,tasks,teams,members,metrics,goals,brandGoals,dailyGoals,battleSteps,learningModules,learningProgress]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.brandGoal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}}),this.prisma.learningModule.findMany({orderBy:{sort:'asc'}}),this.prisma.learningProgress.findMany()]);
+    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],brandGoals:brandGoals as StoredBrandGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString(),baselineAt:item.baselineAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
   }
   private async persistDatabase(data:StoreData){
     await this.prisma.$transaction(async(tx)=>{
-      await tx.learningProgress.deleteMany();await tx.learningModule.deleteMany();await tx.battleStep.deleteMany();await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();
+      await tx.learningProgress.deleteMany();await tx.learningModule.deleteMany();await tx.battleStep.deleteMany();await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.brandGoal.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();
       if(data.teams.length)await tx.team.createMany({data:data.teams});
       if(data.members.length)await tx.member.createMany({data:data.members});
       if(data.apps.length)await tx.registeredApp.createMany({data:data.apps.map((item)=>({...item,openMode:item.openMode as OpenMode}))});
       if(data.metrics.length)await tx.metricDefinition.createMany({data:data.metrics});
       if(data.goals.length)await tx.goal.createMany({data:data.goals.map((item)=>({...item,scope:item.scope as GoalScope}))});
+      if(data.brandGoals.length)await tx.brandGoal.createMany({data:data.brandGoals});
       if(data.dailyGoals.length)await tx.dailyGoal.createMany({data:data.dailyGoals.map((item)=>({...item,createdAt:new Date(item.createdAt)}))});
       if(data.battleSteps.length)await tx.battleStep.createMany({data:data.battleSteps});
       if(data.learningModules.length)await tx.learningModule.createMany({data:data.learningModules});
@@ -65,6 +67,6 @@ export class WorkbenchStore {
   }
   private writeRecoveryFile(){mkdirSync(dirname(this.file),{recursive:true});const temp=`${this.file}.tmp`;writeFileSync(temp,JSON.stringify(this.data,null,2),'utf8');renameSync(temp,this.file);}
   private loadFile():StoreData{
-    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0};});return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams:parsed.teams?.length?parsed.teams:seed.teams,members,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,dailyGoals:parsed.dailyGoals??seed.dailyGoals,battleSteps:parsed.battleSteps?.length?parsed.battleSteps:seed.battleSteps,learningModules:parsed.learningModules?.length?parsed.learningModules:seed.learningModules,learningProgress:parsed.learningProgress??seed.learningProgress};}catch{return cloneSeed();}
+    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0};});return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams:parsed.teams?.length?parsed.teams:seed.teams,members,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,brandGoals:parsed.brandGoals??seed.brandGoals,dailyGoals:parsed.dailyGoals??seed.dailyGoals,battleSteps:parsed.battleSteps?.length?parsed.battleSteps:seed.battleSteps,learningModules:parsed.learningModules?.length?parsed.learningModules:seed.learningModules,learningProgress:parsed.learningProgress??seed.learningProgress};}catch{return cloneSeed();}
   }
 }

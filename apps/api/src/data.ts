@@ -26,6 +26,7 @@ export const goals = [
   { id: 'g2', month: '2026-08', scope: 'USER', userId: 'u-operator', teamId: null, metricCode: 'gmv', target: 100000 },
   { id: 'g3', month: '2026-08', scope: 'TEAM', userId: null, teamId: 'team-1', metricCode: 'gmv', target: 500000 },
 ];
+export const brandGoals: Array<{id:string;month:string;brand:string;metricCode:string;target:number}> = [];
 export const dailyGoals: Array<{id:string;date:string;userId:string;target:number;creatorId:string;createdAt:string}> = [];
 export const battleSteps = [
   { id:'battle-target', title:'确认今日目标', description:'确认今天需要完成的有效客资目标', completionType:'DAILY_GOAL', metricCode:null, threshold:1, actionType:'NONE', appId:null, teamIds:[] as string[], sort:1, enabled:true },

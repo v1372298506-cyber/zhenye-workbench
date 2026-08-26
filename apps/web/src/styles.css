@@ -225,6 +225,7 @@ body {
 }
 .overview-card .ant-card-head { border-bottom:0; padding-top:4px; }
 .overview-card .ant-card-body { padding-top:8px; }
+.brand-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px;padding:12px 14px;border:1px solid #eeeafc;border-radius:14px;background:#faf9ff}.brand-goals-card,.brand-today-card{height:100%}.brand-goal-item{padding:8px 4px}.brand-goal-item h4{margin:9px 0 6px!important}.brand-goal-item h4 small{font-size:13px;font-weight:500;color:#92909b}.brand-today-card .ant-statistic-content{font-size:22px}
 .overview-stat { padding-top:10px; padding-bottom:14px; }
 .overview-stat .ant-statistic { padding-left:14px; border-left:3px solid #e4e0ff; }
 .overview-stat:nth-child(2) .ant-statistic, .overview-stat:nth-child(5) .ant-statistic { border-left-color:#b9ead8; }
@@ -400,6 +401,7 @@ body {
   padding: 10px;
 }
 @media (max-width: 900px) {
+  .brand-toolbar{align-items:stretch;flex-direction:column}.brand-toolbar .ant-picker{width:100%}
   body { padding-bottom:calc(70px + env(safe-area-inset-bottom)); }
   .topbar {
     padding: 0 14px !important;

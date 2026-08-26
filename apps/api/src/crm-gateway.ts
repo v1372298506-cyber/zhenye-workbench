@@ -1,4 +1,4 @@
-export type GatewayScope = { month?: string; date?: string; crmEmployeeIds?: string[]; bindingRequired?: boolean };
+export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 
 export type MetricSummary = {
   month: string;
@@ -12,10 +12,9 @@ export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; 
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 
 export function buildGatewayQuery(scope: GatewayScope) {
-  const filters: Array<{ field: string; op: 'eq'; value: string }> = [
-    { field: scope.date ? 'date' : 'month', op: 'eq', value: scope.date ?? scope.month ?? '' },
-  ];
+  const filters: Array<{ field: string; op: 'eq'; value: string }> = scope.startDate&&scope.endDate?[{field:'date_from',op:'eq',value:scope.startDate},{field:'date_to',op:'eq',value:scope.endDate}]:[{ field: scope.date ? 'date' : 'month', op: 'eq', value: scope.date ?? scope.month ?? '' }];
   if (scope.crmEmployeeIds?.length) filters.push({ field: 'crm_employee_ids', op: 'eq', value: scope.crmEmployeeIds.join(',') });
+  if(scope.brand)filters.push({field:'brand',op:'eq',value:scope.brand});
   return {
     version: '1.0',
     dimensions: [],
@@ -38,7 +37,7 @@ export class CrmGatewayClient {
   }
 
   async summary(scope: GatewayScope, mockSeed = 1): Promise<MetricSummary> {
-    const period=scope.date??scope.month??'';
+    const period=scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
     const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
     const key = JSON.stringify(scope);
     if (mode !== 'gateway') return this.mock(period, mockSeed);
