@@ -46,7 +46,7 @@ export class WorkbenchStore {
 
   private async loadDatabase():Promise<StoreData>{
     const [apps,tasks,teams,members,metrics,goals,dailyGoals,battleSteps,learningModules,learningProgress]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}}),this.prisma.learningModule.findMany({orderBy:{sort:'asc'}}),this.prisma.learningProgress.findMany()]);
-    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
+    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString(),baselineAt:item.baselineAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
   }
   private async persistDatabase(data:StoreData){
     await this.prisma.$transaction(async(tx)=>{
@@ -60,7 +60,7 @@ export class WorkbenchStore {
       if(data.battleSteps.length)await tx.battleStep.createMany({data:data.battleSteps});
       if(data.learningModules.length)await tx.learningModule.createMany({data:data.learningModules});
       if(data.learningProgress.length)await tx.learningProgress.createMany({data:data.learningProgress.map((item)=>({...item,completedAt:new Date(item.completedAt)}))});
-      if(data.tasks.length)await tx.task.createMany({data:data.tasks.map((item)=>({...item,dueAt:new Date(item.dueAt),submittedAt:item.submittedAt?new Date(item.submittedAt):null,completedAt:item.completedAt?new Date(item.completedAt):null}))});
+      if(data.tasks.length)await tx.task.createMany({data:data.tasks.map((item)=>({...item,dueAt:new Date(item.dueAt),submittedAt:item.submittedAt?new Date(item.submittedAt):null,completedAt:item.completedAt?new Date(item.completedAt):null,baselineAt:item.baselineAt?new Date(item.baselineAt):null}))});
     });
   }
   private writeRecoveryFile(){mkdirSync(dirname(this.file),{recursive:true});const temp=`${this.file}.tmp`;writeFileSync(temp,JSON.stringify(this.data,null,2),'utf8');renameSync(temp,this.file);}

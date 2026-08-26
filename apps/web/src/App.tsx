@@ -77,6 +77,7 @@ import type {
   RecentDeal,
   BattleStep,
   LearningModule,
+  InterventionEffect,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -115,11 +116,12 @@ function useWorkspace() {
   const [teamPerformance,setTeamPerformance]=useState<TeamPerformance>();
   const [recentDeals,setRecentDeals]=useState<RecentDeal[]>([]);
   const [battleSteps,setBattleSteps]=useState<BattleStep[]>([]);
+  const [interventionEffects,setInterventionEffects]=useState<InterventionEffect[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr,tp,rd]=await Promise.all([
+      const [s,td,dg,t,tr,tp,rd,ie]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
@@ -127,8 +129,9 @@ function useWorkspace() {
         user?.role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
         user?.role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
         api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
+        user?.role==='MANAGER'?api<InterventionEffect[]>('/metrics/intervention-effects'):Promise.resolve(undefined),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -161,7 +164,7 @@ function useWorkspace() {
       setToday(td);
       setRecentDeals(rd.deals);
       setBattleSteps(bs);
-      if(u.role==='MANAGER'){const [ranking,performance]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`)]);setTeamRanking(ranking);setTeamPerformance(performance);}
+      if(u.role==='MANAGER'){const [ranking,performance,effects]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`),api<InterventionEffect[]>('/metrics/intervention-effects')]);setTeamRanking(ranking);setTeamPerformance(performance);setInterventionEffects(effects);}
       setLastUpdated(new Date().toISOString());
     } catch {
       setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
@@ -196,6 +199,7 @@ function useWorkspace() {
     teamPerformance,
     recentDeals,
     battleSteps,
+    interventionEffects,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -361,6 +365,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {data.user?.role==='MANAGER'&&<>
         <div className="section-title"><div><Typography.Title level={3}>组长每日管理驾驶舱</Typography.Title><Typography.Text type="secondary">按公司管理标准完成识别、干预、验收和复盘</Typography.Text></div><Tag color={managementPercent===100?'green':'purple'}>{managementDone}/{managementSteps.length} 已完成</Tag></div>
         <Row gutter={[18,18]}><Col xs={24} xl={9}><Card className="management-cockpit"><div className="cockpit-score"><Progress type="dashboard" percent={managementPercent} size={126} strokeColor={{'0%':'#8d7cff','100%':'#55d6a8'}}/><div><Typography.Text>下一项管理动作</Typography.Text><Typography.Title level={3}>{nextManagement?.title??'今日管理动作已闭环'}</Typography.Title><Typography.Paragraph>{nextManagement?.detail??'保持关注团队经营数据，及时处理新的异常。'}</Typography.Paragraph></div></div>{nextManagement&&<Button type="primary" size="large" block onClick={()=>runManagement(nextManagement.path)}>立即处理</Button>}<div className="cockpit-kpis"><span><b>{managementIssues.length}</b> 异常成员</span><span><b>{goalGaps.length}</b> 目标缺失</span><span><b>{pendingApprovals.length}</b> 待验收</span></div></Card></Col><Col xs={24} xl={15}><Card className="panel management-standard-card" title="今日管理标准"><div className="management-standard-list">{managementSteps.map((step,index)=><div className={`management-standard-step ${step.done?'done':'pending'}`} key={step.key}><div className="standard-check">{step.done?<CheckCircleOutlined/>:index+1}</div><div><b>{step.title}</b><Typography.Text type="secondary">{step.detail}</Typography.Text></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" onClick={()=>runManagement(step.path)}>去处理</Button>}</div>)}</div></Card></Col></Row>
+        {data.interventionEffects.length>0&&<Card className="panel intervention-effect-card" title="最近管理干预效果"><div className="intervention-effect-list">{data.interventionEffects.slice(0,4).map((effect)=>{const status=effect.status==='IMPROVED'?{text:'已改善',color:'green'}:effect.status==='RETRY'?{text:'建议二次辅导',color:'red'}:{text:'观察中',color:'blue'};return <div className="intervention-effect" key={effect.taskId}><div><b>{effect.memberName}</b><Typography.Text type="secondary">{effect.diagnosisType}</Typography.Text></div><div className="effect-change"><span>派发前 {effect.baseline}</span><b>→</b><span>当前 {effect.current}</span></div><Tag color={status.color}>{status.text}{effect.change>0?` +${effect.change}`:''}</Tag>{effect.status==='RETRY'&&<Button size="small" onClick={()=>nav(`/tasks?assigneeId=${effect.memberId}&issue=${encodeURIComponent(effect.diagnosisType)}`)}>再次辅导</Button>}</div>})}</div></Card>}
         <div className="section-title" id="ranking"><div><Typography.Title level={3}>团队成员今日进度</Typography.Title><Typography.Text type="secondary">自动识别未达标成员，组长可直接安排跟进</Typography.Text></div><Tag color={(data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0)>0?'orange':'green'}>{data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0} 人未达标</Tag></div>
         <Card className="panel ranking-card"><Table rowKey="memberId" pagination={false} dataSource={data.teamRanking?.rows??[]} scroll={{x:920}} columns={[
           {title:'排名',dataIndex:'rank',width:68,render:(value:number)=><span className={`rank-badge rank-${value}`}>{value}</span>},
@@ -549,7 +554,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     if(!assigneeId||data.user?.role==='OPERATOR')return;
     const member=data.members.find((item)=>item.id===assigneeId);
     const issue=searchParams.get('issue')??'今日进度未达标';
-    form.setFieldsValue({title:`${issue}专项训练`,description:`请${member?.name??'该成员'}完成“${issue}”对应课程和实战动作，提交问题原因、训练结果及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true});
+    form.setFieldsValue({title:`${issue}专项训练`,description:`请${member?.name??'该成员'}完成“${issue}”对应课程和实战动作，提交问题原因、训练结果及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue});
     setOpen(true);setSearchParams({}, {replace:true});
   },[data.members,data.user?.role,form,searchParams,setSearchParams]);
   const submit = async (id: string) => {
@@ -654,6 +659,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         okText="确认派发"
       >
         <Form form={form} layout="vertical">
+          <Form.Item name="diagnosisType" hidden><Input /></Form.Item>
           <Form.Item
             label="任务名称"
             name="title"

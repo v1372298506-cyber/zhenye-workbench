@@ -314,12 +314,17 @@ class ApiController {
     if (user.role === 'MANAGER') return store.tasks.filter((task) => task.teamId === user.teamId || task.assigneeId === user.id);
     return store.tasks.filter((task) => task.assigneeId === user.id);
   }
+  @Get('metrics/intervention-effects') async interventionEffects(@Headers('x-demo-user') id?:string) {
+    const user=currentUser(id);if(user.role==='OPERATOR')return {error:'FORBIDDEN'};const scoped=store.tasks.filter((task)=>task.diagnosisType&&task.baselineMetric&&task.baselineValue!==undefined&&(user.role==='SUPER_ADMIN'||task.teamId===user.teamId)).sort((a,b)=>new Date(b.baselineAt??b.dueAt).getTime()-new Date(a.baselineAt??a.dueAt).getTime()).slice(0,8);
+    return Promise.all(scoped.map(async(task)=>{const member=store.members.find((item)=>item.id===task.assigneeId);const month=(task.baselineAt??task.dueAt).slice(0,7);const summary=await this.crm.summary({month,crmEmployeeIds:member?.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);const current=Number(summary.values[task.baselineMetric!]??0);const baseline=Number(task.baselineValue??0);const change=Math.round((current-baseline)*100)/100;const elapsed=task.completedAt?Date.now()-new Date(task.completedAt).getTime():0;const status=change>0?'IMPROVED':task.status==='DONE'&&elapsed>=3*86_400_000?'RETRY':'OBSERVING';return {taskId:task.id,memberId:task.assigneeId,memberName:member?.name??'已删除成员',diagnosisType:task.diagnosisType,metric:task.baselineMetric,baseline,current,change,status,completedAt:task.completedAt??null};}));
+  }
   @Post('tasks') async createTask(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const user = currentUser(id);
     if (!canManage(user.role)) return { error: 'FORBIDDEN' };
     const assignee = currentUser(body.assigneeId);
     if (user.role === 'MANAGER' && assignee.teamId !== user.teamId) return { error: 'OUTSIDE_TEAM' };
-    const task = { id: `t${Date.now()}`, title: body.title, description: body.description ?? '', assigneeId: assignee.id, creatorId: user.id, teamId: assignee.teamId, dueAt: body.dueAt, requiresApproval: !!body.requiresApproval, status: 'TODO' as const };
+    const diagnosisType=body.diagnosisType?String(body.diagnosisType):undefined;const metricByIssue:Record<string,string>={'获客量不足':'total_customers','有效率偏低':'valid_leads','派单率偏低':'dispatch_customers'};const baselineMetric=diagnosisType?metricByIssue[diagnosisType]:undefined;const baselineSummary=baselineMetric?await this.crm.summary({month:shanghaiMonth(),crmEmployeeIds:assignee.crmEmployeeId?[assignee.crmEmployeeId]:[],bindingRequired:true},1):undefined;
+    const task = { id: `t${Date.now()}`, title: body.title, description: body.description ?? '', assigneeId: assignee.id, creatorId: user.id, teamId: assignee.teamId, dueAt: body.dueAt, requiresApproval: !!body.requiresApproval, status: 'TODO' as const,diagnosisType,baselineMetric,baselineValue:baselineMetric?Number(baselineSummary?.values[baselineMetric]??0):undefined,baselineAt:baselineMetric?new Date().toISOString():undefined };
     store.tasks.push(task); await store.save(); await this.audit(id,'TASK_CREATE','TASK',task.id,{title:task.title,assigneeId:task.assigneeId,requiresApproval:task.requiresApproval});
     return task;
   }

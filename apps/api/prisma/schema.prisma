@@ -146,6 +146,10 @@ model Task {
   status TaskStatus @default(TODO)
   submittedAt DateTime?
   completedAt DateTime?
+  diagnosisType String?
+  baselineMetric String?
+  baselineValue Float?
+  baselineAt DateTime?
   @@index([assigneeId])
   @@index([teamId])
 }
