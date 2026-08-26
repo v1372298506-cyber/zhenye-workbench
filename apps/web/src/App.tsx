@@ -15,6 +15,7 @@ import {
   ThunderboltOutlined,
   UserOutlined,
   WarningOutlined,
+  GiftOutlined,
 } from "@ant-design/icons";
 import {
   Avatar,
@@ -281,7 +282,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   ["成交金额", data.summary?.values.gmv, "元"],
                 ].map(([n, v, u]) => (
                   <Col xs={12} md={8} key={String(n)} className={`overview-stat ${n==='成交金额'&&dealSurprise&&!dealRevealed?'new-deal-active':''}`}>
-                    {n==='成交金额'&&dealSurprise&&!dealRevealed?<button className="deal-surprise-button" onClick={()=>{setDealRevealed(true);setDealOpen(true);}}><span className="deal-spark">✦</span><b>{dealSurprise.kind==='NEW'?'有新成交':'成交金额待揭晓'}</b><small>点击查看金额与详情</small></button>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
+                    {n==='成交金额'&&dealSurprise&&!dealRevealed?<div className="deal-locked"><Typography.Text>成交金额</Typography.Text><div className="masked-amount"><span>¥</span><b>••••••</b></div><button className="deal-surprise-button" onClick={()=>{setDealRevealed(true);setDealOpen(true);}}><span className="deal-live-dot"/><span>{dealSurprise.kind==='NEW'?'有一笔新成交':'本月喜报待揭晓'}</span><b>点击查看 →</b></button></div>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
                   </Col>
                 ))}
               </Row>
@@ -378,7 +379,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </>}
         </Spin>
       </Drawer>
-      <Modal className="deal-reveal-modal" width={620} title={null} open={dealOpen} footer={<Button type="primary" size="large" onClick={()=>setDealOpen(false)}>收下喜报</Button>} onCancel={()=>setDealOpen(false)}><div className="deal-celebration"><div className="confetti">✦　✧　✦</div><Typography.Text>{dealSurprise?.kind==='NEW'?'恭喜，团队有新成交':'本月成交金额揭晓'}</Typography.Text><Typography.Title>{dealSurprise?.kind==='NEW'?'+ ':''}¥{dealSurprise?.delta.toLocaleString()}</Typography.Title><Typography.Paragraph>每一次成交，都是团队标准动作积累出的结果。</Typography.Paragraph></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal)=><Card size="small" key={deal.id} className="deal-detail-card"><Flex justify="space-between" align="start"><div><Typography.Title level={4}>{deal.organization}</Typography.Title><Typography.Text type="secondary">成交项目：{deal.projects}</Typography.Text><br/><Typography.Text type="secondary">成交周期：{deal.cycleDays} 天 · 成交日期：{dayjs(deal.dealDate).format('YYYY年M月D日')}</Typography.Text></div><Typography.Title level={4}>¥{deal.amount.toLocaleString()}</Typography.Title></Flex></Card>)}</div></Modal>
+      <Modal className="deal-reveal-modal" width={640} title={null} open={dealOpen} footer={null} onCancel={()=>setDealOpen(false)}><div className="deal-reveal-hero"><div className="deal-orbit orbit-one"/><div className="deal-orbit orbit-two"/><div className="deal-reveal-badge"><GiftOutlined/> ZHENYE · GOOD NEWS</div><Typography.Text>{dealSurprise?.kind==='NEW'?'新的成交已经发生':'本月成交金额'}</Typography.Text><Typography.Title>{dealSurprise?.kind==='NEW'?'+ ':''}<small>¥</small>{dealSurprise?.delta.toLocaleString()}</Typography.Title><Typography.Paragraph>好结果，来自每一个标准动作的持续积累</Typography.Paragraph></div><div className="deal-reveal-body"><div className="deal-detail-heading"><div><b>成交明细</b><span>CRM 实时数据</span></div><Tag color="gold">{dealSurprise?.deals.length??0} 笔成交</Tag></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal,index)=><div key={deal.id} className="deal-detail-card"><div className="deal-index">{String(index+1).padStart(2,'0')}</div><div className="deal-main"><b>{deal.organization}</b><span>{deal.projects}</span><small>{dayjs(deal.dealDate).format('YYYY年M月D日')} · 成交周期 {deal.cycleDays} 天</small></div><div className="deal-amount">¥{deal.amount.toLocaleString()}</div></div>)}</div><Button className="deal-accept-button" type="primary" size="large" block onClick={()=>setDealOpen(false)}>收下喜报，继续创造结果</Button></div></Modal>
       <div className="section-title">
         <Typography.Title level={3}>{dayjs(data.selectedMonth).format('YYYY年M月')}目标</Typography.Title>
         <Typography.Text type="secondary">
