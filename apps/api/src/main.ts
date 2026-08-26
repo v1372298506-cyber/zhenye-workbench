@@ -163,12 +163,12 @@ class ApiController {
     const teamName=store.teams[index].name;store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); await store.save();await this.audit(id,'TEAM_DELETE','TEAM',teamId,{name:teamName});return {success:true};
   }
   @Post('admin/members') async createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
-    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN'&&actor.role!=='MANAGER')return {error:'FORBIDDEN'};if(actor.role==='MANAGER'&&!actor.teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     const username = String(body.username ?? '').trim();
     if (!username || store.members.some((item) => item.username === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
     const initialPassword=String(body.initialPassword??''); if (initialPassword.length<8) return { error:'PASSWORD_TOO_SHORT' };
     const crmEmployeeId=body.crmEmployeeId ? String(body.crmEmployeeId).trim() : null;
-    const role=(body.role ?? 'OPERATOR') as Role; const teamId=body.teamId ?? null;
+    const role=(actor.role==='MANAGER'?'OPERATOR':body.role??'OPERATOR') as Role; const teamId=actor.role==='MANAGER'?actor.teamId:body.teamId??null;
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const previousBinding=crmEmployeeId ? store.members.find((item)=>item.crmEmployeeId===crmEmployeeId) : undefined;

@@ -765,10 +765,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             当前账号只展示权限范围内的团队成员。
           </Typography.Paragraph>
         </div>
-        {data.user?.role === "SUPER_ADMIN" && (
+        {data.user?.role !== "OPERATOR" && (
           <Space>
-            <Button onClick={() => setOpen("team")}>新增团队</Button>
-            <Button type="primary" onClick={() => setOpen("member")}>
+            {data.user?.role==='SUPER_ADMIN'&&<Button onClick={() => setOpen("team")}>新增团队</Button>}
+            <Button type="primary" onClick={() => {form.setFieldsValue({role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true});setOpen("member");}}>
               新增成员
             </Button>
           </Space>
@@ -860,7 +860,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 <Input.Password />
               </Form.Item>
               <Form.Item label="身份" name="role" initialValue="OPERATOR">
-                <Select
+                <Select disabled={data.user?.role==='MANAGER'}
                   options={Object.entries(roleLabel).map(([value, label]) => ({
                     value,
                     label,
@@ -868,7 +868,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 />
               </Form.Item>
               <Form.Item label="所属团队" name="teamId">
-                <Select
+                <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
                   options={data.teams.map((t) => ({
                     label: t.name,
@@ -876,6 +876,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}
                 />
               </Form.Item>
+              {data.user?.role==='MANAGER'&&<Typography.Paragraph type="secondary">组长只能创建业务专员，新账号将自动加入“{teamName(data.user.teamId)}”。</Typography.Paragraph>}
               <Form.Item
                 label="立即启用"
                 name="active"
