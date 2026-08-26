@@ -112,6 +112,22 @@ class ApiController {
   @Delete('admin/battle-steps/:id') async deleteBattleStep(@Headers('x-demo-user') id:string|undefined,@Param('id') stepId:string) {
     if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.battleSteps.findIndex((item)=>item.id===stepId);if(index<0)return {error:'NOT_FOUND'};const [step]=store.battleSteps.splice(index,1);await store.save();await this.audit(id,'BATTLE_STEP_DELETE','BATTLE_STEP',step.id,{title:step.title});return {success:true};
   }
+  @Get('learning/modules') learningModules(@Headers('x-demo-user') id?:string) {
+    const user=currentUser(id);const completed=new Map(store.learningProgress.filter((item)=>item.userId===user.id).map((item)=>[item.moduleId,item.completedAt]));return store.learningModules.filter((item)=>item.enabled&&(!item.teamIds.length||!!user.teamId&&(item.teamIds as string[]).includes(user.teamId))).sort((a,b)=>a.sort-b.sort).map((item)=>({...item,completedAt:completed.get(item.id)??null}));
+  }
+  @Post('learning/modules/:id/complete') async completeLearning(@Headers('x-demo-user') id:string|undefined,@Param('id') moduleId:string) {
+    const user=currentUser(id);if(!store.learningModules.some((item)=>item.id===moduleId&&item.enabled))return {error:'NOT_FOUND'};if(!store.learningProgress.some((item)=>item.userId===user.id&&item.moduleId===moduleId))store.learningProgress.push({id:`learning-progress-${Date.now()}`,userId:user.id,moduleId,completedAt:new Date().toISOString()});await store.save();await this.audit(id,'LEARNING_COMPLETE','LEARNING_MODULE',moduleId);return {success:true};
+  }
+  @Get('admin/learning/modules') adminLearningModules(@Headers('x-demo-user') id?:string) {return currentUser(id).role==='SUPER_ADMIN'?[...store.learningModules].sort((a,b)=>a.sort-b.sort):{error:'FORBIDDEN'};}
+  @Post('admin/learning/modules') async createLearningModule(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const item={id:`learn-${Date.now()}`,stage:String(body.stage??'基础学习').trim(),title:String(body.title??'').trim(),description:String(body.description??'').trim(),content:String(body.content??'').trim(),appId:body.appId??null,teamIds:body.teamIds??[],sort:Number(body.sort??store.learningModules.length+1),enabled:body.enabled!==false};if(!item.title)return {error:'TITLE_REQUIRED'};store.learningModules.push(item);await store.save();await this.audit(id,'LEARNING_MODULE_CREATE','LEARNING_MODULE',item.id,{title:item.title});return item;
+  }
+  @Patch('admin/learning/modules/:id') async updateLearningModule(@Headers('x-demo-user') id:string|undefined,@Param('id') moduleId:string,@Body() body:any) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const item=store.learningModules.find((module)=>module.id===moduleId);if(!item)return {error:'NOT_FOUND'};Object.assign(item,{...body,id:item.id,sort:body.sort===undefined?item.sort:Number(body.sort)});await store.save();await this.audit(id,'LEARNING_MODULE_UPDATE','LEARNING_MODULE',item.id,{title:item.title});return item;
+  }
+  @Delete('admin/learning/modules/:id') async deleteLearningModule(@Headers('x-demo-user') id:string|undefined,@Param('id') moduleId:string) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.learningModules.findIndex((item)=>item.id===moduleId);if(index<0)return {error:'NOT_FOUND'};const [item]=store.learningModules.splice(index,1);for(let i=store.learningProgress.length-1;i>=0;i--)if(store.learningProgress[i].moduleId===moduleId)store.learningProgress.splice(i,1);await store.save();await this.audit(id,'LEARNING_MODULE_DELETE','LEARNING_MODULE',moduleId,{title:item.title});return {success:true};
+  }
   @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
     return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };
   }

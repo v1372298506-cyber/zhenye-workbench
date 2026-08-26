@@ -34,6 +34,12 @@ export const battleSteps = [
   { id:'battle-dispatch', title:'推进首次派单', description:'把有效客户推进到明确项目和机构', completionType:'METRIC', metricCode:'dispatch_customers', threshold:1, actionType:'APP', appId:'chat-helper', teamIds:[], sort:4, enabled:true },
   { id:'battle-tasks', title:'完成今日待办', description:'处理并闭环今天分配给你的任务', completionType:'TASKS_CLOSED', metricCode:null, threshold:1, actionType:'TASKS', appId:null, teamIds:[], sort:5, enabled:true },
 ];
+export const learningModules = [
+  { id:'learn-1', stage:'入职必修', title:'认识业务目标与工作台', description:'理解有效客资、派单和成交三项核心结果。', content:'先查看首页今日目标和团队平均水平。每天按照作战流程逐项执行，CRM结果会自动回流并完成对应动作。', appId:null, teamIds:[] as string[], sort:1, enabled:true },
+  { id:'learn-2', stage:'获客上手', title:'完成第一批客资获取', description:'掌握AI自动获客工具的基本操作。', content:'进入AI自动获客，按照团队要求创建获客任务。完成后回到工作台查看今日总客资是否增加。', appId:'lead-ai', teamIds:[] as string[], sort:2, enabled:true },
+  { id:'learn-3', stage:'沟通进阶', title:'识别有效需求并推进派单', description:'使用聊天辅助完成需求判断和下一步邀约。', content:'把客户问题和沟通背景输入聊天辅助，选择符合实际情况的话术。确认项目意向后及时在CRM完成记录。', appId:'chat-helper', teamIds:[] as string[], sort:3, enabled:true },
+];
+export const learningProgress: Array<{id:string;userId:string;moduleId:string;completedAt:string}> = [];
 export const tasks: Array<{id:string;title:string;description:string;assigneeId:string;creatorId:string;teamId:string|null;dueAt:string;requiresApproval:boolean;status:TaskStatus;submittedAt?:string;completedAt?:string}> = [
   { id: 't1', title: '完成今日30个有效触达', description: '完成后填写获客记录', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-25T18:00:00+08:00', requiresApproval: false, status: 'TODO' },
   { id: 't2', title: '复盘本周未成交客户', description: '提交3个典型案例供组长验收', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-26T18:00:00+08:00', requiresApproval: true, status: 'TODO' },
