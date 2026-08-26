@@ -85,6 +85,8 @@ body {
   color: #fff !important;
   background: #6655ee !important;
 }
+.install-button { border:0 !important; color:#5f4de8 !important; background:#f5f3ff !important; font-weight:600; }
+.mobile-nav { display:none; }
 .role-switch {
   background: #272b35 !important;
 }
@@ -321,6 +323,7 @@ body {
   padding: 10px;
 }
 @media (max-width: 900px) {
+  body { padding-bottom:calc(70px + env(safe-area-inset-bottom)); }
   .topbar {
     padding: 0 14px !important;
   }
@@ -330,10 +333,17 @@ body {
     display: none;
   }
   .logout-button {
-    padding: 0 12px !important;
+    width:38px !important; padding:0 !important;
   }
+  .logout-label { display:none; }
+  .install-button { height:36px !important; padding:0 10px !important; font-size:12px; }
+  .sidebar { display:none !important; }
+  .mobile-nav { position:fixed; display:flex; left:0; right:0; bottom:0; z-index:50; height:calc(64px + env(safe-area-inset-bottom)); padding:6px 8px env(safe-area-inset-bottom); background:rgba(255,255,255,.96); border-top:1px solid #e9eaf0; box-shadow:0 -8px 24px rgba(31,35,48,.08); backdrop-filter:blur(16px); overflow-x:auto; }
+  .mobile-nav button { flex:1 0 64px; border:0; background:transparent; color:#8b909c; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:3px; font-size:10px; }
+  .mobile-nav button .anticon { font-size:19px; }
+  .mobile-nav button.active { color:#6655ee; font-weight:700; }
   .page {
-    padding: 18px;
+    padding: 14px 14px 30px;
   }
   .welcome {
     padding: 22px;
@@ -349,7 +359,21 @@ body {
   }
   .section-title {
     align-items: center;
+    margin:26px 0 12px;
   }
+  .section-title h3 { font-size:20px !important; }
+  .overview-card .ant-card-head, .panel .ant-card-head { padding:0 16px; }
+  .panel .ant-card-body, .goal-card .ant-card-body { padding:18px; }
+  .app-card { min-height:170px; }
+  .app-icon { margin-bottom:12px; }
+  .funnel-row { grid-template-columns:92px 1fr; gap:8px; }
+  .funnel-track > div { min-width:90px; padding-left:8px; font-size:10px; }
+  .ant-table-wrapper { overflow:hidden; }
+  .ant-table-content { overflow-x:auto !important; }
+  .ant-table-content > table { min-width:760px; }
+  .ant-table-thead > tr > th { white-space:nowrap; }
+  .ant-modal { max-width:calc(100vw - 24px); margin:12px auto; }
+  .ant-modal .ant-modal-content { padding:18px; }
   .embed-bar {
     gap: 10px;
   }
