@@ -1,7 +1,6 @@
 services:
   postgres:
     image: postgres:16-alpine
-    profiles: ["database"]
     restart: unless-stopped
     environment:
       POSTGRES_USER: workbench
@@ -45,6 +44,8 @@ services:
     volumes:
       - workbench_data:/app/data
     depends_on:
+      postgres:
+        condition: service_healthy
       crm-gateway:
         condition: service_healthy
 

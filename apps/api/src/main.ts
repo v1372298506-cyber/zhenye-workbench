@@ -21,9 +21,6 @@ const shanghaiDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shang
 const shanghaiMonth = () => shanghaiDate().slice(0,7);
 const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
 
-const admin = store.members.find((member) => member.role === 'SUPER_ADMIN');
-if (admin && !admin.passwordHash && process.env.ADMIN_INITIAL_PASSWORD) { setPassword(admin, process.env.ADMIN_INITIAL_PASSWORD, true); store.save(); }
-
 class AuthMiddleware implements NestMiddleware {
   private jwks?: ReturnType<typeof createRemoteJWKSet>;
   private async getJwks(issuer:string) {
@@ -58,7 +55,7 @@ class AuthMiddleware implements NestMiddleware {
       const username = String(payload.preferred_username ?? payload.name ?? '');
       const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && item.username === username)));
       if (!member) return res.status(403).json({ error:'ACCOUNT_NOT_BOUND' });
-      if (!member.authSubject) { member.authSubject = payload.sub ?? null; store.save(); }
+      if (!member.authSubject) { member.authSubject = payload.sub ?? null; await store.save(); }
       req.headers['x-demo-user'] = member.id;
       return next();
     } catch {
@@ -83,7 +80,7 @@ class ApiController {
     const member=currentUser(id); const current=String(body.currentPassword??''); const next=String(body.newPassword??'');
     if (!validPassword(member,current)) return { error:'CURRENT_PASSWORD_INCORRECT' };
     if (next.length<8) return { error:'PASSWORD_TOO_SHORT' };
-    setPassword(member,next,false); store.save(); return { token:await issueToken(member), user:publicMember(member) };
+    setPassword(member,next,false); await store.save(); return { token:await issueToken(member), user:publicMember(member) };
   }
   @Get('me') me(@Headers('x-demo-user') id?: string) { return publicMember(currentUser(id)); }
   @Get('companies') companies() { return [company]; }
@@ -99,33 +96,33 @@ class ApiController {
   @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
     return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };
   }
-  @Post('admin/apps') createApp(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('admin/apps') async createApp(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const app = { id: `app-${Date.now()}`, name: body.name, description: body.description ?? '', icon: body.icon ?? 'AppstoreOutlined', url: body.url, openMode: body.openMode === 'NEW_TAB' ? 'NEW_TAB' as const : 'EMBED' as const, roles: body.roles?.length ? body.roles : ['OPERATOR','MANAGER','SUPER_ADMIN'], teamIds: body.teamIds ?? [], sort: Number(body.sort ?? store.apps.length + 1), enabled: body.enabled !== false };
-    store.apps.push(app); store.save(); return app;
+    store.apps.push(app); await store.save(); return app;
   }
-  @Patch('admin/apps/:id') updateApp(@Headers('x-demo-user') userId: string | undefined, @Param('id') appId: string, @Body() body: any) {
+  @Patch('admin/apps/:id') async updateApp(@Headers('x-demo-user') userId: string | undefined, @Param('id') appId: string, @Body() body: any) {
     if (currentUser(userId).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const app = store.apps.find((item) => item.id === appId); if (!app) return { error: 'NOT_FOUND' };
-    Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); store.save(); return app;
+    Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); await store.save(); return app;
   }
-  @Post('admin/teams') createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('admin/teams') async createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const team = { id: `team-${Date.now()}`, companyId: company.id, name: String(body.name ?? '').trim() };
-    store.teams.push(team); store.save(); return team;
+    store.teams.push(team); await store.save(); return team;
   }
-  @Patch('admin/teams/:id') updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
+  @Patch('admin/teams/:id') async updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const team = store.teams.find((item) => item.id === teamId); if (!team) return { error: 'NOT_FOUND' };
-    if (body.name) team.name = String(body.name).trim(); store.save(); return team;
+    if (body.name) team.name = String(body.name).trim(); await store.save(); return team;
   }
-  @Delete('admin/teams/:id') deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
+  @Delete('admin/teams/:id') async deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
     if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
     if(store.members.some((member)=>member.teamId===teamId))return {error:'TEAM_NOT_EMPTY'};
     const index=store.teams.findIndex((team)=>team.id===teamId);if(index<0)return {error:'NOT_FOUND'};
-    store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); store.save();return {success:true};
+    store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); await store.save();return {success:true};
   }
-  @Post('admin/members') createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('admin/members') async createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const username = String(body.username ?? '').trim();
     if (!username || store.members.some((item) => item.username === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
@@ -138,9 +135,9 @@ class ApiController {
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0 };
-    setPassword(member,initialPassword,true); store.members.push(member); store.save(); return publicMember(member);
+    setPassword(member,initialPassword,true); store.members.push(member); await store.save(); return publicMember(member);
   }
-  @Patch('admin/members/:id') updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
+  @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const member = store.members.find((item) => item.id === memberId); if (!member) return { error: 'NOT_FOUND' };
     if(member.role==='SUPER_ADMIN'&&(body.role&&body.role!=='SUPER_ADMIN'))return {error:'CANNOT_CHANGE_SUPER_ADMIN'};
@@ -153,29 +150,29 @@ class ApiController {
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
     Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,id:member.id});
-    if(securityChanged)member.tokenVersion++; store.save(); return publicMember(member);
+    if(securityChanged)member.tokenVersion++; await store.save(); return publicMember(member);
   }
-  @Delete('admin/members/:id') deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
+  @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
     const index=store.members.findIndex((member)=>member.id===memberId);if(index<0)return {error:'NOT_FOUND'};if(store.members[index].role==='SUPER_ADMIN')return {error:'CANNOT_DELETE_SUPER_ADMIN'};
-    store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);store.save();return {success:true};
+    store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();return {success:true};
   }
-  @Post('admin/members/:id/reset-password') resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
+  @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' }; const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
-    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); store.save(); return { success:true };
+    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); return { success:true };
   }
-  @Post('admin/metric-definitions') createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('admin/metric-definitions') async createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     if (store.metrics.some((item) => item.code === body.code)) return { error: 'DUPLICATE_CODE' };
     const metric = { id: `metric-${Date.now()}`, code: String(body.code), name: String(body.name), unit: String(body.unit), crmField: body.crmField ?? null, enabled: body.enabled !== false };
-    store.metrics.push(metric); store.save(); return metric;
+    store.metrics.push(metric); await store.save(); return metric;
   }
-  @Patch('admin/metric-definitions/:id') updateMetric(@Headers('x-demo-user') id: string | undefined, @Param('id') metricId: string, @Body() body: any) {
+  @Patch('admin/metric-definitions/:id') async updateMetric(@Headers('x-demo-user') id: string | undefined, @Param('id') metricId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const metric = store.metrics.find((item) => item.id === metricId); if (!metric) return { error: 'NOT_FOUND' };
-    Object.assign(metric, { ...body, id: metric.id, code: metric.code }); store.save(); return metric;
+    Object.assign(metric, { ...body, id: metric.id, code: metric.code }); await store.save(); return metric;
   }
-  @Post('admin/goals') createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('admin/goals') async createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const scope=body.scope === 'TEAM' ? 'TEAM' : 'USER';
     const targetIds:string[]=Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(scope==='TEAM'?body.teamId:body.userId)].filter(Boolean);
@@ -190,17 +187,17 @@ class ApiController {
       const goal:any = { id: `goal-${Date.now()}-${results.length}`, month: String(body.month), scope, teamId: scope === 'TEAM' ? targetId : null, userId: scope === 'USER' ? targetId : null, metricCode: String(item.metricCode), target: Number(item.target) };
       store.goals.push(goal); results.push(goal);
     }
-    store.save(); return { created:results.length, goals:results };
+    await store.save(); return { created:results.length, goals:results };
   }
-  @Patch('admin/goals/:id') updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
+  @Patch('admin/goals/:id') async updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     const goal = store.goals.find((item) => item.id === goalId); if (!goal) return { error: 'NOT_FOUND' };
-    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); store.save(); return goal;
+    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); await store.save(); return goal;
   }
-  @Delete('admin/goals/:id') deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
+  @Delete('admin/goals/:id') async deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' };
     const index=store.goals.findIndex((goal)=>goal.id===goalId); if(index<0)return { error:'NOT_FOUND' };
-    store.goals.splice(index,1); store.save(); return { success:true };
+    store.goals.splice(index,1); await store.save(); return { success:true };
   }
   @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
   @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
@@ -212,15 +209,15 @@ class ApiController {
     if(date==='all')return store.dailyGoals.filter(allowed);
     const candidates=store.dailyGoals.filter((goal)=>(goal.date===date||goal.date==='LONG_TERM')&&allowed(goal));const exactUsers=new Set(candidates.filter((goal)=>goal.date===date).map((goal)=>goal.userId));return candidates.filter((goal)=>goal.date===date||!exactUsers.has(goal.userId));
   }
-  @Post('daily-goals/batch') setDailyGoals(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+  @Post('daily-goals/batch') async setDailyGoals(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
     const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const date=String(body.date??shanghaiDate());const target=Number(body.target);const targetIds:string[]=Array.isArray(body.targetIds)?body.targetIds.map(String):[];
     if(!(date==='LONG_TERM'||/^\d{4}-\d{2}-\d{2}$/.test(date))||!Number.isFinite(target)||target<0||!targetIds.length)return {error:'INVALID_DAILY_GOAL'};
     const allowed=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(actor.role==='SUPER_ADMIN'||member.teamId===actor.teamId));if(targetIds.some((targetId)=>!allowed.some((member)=>member.id===targetId)))return {error:'OUTSIDE_TEAM'};
     const results:any[]=[];for(const targetId of targetIds){const existing=store.dailyGoals.find((goal)=>goal.date===date&&goal.userId===targetId);if(existing){existing.target=target;existing.creatorId=actor.id;results.push(existing);}else{const goal:any={id:`daily-${Date.now()}-${results.length}`,date,userId:targetId,target,creatorId:actor.id,createdAt:new Date().toISOString()};store.dailyGoals.push(goal);results.push(goal);}}
-    store.save();return {saved:results.length,goals:results};
+    await store.save();return {saved:results.length,goals:results};
   }
-  @Delete('daily-goals/:id') deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
-    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const member=store.members.find((item)=>item.id===store.dailyGoals[index].userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);store.save();return {success:true};
+  @Delete('daily-goals/:id') async deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
+    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const member=store.members.find((item)=>item.id===store.dailyGoals[index].userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);await store.save();return {success:true};
   }
   @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
     const user = currentUser(id);
@@ -246,27 +243,27 @@ class ApiController {
     if (user.role === 'MANAGER') return store.tasks.filter((task) => task.teamId === user.teamId || task.assigneeId === user.id);
     return store.tasks.filter((task) => task.assigneeId === user.id);
   }
-  @Post('tasks') createTask(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
+  @Post('tasks') async createTask(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const user = currentUser(id);
     if (!canManage(user.role)) return { error: 'FORBIDDEN' };
     const assignee = currentUser(body.assigneeId);
     if (user.role === 'MANAGER' && assignee.teamId !== user.teamId) return { error: 'OUTSIDE_TEAM' };
     const task = { id: `t${Date.now()}`, title: body.title, description: body.description ?? '', assigneeId: assignee.id, creatorId: user.id, teamId: assignee.teamId, dueAt: body.dueAt, requiresApproval: !!body.requiresApproval, status: 'TODO' as const };
-    store.tasks.push(task); store.save();
+    store.tasks.push(task); await store.save();
     return task;
   }
-  @Patch('tasks/:id/submit') submit(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
+  @Patch('tasks/:id/submit') async submit(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
     const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
     if (!task || task.assigneeId !== user.id) return { error: 'FORBIDDEN' };
     task.status = task.requiresApproval ? 'SUBMITTED' : 'DONE'; task.submittedAt = new Date().toISOString();
     if (!task.requiresApproval) task.completedAt = task.submittedAt;
-    store.save();
+    await store.save();
     return task;
   }
-  @Patch('tasks/:id/approve') approve(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
+  @Patch('tasks/:id/approve') async approve(@Param('id') taskId: string, @Headers('x-demo-user') id?: string) {
     const user = currentUser(id); const task = store.tasks.find((t) => t.id === taskId);
     if (!task || !canManage(user.role) || (user.role === 'MANAGER' && task.teamId !== user.teamId)) return { error: 'FORBIDDEN' };
-    task.status = 'DONE'; task.completedAt = new Date().toISOString(); store.save(); return task;
+    task.status = 'DONE'; task.completedAt = new Date().toISOString(); await store.save(); return task;
   }
 }
 
@@ -276,9 +273,22 @@ class AppModule {
 }
 
 async function bootstrap() {
+  const migration = await store.initialize();
+  const admin = store.members.find((member) => member.role === 'SUPER_ADMIN');
+  const initialPassword = process.env.ADMIN_INITIAL_PASSWORD;
+  if (admin && !admin.passwordHash && initialPassword) {
+    setPassword(admin, initialPassword, true);
+    await store.save();
+  }
+  console.log('Workbench storage ready', migration);
   const app = await NestFactory.create(AppModule);
+  app.enableShutdownHooks();
   app.enableCors();
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
   await app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0');
 }
-bootstrap();
+bootstrap().catch(async (error) => {
+  console.error('Workbench startup failed', error);
+  await store.disconnect().catch(() => undefined);
+  process.exit(1);
+});

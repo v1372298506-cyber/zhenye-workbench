@@ -30,18 +30,10 @@ enum GoalScope {
   USER
 }
 
-model Company {
-  id String @id @default(cuid())
-  name String
-  teams Team[]
-}
-
 model Team {
-  id String @id @default(cuid())
-  name String
+  id        String @id
   companyId String
-  company Company @relation(fields: [companyId], references: [id])
-  members Member[]
+  name      String
 }
 
 model Member {
@@ -49,14 +41,20 @@ model Member {
   name String
   username String @unique
   authSubject String? @unique
+  crmEmployeeId String?
   role Role
   teamId String?
   active Boolean @default(true)
-  team Team? @relation(fields: [teamId], references: [id])
+  passwordHash String?
+  passwordSalt String?
+  mustChangePassword Boolean @default(true)
+  tokenVersion Int @default(0)
+  @@index([teamId])
+  @@index([crmEmployeeId])
 }
 
 model RegisteredApp {
-  id String @id @default(cuid())
+  id String @id
   name String
   description String
   icon String
@@ -69,26 +67,40 @@ model RegisteredApp {
 }
 
 model MetricDefinition {
-  id String @id @default(cuid())
-  code String @unique
-  name String
-  unit String
+  id       String  @id
+  code     String  @unique
+  name     String
+  unit     String
   crmField String?
-  enabled Boolean @default(true)
+  enabled  Boolean @default(true)
 }
 
 model Goal {
-  id String @id @default(cuid())
+  id String @id
   month String
   scope GoalScope
   teamId String?
   userId String?
   metricCode String
   target Float
+  @@index([month])
+  @@index([teamId])
+  @@index([userId])
+}
+
+model DailyGoal {
+  id String @id
+  date String
+  userId String
+  target Float
+  creatorId String
+  createdAt DateTime
+  @@index([date])
+  @@index([userId])
 }
 
 model Task {
-  id String @id @default(cuid())
+  id String @id
   title String
   description String @default("")
   assigneeId String
@@ -99,4 +111,6 @@ model Task {
   status TaskStatus @default(TODO)
   submittedAt DateTime?
   completedAt DateTime?
+  @@index([assigneeId])
+  @@index([teamId])
 }
