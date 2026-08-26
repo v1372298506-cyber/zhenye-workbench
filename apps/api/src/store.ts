@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Role } from './data';
-import { apps as seedApps, dailyGoals as seedDailyGoals, goals as seedGoals, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
+import { apps as seedApps, battleSteps as seedBattleSteps, dailyGoals as seedDailyGoals, goals as seedGoals, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
 export type StoredApp = (typeof seedApps)[number];
 export type StoredTask = (typeof seedTasks)[number];
@@ -12,9 +12,10 @@ export type StoredMember = { id:string; name:string; username:string; authSubjec
 export type StoredMetric = (typeof seedMetrics)[number];
 export type StoredGoal = (typeof seedGoals)[number];
 export type StoredDailyGoal = (typeof seedDailyGoals)[number];
-type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; members: StoredMember[]; metrics: StoredMetric[]; goals: StoredGoal[]; dailyGoals: StoredDailyGoal[] };
+export type StoredBattleStep = (typeof seedBattleSteps)[number];
+type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; members: StoredMember[]; metrics: StoredMetric[]; goals: StoredGoal[]; dailyGoals: StoredDailyGoal[]; battleSteps: StoredBattleStep[] };
 
-const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),members:structuredClone(seedMembers),metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),dailyGoals:structuredClone(seedDailyGoals) });
+const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),members:structuredClone(seedMembers),metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),dailyGoals:structuredClone(seedDailyGoals),battleSteps:structuredClone(seedBattleSteps) });
 const clone = <T>(value:T):T => structuredClone(value);
 
 export class WorkbenchStore {
@@ -23,11 +24,11 @@ export class WorkbenchStore {
   private data:StoreData;
   constructor(){this.data=this.loadFile();}
   get apps(){return this.data.apps;} get tasks(){return this.data.tasks;} get teams(){return this.data.teams;}
-  get members(){return this.data.members;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get dailyGoals(){return this.data.dailyGoals;}
+  get members(){return this.data.members;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get dailyGoals(){return this.data.dailyGoals;} get battleSteps(){return this.data.battleSteps;}
 
   async initialize(){
     await this.prisma.$connect();
-    if(await this.prisma.member.count()){this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
+    if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
   async save(){
@@ -39,26 +40,27 @@ export class WorkbenchStore {
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
   async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
   async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
-  private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length};}
+  private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length};}
 
   private async loadDatabase():Promise<StoreData>{
-    const [apps,tasks,teams,members,metrics,goals,dailyGoals]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.dailyGoal.findMany()]);
-    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[]};
+    const [apps,tasks,teams,members,metrics,goals,dailyGoals,battleSteps]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}})]);
+    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members as unknown as StoredMember[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[]};
   }
   private async persistDatabase(data:StoreData){
     await this.prisma.$transaction(async(tx)=>{
-      await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();
+      await tx.battleStep.deleteMany();await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();
       if(data.teams.length)await tx.team.createMany({data:data.teams});
       if(data.members.length)await tx.member.createMany({data:data.members});
       if(data.apps.length)await tx.registeredApp.createMany({data:data.apps.map((item)=>({...item,openMode:item.openMode as OpenMode}))});
       if(data.metrics.length)await tx.metricDefinition.createMany({data:data.metrics});
       if(data.goals.length)await tx.goal.createMany({data:data.goals.map((item)=>({...item,scope:item.scope as GoalScope}))});
       if(data.dailyGoals.length)await tx.dailyGoal.createMany({data:data.dailyGoals.map((item)=>({...item,createdAt:new Date(item.createdAt)}))});
+      if(data.battleSteps.length)await tx.battleStep.createMany({data:data.battleSteps});
       if(data.tasks.length)await tx.task.createMany({data:data.tasks.map((item)=>({...item,dueAt:new Date(item.dueAt),submittedAt:item.submittedAt?new Date(item.submittedAt):null,completedAt:item.completedAt?new Date(item.completedAt):null}))});
     });
   }
   private writeRecoveryFile(){mkdirSync(dirname(this.file),{recursive:true});const temp=`${this.file}.tmp`;writeFileSync(temp,JSON.stringify(this.data,null,2),'utf8');renameSync(temp,this.file);}
   private loadFile():StoreData{
-    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0};});return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams:parsed.teams?.length?parsed.teams:seed.teams,members,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,dailyGoals:parsed.dailyGoals??seed.dailyGoals};}catch{return cloneSeed();}
+    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0};});return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams:parsed.teams?.length?parsed.teams:seed.teams,members,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,dailyGoals:parsed.dailyGoals??seed.dailyGoals,battleSteps:parsed.battleSteps?.length?parsed.battleSteps:seed.battleSteps};}catch{return cloneSeed();}
   }
 }

@@ -16,6 +16,7 @@ import {
   UserOutlined,
   WarningOutlined,
   GiftOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 import {
   Avatar,
@@ -73,6 +74,7 @@ import type {
   WorkApp,
   OperationsStatus,
   RecentDeal,
+  BattleStep,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -110,6 +112,7 @@ function useWorkspace() {
   const [teamRanking,setTeamRanking]=useState<TeamRanking>();
   const [teamPerformance,setTeamPerformance]=useState<TeamPerformance>();
   const [recentDeals,setRecentDeals]=useState<RecentDeal[]>([]);
+  const [battleSteps,setBattleSteps]=useState<BattleStep[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
@@ -130,7 +133,7 @@ function useWorkspace() {
     setLoading(true);
     setError("");
     try {
-      const [u, a, g, m, s, t, ms, ts, dg, td, rd] = await Promise.all([
+      const [u, a, g, m, s, t, ms, ts, dg, td, rd, bs] = await Promise.all([
         api<User>("/me"),
         api<WorkApp[]>("/apps"),
         api<Goal[]>("/goals?month=all"),
@@ -142,6 +145,7 @@ function useWorkspace() {
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
+        api<BattleStep[]>("/battle-steps"),
       ]);
       setUser(u);
       setApps(a);
@@ -154,6 +158,7 @@ function useWorkspace() {
       setDailyGoals(dg);
       setToday(td);
       setRecentDeals(rd.deals);
+      setBattleSteps(bs);
       if(u.role==='MANAGER'){const [ranking,performance]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`)]);setTeamRanking(ranking);setTeamPerformance(performance);}
       setLastUpdated(new Date().toISOString());
     } catch {
@@ -188,6 +193,7 @@ function useWorkspace() {
     teamRanking,
     teamPerformance,
     recentDeals,
+    battleSteps,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -233,17 +239,16 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
   const todayValues=data.today?.personal.values??{};
   const openAssignedTasks=data.tasks.filter((task)=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;
-  const battleSteps=[
-    {key:'target',title:'确认今日目标',description:todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标',done:todayTarget>0,action:'目标'},
-    {key:'acquire',title:'启动获客',description:'使用获客工具完成第一批客资入库',done:Number(todayValues.total_customers??0)>0,action:'AI自动获客'},
-    {key:'qualify',title:'筛选有效客资',description:'判断需求并用聊天辅助推进沟通',done:Number(todayValues.valid_leads??0)>0,action:'聊天辅助'},
-    {key:'dispatch',title:'推进首次派单',description:'把有效客户推进到明确项目和机构',done:Number(todayValues.dispatch_customers??0)>0,action:'聊天辅助'},
-    {key:'tasks',title:'完成今日待办',description:openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环',done:openAssignedTasks===0,action:'查看任务'},
-  ];
+  const battleSteps=data.battleSteps.map((step)=>({
+    ...step,key:step.id,
+    description:step.completionType==='DAILY_GOAL'?(todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标'):step.completionType==='TASKS_CLOSED'?(openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环'):step.description,
+    done:step.completionType==='DAILY_GOAL'?todayTarget>0:step.completionType==='TASKS_CLOSED'?openAssignedTasks===0:Number(todayValues[step.metricCode??'']??0)>=step.threshold,
+    action:step.actionType==='TASKS'?'查看任务':step.actionType==='APP'?step.appId:null,
+  }));
   const battleCompleted=battleSteps.filter((step)=>step.done).length;
-  const battlePercent=Math.round(battleCompleted/battleSteps.length*100);
+  const battlePercent=Math.round(battleCompleted/Math.max(1,battleSteps.length)*100);
   const nextBattleStep=battleSteps.find((step)=>!step.done);
-  const runBattleAction=(action:string)=>{if(action==='查看任务')return nav('/tasks');const app=data.apps.find((item)=>item.name.includes(action));if(!app)return;app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`);};
+  const runBattleAction=(action:string|null)=>{if(action==='查看任务')return nav('/tasks');const app=data.apps.find((item)=>item.id===action);if(!app)return;app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`);};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
     const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const previousRaw=localStorage.getItem(key);const current=Number(gmv);
@@ -327,8 +332,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {data.user?.role==='OPERATOR'&&<>
         <div className="section-title"><div><Typography.Title level={3}>新人今日作战台</Typography.Title><Typography.Text type="secondary">跟着标准动作执行，逐步达到团队平均水平</Typography.Text></div><Tag color={battlePercent===100?'green':'purple'}>{battleCompleted}/{battleSteps.length} 已完成</Tag></div>
         <Row gutter={[18,18]}>
-          <Col xs={24} lg={9}><Card className="battle-focus-card"><div className="battle-progress"><Progress type="circle" percent={battlePercent} size={108} strokeWidth={8}/><div><Typography.Text>当前重点</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持节奏，等待新的客户和任务反馈。'}</Typography.Paragraph></div></div>{nextBattleStep&&<Button type="primary" size="large" block disabled={nextBattleStep.action==='目标'} onClick={()=>runBattleAction(nextBattleStep.action)}>{nextBattleStep.action==='目标'?'请组长设置目标':`立即执行 · ${nextBattleStep.action}`}</Button>}<div className="benchmark-line"><span>我的今日有效客资 <b>{Number(todayValues.valid_leads??0)}</b></span><span>团队人均 <b>{Number(data.today?.benchmark?.values.valid_leads??0)}</b></span></div></Card></Col>
-          <Col xs={24} lg={15}><Card className="panel battle-list-card" title="今日标准动作"><div className="battle-list">{battleSteps.map((step,index)=><div className={`battle-step ${step.done?'done':nextBattleStep?.key===step.key?'current':''}`} key={step.key}><div className="battle-step-index">{step.done?<CheckCircleOutlined/>:index+1}</div><div className="battle-step-copy"><b>{step.title}</b><span>{step.description}</span></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" disabled={step.action==='目标'} onClick={()=>runBattleAction(step.action)}>{step.action==='目标'?'待设置':step.action}</Button>}</div>)}</div></Card></Col>
+          <Col xs={24} lg={9}><Card className="battle-focus-card"><div className="battle-progress"><Progress type="circle" percent={battlePercent} size={108} strokeWidth={8}/><div><Typography.Text>当前重点</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持节奏，等待新的客户和任务反馈。'}</Typography.Paragraph></div></div>{nextBattleStep?.action&&<Button type="primary" size="large" block onClick={()=>runBattleAction(nextBattleStep.action)}>立即执行</Button>}<div className="benchmark-line"><span>我的今日有效客资 <b>{Number(todayValues.valid_leads??0)}</b></span><span>团队人均 <b>{Number(data.today?.benchmark?.values.valid_leads??0)}</b></span></div></Card></Col>
+          <Col xs={24} lg={15}><Card className="panel battle-list-card" title="今日标准动作"><div className="battle-list">{battleSteps.map((step,index)=><div className={`battle-step ${step.done?'done':nextBattleStep?.key===step.key?'current':''}`} key={step.key}><div className="battle-step-index">{step.done?<CheckCircleOutlined/>:index+1}</div><div className="battle-step-copy"><b>{step.title}</b><span>{step.description}</span></div>{step.done?<Tag color="green">已完成</Tag>:step.action?<Button size="small" onClick={()=>runBattleAction(step.action)}>立即执行</Button>:<Tag>待完成</Tag>}</div>)}</div></Card></Col>
         </Row>
       </>}
       {data.user?.role==='MANAGER'&&<>
@@ -1098,6 +1103,19 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     </div>
   );
 }
+function BattleStepsAdminPage({data}:{data:ReturnType<typeof useWorkspace>}) {
+  const [items,setItems]=useState<BattleStep[]>([]);const [open,setOpen]=useState(false);const [editing,setEditing]=useState<BattleStep>();const [form]=Form.useForm();const [msg,ctx]=message.useMessage();
+  const load=async()=>setItems(await api<BattleStep[]>('/admin/battle-steps'));
+  useEffect(()=>{void load();},[]);
+  const show=(item?:BattleStep)=>{setEditing(item);form.setFieldsValue(item??{completionType:'METRIC',threshold:1,actionType:'APP',teamIds:[],sort:items.length+1,enabled:true});setOpen(true);};
+  const save=async()=>{const values=await form.validateFields();await api(editing?`/admin/battle-steps/${editing.id}`:'/admin/battle-steps',{method:editing?'PATCH':'POST',body:JSON.stringify(values)});msg.success(editing?'标准动作已更新':'标准动作已新增');setOpen(false);setEditing(undefined);form.resetFields();await load();await data.reload();};
+  const remove=(item:BattleStep)=>Modal.confirm({title:`删除“${item.title}”？`,content:'删除后业务专员首页将不再显示这个动作。',okText:'确认删除',okButtonProps:{danger:true},cancelText:'取消',onOk:async()=>{await api(`/admin/battle-steps/${item.id}`,{method:'DELETE'});msg.success('标准动作已删除');await load();await data.reload();}});
+  const completionLabel=(item:BattleStep)=>item.completionType==='DAILY_GOAL'?'已设置今日目标':item.completionType==='TASKS_CLOSED'?'今日任务全部完成':`${data.metrics.find((metric)=>metric.code===item.metricCode)?.name??item.metricCode} ≥ ${item.threshold}`;
+  return <div className="page">{ctx}<Flex justify="space-between" align="center"><div><Typography.Title level={2}>作战流程</Typography.Title><Typography.Paragraph type="secondary">把优秀员工的每日动作配置成新人可以照做、系统可以验收的标准流程。</Typography.Paragraph></div><Button type="primary" onClick={()=>show()}>新增动作</Button></Flex><Table rowKey="id" dataSource={items} pagination={false} columns={[
+    {title:'顺序',dataIndex:'sort',width:72},{title:'标准动作',render:(_,item)=><div><b>{item.title}</b><br/><Typography.Text type="secondary">{item.description}</Typography.Text></div>},{title:'自动完成条件',render:(_,item)=><Tag color="blue">{completionLabel(item)}</Tag>},{title:'执行入口',render:(_,item)=>item.actionType==='TASKS'?'任务中心':item.actionType==='APP'?(data.apps.find((app)=>app.id===item.appId)?.name??'未关联应用'):'无'},{title:'适用团队',render:(_,item)=>item.teamIds.length?item.teamIds.map((id)=><Tag key={id}>{data.teams.find((team)=>team.id===id)?.name??id}</Tag>):<Tag>全部团队</Tag>},{title:'状态',render:(_,item)=><Tag color={item.enabled?'green':'default'}>{item.enabled?'启用':'停用'}</Tag>},{title:'操作',render:(_,item)=><Space><Button onClick={()=>show(item)}>编辑</Button><Button danger icon={<DeleteOutlined/>} onClick={()=>remove(item)}>删除</Button></Space>},
+  ]}/><Modal width={680} title={editing?'编辑标准动作':'新增标准动作'} open={open} onCancel={()=>setOpen(false)} onOk={()=>void save()} okText="保存"><Form form={form} layout="vertical"><Form.Item label="动作名称" name="title" rules={[{required:true,message:'请输入动作名称'}]}><Input placeholder="例如：完成首次派单"/></Form.Item><Form.Item label="执行说明" name="description"><Input.TextArea rows={2} placeholder="告诉新人具体应该做什么"/></Form.Item><Row gutter={16}><Col span={12}><Form.Item label="自动完成条件" name="completionType" rules={[{required:true}]}><Select options={[{value:'DAILY_GOAL',label:'已设置今日目标'},{value:'METRIC',label:'CRM指标达到值'},{value:'TASKS_CLOSED',label:'今日任务全部完成'}]}/></Form.Item></Col><Col span={12}><Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('completionType')==='METRIC'?<Form.Item label="CRM指标" name="metricCode" rules={[{required:true}]}><Select options={[{value:'total_customers',label:'总客资'},{value:'valid_leads',label:'有效客资'},{value:'dispatch_customers',label:'派单客户'},{value:'deal_customers',label:'成交客户'},{value:'gmv',label:'成交金额'}]}/></Form.Item>:null}</Form.Item></Col></Row><Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('completionType')==='METRIC'?<Form.Item label="完成阈值" name="threshold" rules={[{required:true}]}><InputNumber min={1} precision={0} style={{width:'100%'}}/></Form.Item>:null}</Form.Item><Row gutter={16}><Col span={12}><Form.Item label="点击后进入" name="actionType" rules={[{required:true}]}><Select options={[{value:'APP',label:'指定应用'},{value:'TASKS',label:'任务中心'},{value:'NONE',label:'不设置入口'}]}/></Form.Item></Col><Col span={12}><Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('actionType')==='APP'?<Form.Item label="关联应用" name="appId" rules={[{required:true}]}><Select options={data.apps.map((app)=>({value:app.id,label:app.name}))}/></Form.Item>:null}</Form.Item></Col></Row><Form.Item label="适用团队" name="teamIds"><Select mode="multiple" allowClear placeholder="不选择代表全部团队" options={data.teams.map((team)=>({value:team.id,label:team.name}))}/></Form.Item><Row gutter={16}><Col span={12}><Form.Item label="显示顺序" name="sort"><InputNumber min={1} precision={0} style={{width:'100%'}}/></Form.Item></Col><Col span={12}><Form.Item label="立即启用" name="enabled" valuePropName="checked"><Switch/></Form.Item></Col></Row></Form></Modal></div>;
+}
+
 function AppsAdminPage({
   reloadWorkspace,
 }: {
@@ -1353,7 +1371,7 @@ export default function App() {
           ]
         : []),
       ...(data.user?.role === "SUPER_ADMIN"
-        ? [{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
+        ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
     [isAdmin, data.user?.role],
@@ -1449,6 +1467,7 @@ export default function App() {
               }
             />
             <Route path="/operations" element={data.user?.role==='SUPER_ADMIN'?<OperationsPage/>:<Navigate to="/" replace/>}/>
+            <Route path="/battle-steps" element={data.user?.role==='SUPER_ADMIN'?<BattleStepsAdminPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Content>

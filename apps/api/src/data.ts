@@ -27,6 +27,13 @@ export const goals = [
   { id: 'g3', month: '2026-08', scope: 'TEAM', userId: null, teamId: 'team-1', metricCode: 'gmv', target: 500000 },
 ];
 export const dailyGoals: Array<{id:string;date:string;userId:string;target:number;creatorId:string;createdAt:string}> = [];
+export const battleSteps = [
+  { id:'battle-target', title:'确认今日目标', description:'确认今天需要完成的有效客资目标', completionType:'DAILY_GOAL', metricCode:null, threshold:1, actionType:'NONE', appId:null, teamIds:[] as string[], sort:1, enabled:true },
+  { id:'battle-acquire', title:'启动获客', description:'使用获客工具完成第一批客资入库', completionType:'METRIC', metricCode:'total_customers', threshold:1, actionType:'APP', appId:'lead-ai', teamIds:[], sort:2, enabled:true },
+  { id:'battle-qualify', title:'筛选有效客资', description:'判断需求并用聊天辅助推进沟通', completionType:'METRIC', metricCode:'valid_leads', threshold:1, actionType:'APP', appId:'chat-helper', teamIds:[], sort:3, enabled:true },
+  { id:'battle-dispatch', title:'推进首次派单', description:'把有效客户推进到明确项目和机构', completionType:'METRIC', metricCode:'dispatch_customers', threshold:1, actionType:'APP', appId:'chat-helper', teamIds:[], sort:4, enabled:true },
+  { id:'battle-tasks', title:'完成今日待办', description:'处理并闭环今天分配给你的任务', completionType:'TASKS_CLOSED', metricCode:null, threshold:1, actionType:'TASKS', appId:null, teamIds:[], sort:5, enabled:true },
+];
 export const tasks: Array<{id:string;title:string;description:string;assigneeId:string;creatorId:string;teamId:string|null;dueAt:string;requiresApproval:boolean;status:TaskStatus;submittedAt?:string;completedAt?:string}> = [
   { id: 't1', title: '完成今日30个有效触达', description: '完成后填写获客记录', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-25T18:00:00+08:00', requiresApproval: false, status: 'TODO' },
   { id: 't2', title: '复盘本周未成交客户', description: '提交3个典型案例供组长验收', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-26T18:00:00+08:00', requiresApproval: true, status: 'TODO' },

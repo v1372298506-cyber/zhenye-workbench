@@ -97,6 +97,21 @@ class ApiController {
     const user = currentUser(id);
     return store.apps.filter((app) => app.enabled && app.roles.includes(user.role) && (!app.teamIds.length || (!!user.teamId && (app.teamIds as string[]).includes(user.teamId)))).sort((a,b) => a.sort-b.sort);
   }
+  @Get('battle-steps') battleSteps(@Headers('x-demo-user') id?:string) {
+    const user=currentUser(id);return store.battleSteps.filter((step)=>step.enabled&&(!step.teamIds.length||!!user.teamId&&(step.teamIds as string[]).includes(user.teamId))).sort((a,b)=>a.sort-b.sort);
+  }
+  @Get('admin/battle-steps') adminBattleSteps(@Headers('x-demo-user') id?:string) { return currentUser(id).role==='SUPER_ADMIN'?[...store.battleSteps].sort((a,b)=>a.sort-b.sort):{error:'FORBIDDEN'}; }
+  @Post('admin/battle-steps') async createBattleStep(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const step={id:`battle-${Date.now()}`,title:String(body.title??'').trim(),description:String(body.description??'').trim(),completionType:String(body.completionType??'METRIC'),metricCode:body.metricCode??null,threshold:Number(body.threshold??1),actionType:String(body.actionType??'NONE'),appId:body.appId??null,teamIds:body.teamIds??[],sort:Number(body.sort??store.battleSteps.length+1),enabled:body.enabled!==false};
+    if(!step.title)return {error:'TITLE_REQUIRED'};store.battleSteps.push(step);await store.save();await this.audit(id,'BATTLE_STEP_CREATE','BATTLE_STEP',step.id,{title:step.title});return step;
+  }
+  @Patch('admin/battle-steps/:id') async updateBattleStep(@Headers('x-demo-user') id:string|undefined,@Param('id') stepId:string,@Body() body:any) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const step=store.battleSteps.find((item)=>item.id===stepId);if(!step)return {error:'NOT_FOUND'};Object.assign(step,{...body,id:step.id,threshold:body.threshold===undefined?step.threshold:Number(body.threshold),sort:body.sort===undefined?step.sort:Number(body.sort)});await store.save();await this.audit(id,'BATTLE_STEP_UPDATE','BATTLE_STEP',step.id,{title:step.title});return step;
+  }
+  @Delete('admin/battle-steps/:id') async deleteBattleStep(@Headers('x-demo-user') id:string|undefined,@Param('id') stepId:string) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.battleSteps.findIndex((item)=>item.id===stepId);if(index<0)return {error:'NOT_FOUND'};const [step]=store.battleSteps.splice(index,1);await store.save();await this.audit(id,'BATTLE_STEP_DELETE','BATTLE_STEP',step.id,{title:step.title});return {success:true};
+  }
   @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
     return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };
   }

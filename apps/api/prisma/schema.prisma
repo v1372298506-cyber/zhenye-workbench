@@ -99,6 +99,20 @@ model DailyGoal {
   @@index([userId])
 }
 
+model BattleStep {
+  id             String @id
+  title          String
+  description    String @default("")
+  completionType String
+  metricCode     String?
+  threshold      Float @default(1)
+  actionType     String
+  appId          String?
+  teamIds        String[]
+  sort           Int @default(0)
+  enabled        Boolean @default(true)
+}
+
 model Task {
   id String @id
   title String
