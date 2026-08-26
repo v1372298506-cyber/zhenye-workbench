@@ -34,6 +34,12 @@ class DeepDiveQuery(BaseModel):
     crm_employee_ids: list[str] = []
 
 
+class RecentDealsQuery(BaseModel):
+    month: str
+    crm_employee_ids: list[str] = []
+    limit: int = 8
+
+
 def authorize(value: str | None):
     expected = environ.get("CRM_GATEWAY_TOKEN", "")
     actual = (value or "").removeprefix("Bearer ")
@@ -226,3 +232,43 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
     return {"deal_orders":orders,"deal_customers":customers,"gmv":gmv,"average_order_value":round(gmv/orders,2) if orders else 0,
       "dispatch_projects":dispatch_projects,
       "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0)} for row in deal_rows]}
+
+
+@app.post("/v1/recent-deals")
+def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    start, end = month_range(body.month)
+    if any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    employee_ids = [int(value) for value in body.crm_employee_ids]
+    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
+    if employee_ids and not channel_ids:
+        return {"deals": []}
+    limit = min(20, max(1, int(body.limit)))
+    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids, "limit": limit}
+    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    sql = f"""
+    WITH brand_channels AS (
+      SELECT id FROM ods.channel WHERE del_flag=0 AND enable_flag=1 AND channel_name LIKE {{brand:String}}
+    ), scoped_customers AS (
+      SELECT c.id AS customer_id FROM ods.customer c
+      WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
+        AND c.create_time >= {{start:DateTime}} AND c.create_time <= {{end:DateTime}}
+    )
+    SELECT de.id deal_id,toFloat64(de.amount) amount,de.create_time deal_created_at,de.deal_date deal_date,
+      any(ifNull(o.org_name,'未知机构')) organization,
+      arrayStringConcat(arraySort(groupUniqArray(if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')))),'、') projects,
+      greatest(0,dateDiff('day',toDate(min(d.create_time)),toDate(de.deal_date))) cycle_days
+    FROM ods.customer_deal de
+    INNER JOIN scoped_customers sc ON sc.customer_id=de.customer_id
+    LEFT JOIN ods.customer_dispatch d ON d.id=de.dispatch_id AND d.tenant_id=1 AND d.del_flag=0
+    LEFT JOIN ods.organization o ON o.id=de.org_id AND o.del_flag=0
+    LEFT JOIN ods.customer_deal_item di ON di.deal_id=de.id AND di.tenant_id=1 AND di.del_flag=0
+    LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
+    LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
+    WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
+    GROUP BY de.id,de.amount,de.create_time,de.deal_date
+    ORDER BY de.create_time DESC,de.id DESC LIMIT {{limit:UInt32}}
+    """
+    rows = client().query(sql, parameters=params).result_rows
+    return {"deals": [{"id":str(row[0]),"amount":float(row[1] or 0),"createdAt":row[2].isoformat(),"dealDate":str(row[3]),"organization":str(row[4] or "未知机构"),"projects":str(row[5] or "未标记项目"),"cycleDays":int(row[6] or 0)} for row in rows]}

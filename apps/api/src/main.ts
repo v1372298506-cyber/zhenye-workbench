@@ -242,6 +242,11 @@ class ApiController {
     const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     return this.crm.deepDive({month,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
   }
+  @Get('metrics/recent-deals') async recentDeals(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
+    const user=currentUser(id);const selected=user.role==='OPERATOR'?[user]:user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
+    const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    return {month,deals:await this.crm.recentDeals({month,crmEmployeeIds,bindingRequired:user.role!=='SUPER_ADMIN'})};
+  }
   @Get('metrics/today') async today(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
     const user=currentUser(id);const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):user.role==='SUPER_ADMIN'?store.members.filter((member)=>member.active):[];const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     const personal=await this.crm.summary({date,crmEmployeeIds:personalIds,bindingRequired:true},1);const team=user.role==='OPERATOR'?undefined:await this.crm.summary({date,crmEmployeeIds:teamIds,bindingRequired:user.role==='MANAGER'},user.role==='MANAGER'?4:8);return {date,personal,team};

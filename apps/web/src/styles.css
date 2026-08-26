@@ -221,6 +221,21 @@ body {
 .overview-stat:nth-child(2) .ant-statistic, .overview-stat:nth-child(5) .ant-statistic { border-left-color:#b9ead8; }
 .overview-stat:nth-child(3) .ant-statistic, .overview-stat:nth-child(6) .ant-statistic { border-left-color:#ffd8b5; }
 .overview-stat .ant-statistic-content { font-weight:700; }
+.overview-stat.new-deal-active { border-radius:16px; background:linear-gradient(135deg,#fff5d9,#fff0bd); animation:dealGlow 1.35s ease-in-out infinite; }
+.deal-surprise-button { width:100%; min-height:86px; border:0; background:transparent; cursor:pointer; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; padding:10px 14px; color:#b25b00; text-align:left; }
+.deal-surprise-button b { font-size:21px; }
+.deal-surprise-button small { color:#a77739; }
+.deal-spark { position:absolute; font-size:22px; margin-left:128px; animation:sparkSpin 1.6s linear infinite; }
+.deal-reveal-modal .ant-modal-content { overflow:hidden; background:linear-gradient(180deg,#fff8df,#fff 48%); }
+.deal-celebration { text-align:center; padding:16px 10px 22px; }
+.deal-celebration h1 { margin:8px 0 !important; color:#e56b00 !important; font-size:44px !important; }
+.deal-celebration .confetti { color:#f59f00; font-size:30px; letter-spacing:10px; animation:confettiBounce 1s ease-in-out infinite alternate; }
+.deal-detail-list { display:flex; flex-direction:column; gap:10px; max-height:340px; overflow:auto; }
+.deal-detail-card { border-color:#ffe0a3 !important; background:#fffdf7 !important; }
+.deal-detail-card h4 { margin:0 0 6px !important; }
+@keyframes dealGlow { 0%,100%{box-shadow:0 0 0 0 rgba(245,159,0,.18)} 50%{box-shadow:0 0 0 8px rgba(245,159,0,.08)} }
+@keyframes sparkSpin { from{transform:rotate(0) scale(.9)} 50%{transform:rotate(180deg) scale(1.25)} to{transform:rotate(360deg) scale(.9)} }
+@keyframes confettiBounce { from{transform:translateY(0) scale(.96)} to{transform:translateY(-7px) scale(1.05)} }
 .reminder-card { height:100%; }
 .reminder-card .ant-card-body { min-height:156px; justify-content:center; align-items:flex-start; padding-left:30px; }
 .today-goal-card { color:#fff; border:0 !important; background:linear-gradient(135deg,#6d5dfc,#8d7cff) !important; }

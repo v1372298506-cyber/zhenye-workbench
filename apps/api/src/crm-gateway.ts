@@ -9,6 +9,7 @@ export type MetricSummary = {
   warning?: string;
 };
 export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<{name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<{name:string;deal_orders:number;deal_customers:number;gmv:number}> };
+export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 
 export function buildGatewayQuery(scope: GatewayScope) {
   const filters: Array<{ field: string; op: 'eq'; value: string }> = [
@@ -91,6 +92,13 @@ export class CrmGatewayClient {
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});
     if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;
+  }
+
+  async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
+    const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
+    if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return [];
+    const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});
+    if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];
   }
 
   private staleOrMock(key: string, month: string, seed: number, warning: string): MetricSummary {

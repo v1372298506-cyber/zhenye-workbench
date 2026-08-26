@@ -71,6 +71,7 @@ import type {
   User,
   WorkApp,
   OperationsStatus,
+  RecentDeal,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -107,26 +108,28 @@ function useWorkspace() {
   const [today,setToday]=useState<TodayData>();
   const [teamRanking,setTeamRanking]=useState<TeamRanking>();
   const [teamPerformance,setTeamPerformance]=useState<TeamPerformance>();
+  const [recentDeals,setRecentDeals]=useState<RecentDeal[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr,tp]=await Promise.all([
+      const [s,td,dg,t,tr,tp,rd]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<Task[]>("/tasks"),
         user?.role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
         user?.role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
+        api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
     setLoading(true);
     setError("");
     try {
-      const [u, a, g, m, s, t, ms, ts, dg, td] = await Promise.all([
+      const [u, a, g, m, s, t, ms, ts, dg, td, rd] = await Promise.all([
         api<User>("/me"),
         api<WorkApp[]>("/apps"),
         api<Goal[]>("/goals?month=all"),
@@ -137,6 +140,7 @@ function useWorkspace() {
         api<Team[]>("/teams"),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
+        api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
       ]);
       setUser(u);
       setApps(a);
@@ -148,6 +152,7 @@ function useWorkspace() {
       setTeams(ts);
       setDailyGoals(dg);
       setToday(td);
+      setRecentDeals(rd.deals);
       if(u.role==='MANAGER'){const [ranking,performance]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`)]);setTeamRanking(ranking);setTeamPerformance(performance);}
       setLastUpdated(new Date().toISOString());
     } catch {
@@ -181,6 +186,7 @@ function useWorkspace() {
     today,
     teamRanking,
     teamPerformance,
+    recentDeals,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -203,6 +209,9 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deepMode,setDeepMode]=useState<'OVERVIEW'|'DISPATCH'|'DEAL'>('OVERVIEW');
   const [deepData,setDeepData]=useState<DeepDive>();
   const [deepError,setDeepError]=useState('');
+  const [dealSurprise,setDealSurprise]=useState<{delta:number;deals:RecentDeal[]}|null>(null);
+  const [dealRevealed,setDealRevealed]=useState(false);
+  const [dealOpen,setDealOpen]=useState(false);
   const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?month=${data.selectedMonth}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
   const visibleGoals =
@@ -220,6 +229,12 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const todayValid=data.today?.personal.values.valid_leads??0;
   const todayTarget=dailyGoal?.target??0;
   const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
+  useEffect(()=>{
+    const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
+    const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const previousRaw=localStorage.getItem(key);const current=Number(gmv);
+    if(previousRaw!==null&&current>Number(previousRaw)){const delta=current-Number(previousRaw);let covered=0;const deals:RecentDeal[]=[];for(const deal of data.recentDeals){deals.push(deal);covered+=deal.amount;if(covered>=delta)break;}setDealSurprise({delta,deals});setDealRevealed(false);}
+    localStorage.setItem(key,String(current));
+  },[data.summary?.values.gmv,data.selectedMonth,data.user?.id,data.recentDeals]);
   return (
     <div className="page home-page">
       <section className="welcome">
@@ -263,8 +278,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   ["派单率", data.summary?.values.dispatch_rate, "%"],
                   ["成交金额", data.summary?.values.gmv, "元"],
                 ].map(([n, v, u]) => (
-                  <Col xs={12} md={8} key={String(n)} className="overview-stat">
-                    <Statistic title={n} value={Number(v ?? 0)} suffix={u} />
+                  <Col xs={12} md={8} key={String(n)} className={`overview-stat ${n==='成交金额'&&dealSurprise&&!dealRevealed?'new-deal-active':''}`}>
+                    {n==='成交金额'&&dealSurprise&&!dealRevealed?<button className="deal-surprise-button" onClick={()=>{setDealRevealed(true);setDealOpen(true);}}><span className="deal-spark">✦</span><b>有新成交</b><small>点击揭晓金额</small></button>:<Statistic title={n} value={Number(v ?? 0)} suffix={u} />}
                   </Col>
                 ))}
               </Row>
@@ -361,6 +376,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </>}
         </Spin>
       </Drawer>
+      <Modal className="deal-reveal-modal" width={620} title={null} open={dealOpen} footer={<Button type="primary" size="large" onClick={()=>setDealOpen(false)}>收下喜报</Button>} onCancel={()=>setDealOpen(false)}><div className="deal-celebration"><div className="confetti">✦　✧　✦</div><Typography.Text>恭喜，团队有新成交</Typography.Text><Typography.Title>+ ¥{dealSurprise?.delta.toLocaleString()}</Typography.Title><Typography.Paragraph>每一次成交，都是团队标准动作积累出的结果。</Typography.Paragraph></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal)=><Card size="small" key={deal.id} className="deal-detail-card"><Flex justify="space-between" align="start"><div><Typography.Title level={4}>{deal.organization}</Typography.Title><Typography.Text type="secondary">成交项目：{deal.projects}</Typography.Text><br/><Typography.Text type="secondary">成交周期：{deal.cycleDays} 天 · 成交日期：{dayjs(deal.dealDate).format('YYYY年M月D日')}</Typography.Text></div><Typography.Title level={4}>¥{deal.amount.toLocaleString()}</Typography.Title></Flex></Card>)}</div></Modal>
       <div className="section-title">
         <Typography.Title level={3}>{dayjs(data.selectedMonth).format('YYYY年M月')}目标</Typography.Title>
         <Typography.Text type="secondary">
