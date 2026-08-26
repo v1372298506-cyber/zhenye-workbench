@@ -19,6 +19,7 @@ const validPassword = (member:any, password:string) => { if (!member.passwordHas
 const sessionSecret = () => new TextEncoder().encode(process.env.SESSION_SECRET ?? 'replace-this-session-secret');
 const shanghaiDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const shanghaiMonth = () => shanghaiDate().slice(0,7);
+const shiftMonth = (month:string,offset:number) => { const [year,value]=month.split('-').map(Number);const date=new Date(Date.UTC(year,value-1+offset,1));return `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}`; };
 const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
 
 class AuthMiddleware implements NestMiddleware {
@@ -250,6 +251,18 @@ class ApiController {
     }));
     rows.sort((a,b)=>b.completionRate-a.completionRate||b.validLeads-a.validLeads||b.gmv-a.gmv);
     return {date,teamId,rows:rows.map((row,index)=>({...row,rank:index+1}))};
+  }
+  @Get('metrics/team-performance') async teamPerformance(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const selected=actor.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===actor.teamId):[];
+    const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const bindingRequired=actor.role==='MANAGER';const months=Array.from({length:6},(_,index)=>shiftMonth(month,index-5));
+    const summaries=await Promise.all(months.map((value)=>this.crm.summary({month:value,crmEmployeeIds,bindingRequired},actor.role==='MANAGER'?4:8)));
+    const current=summaries[5];const previous=summaries[4];const value=(summary:any,key:string)=>Number(summary.values[key]??0);const rate=(to:number,from:number)=>from?Math.round(to/from*10_000)/100:0;
+    const stages=[{key:'total_customers',name:'总客资',value:value(current,'total_customers'),rate:100},{key:'valid_leads',name:'有效客资',value:value(current,'valid_leads'),rate:rate(value(current,'valid_leads'),value(current,'total_customers'))},{key:'dispatch_customers',name:'派单客户',value:value(current,'dispatch_customers'),rate:rate(value(current,'dispatch_customers'),value(current,'valid_leads'))},{key:'deal_customers',name:'成交客户',value:value(current,'deal_customers'),rate:rate(value(current,'deal_customers'),value(current,'dispatch_customers'))}];
+    const comparison=['valid_leads','dispatch_customers','deal_customers','gmv'].map((key)=>{const currentValue=value(current,key);const previousValue=value(previous,key);return {key,current:currentValue,previous:previousValue,changeRate:previousValue?Math.round((currentValue-previousValue)/previousValue*10_000)/100:currentValue?100:0};});
+    const alerts:any[]=[];if(stages[1].rate<70)alerts.push({level:'HIGH',title:'有效客资率偏低',detail:`当前 ${stages[1].rate}%，建议检查渠道质量和客资判定标准`});if(stages[2].rate<60)alerts.push({level:'MEDIUM',title:'有效到派单转化偏低',detail:`当前 ${stages[2].rate}%，建议检查跟进及时性与派单话术`});if(stages[3].rate<20)alerts.push({level:'MEDIUM',title:'派单到成交转化偏低',detail:`当前 ${stages[3].rate}%，建议复盘派单项目和成交阻碍`});for(const item of comparison)if(item.changeRate<=-20)alerts.push({level:'HIGH',title:`${item.key==='gmv'?'成交金额':item.key==='valid_leads'?'有效客资':item.key==='dispatch_customers'?'派单客户':'成交客户'}环比下降`,detail:`较上月下降 ${Math.abs(item.changeRate)}%，建议立即定位异常成员和渠道`});
+    return {month,stages,comparison,trend:months.map((monthValue,index)=>({month:monthValue,validLeads:Number(summaries[index].values.valid_leads??0),dispatchCustomers:Number(summaries[index].values.dispatch_customers??0),dealCustomers:Number(summaries[index].values.deal_customers??0),gmv:Number(summaries[index].values.gmv??0)})),alerts,syncStatus:current.syncStatus,syncedAt:current.syncedAt};
   }
   @Get('tasks') listTasks(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);

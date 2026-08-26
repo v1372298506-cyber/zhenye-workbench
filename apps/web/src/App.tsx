@@ -13,6 +13,7 @@ import {
   TeamOutlined,
   ThunderboltOutlined,
   UserOutlined,
+  WarningOutlined,
 } from "@ant-design/icons";
 import {
   Avatar,
@@ -64,6 +65,7 @@ import type {
   TodayData,
   Team,
   TeamRanking,
+  TeamPerformance,
   User,
   WorkApp,
 } from "./types";
@@ -96,18 +98,20 @@ function useWorkspace() {
   const [dailyGoals,setDailyGoals]=useState<DailyGoal[]>([]);
   const [today,setToday]=useState<TodayData>();
   const [teamRanking,setTeamRanking]=useState<TeamRanking>();
+  const [teamPerformance,setTeamPerformance]=useState<TeamPerformance>();
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr]=await Promise.all([
+      const [s,td,dg,t,tr,tp]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<Task[]>("/tasks"),
         user?.role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
+        user?.role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -136,7 +140,7 @@ function useWorkspace() {
       setTeams(ts);
       setDailyGoals(dg);
       setToday(td);
-      if(u.role==='MANAGER')setTeamRanking(await api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`));
+      if(u.role==='MANAGER'){const [ranking,performance]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`)]);setTeamRanking(ranking);setTeamPerformance(performance);}
       setLastUpdated(new Date().toISOString());
     } catch {
       setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
@@ -168,6 +172,7 @@ function useWorkspace() {
     dailyGoals,
     today,
     teamRanking,
+    teamPerformance,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -175,6 +180,12 @@ function useWorkspace() {
     refreshLive,
     reload,
   };
+}
+
+function TrendChart({data}:{data:TeamPerformance['trend']}) {
+  const max=Math.max(1,...data.map((item)=>item.validLeads));
+  const points=data.map((item,index)=>`${index*(100/Math.max(1,data.length-1))},${92-item.validLeads/max*76}`).join(' ');
+  return <div className="trend-chart"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="近六个月有效客资趋势"><defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6d5dfc" stopOpacity=".26"/><stop offset="1" stopColor="#6d5dfc" stopOpacity="0"/></linearGradient></defs><polygon points={`0,96 ${points} 100,96`} fill="url(#trendFill)"/><polyline points={points} fill="none" stroke="#6d5dfc" strokeWidth="2.3" vectorEffect="non-scaling-stroke"/></svg><div className="trend-labels">{data.map((item)=><div key={item.month}><b>{item.validLeads}</b><span>{dayjs(item.month).format('M月')}</span></div>)}</div></div>;
 }
 
 function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
@@ -286,6 +297,15 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'成交金额',dataIndex:'gmv',sorter:(a,b)=>a.gmv-b.gmv,render:(value:number)=>`¥${value.toLocaleString()}`},
           {title:'管理动作',fixed:'right',width:120,render:(_,row)=><Button size="small" type={row.target>0&&row.completionRate<100?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&template=FOLLOW_UP`)}>派跟进任务</Button>},
         ]}/></Card>
+        <div className="section-title"><div><Typography.Title level={3}>团队经营诊断</Typography.Title><Typography.Text type="secondary">从结果看差距，并给出组长当日管理动作</Typography.Text></div><Tag color="blue">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></div>
+        <Row gutter={[18,18]}>
+          <Col xs={24} xl={14}><Card className="panel funnel-card" title="经营转化漏斗"><div className="funnel-list">{data.teamPerformance?.stages.map((stage,index)=><div className="funnel-row" key={stage.key}><div className="funnel-name"><span>{stage.name}</span><b>{stage.value.toLocaleString()} 人</b></div><div className="funnel-track"><div style={{width:`${Math.max(12,100-index*17)}%`}}><span>{index===0?'流入客资':`上一步转化 ${stage.rate}%`}</span></div></div></div>)}</div></Card></Col>
+          <Col xs={24} xl={10}><Card className="panel trend-card" title="近6个月有效客资趋势">{data.teamPerformance?.trend?.length?<TrendChart data={data.teamPerformance.trend}/>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}/>}</Card></Col>
+        </Row>
+        <Row gutter={[18,18]} className="diagnosis-bottom">
+          <Col xs={24} xl={14}><Card className="panel" title="较上月变化"><Row gutter={[12,12]}>{data.teamPerformance?.comparison.map((item)=>{const labels:Record<string,string>={valid_leads:'有效客资',dispatch_customers:'派单客户',deal_customers:'成交客户',gmv:'成交金额'};const up=item.changeRate>=0;return <Col xs={12} md={6} key={item.key}><div className="compare-item"><Typography.Text type="secondary">{labels[item.key]}</Typography.Text><b>{item.current.toLocaleString()}{item.key==='gmv'?'元':'人'}</b><Tag color={up?'green':'red'}>{up?'+':''}{item.changeRate}%</Tag></div></Col>})}</Row></Card></Col>
+          <Col xs={24} xl={10}><Card className="panel alert-card" title={<Space><WarningOutlined/>管理提醒</Space>}>{data.teamPerformance?.alerts.length?data.teamPerformance.alerts.slice(0,3).map((item,index)=><div className="management-alert" key={`${item.title}-${index}`}><Tag color={item.level==='HIGH'?'red':'orange'}>{item.level==='HIGH'?'重点':'关注'}</Tag><div><b>{item.title}</b><Typography.Text type="secondary">{item.detail}</Typography.Text></div></div>):<div className="all-good"><CheckCircleOutlined/> 当前核心指标未发现明显异常</div>}</Card></Col>
+        </Row>
       </>}
       <div className="section-title">
         <div>
