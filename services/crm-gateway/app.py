@@ -30,7 +30,11 @@ class Query(BaseModel):
 
 
 class DeepDiveQuery(BaseModel):
-    month: str
+    month: str | None = None
+    date: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+    brand: str = "ZHENYAN"
     crm_employee_ids: list[str] = []
 
 
@@ -195,18 +199,25 @@ def query(body: Query, authorization: str | None = Header(default=None)):
 @app.post("/v1/deep-dive")
 def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=None)):
     authorize(authorization)
-    start, end = month_range(body.month)
+    start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
+    if body.brand not in {"ALL", "ZHENYAN", "YEMEI"}:
+        raise HTTPException(400, "invalid brand")
     if any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     employee_ids = [int(value) for value in body.crm_employee_ids]
     channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
     if employee_ids and not channel_ids:
         return {"deal_orders": 0, "deal_customers": 0, "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": []}
-    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids}
-    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    params = {"start": start, "end": end, "brand": body.brand, "channel_ids": channel_ids}
+    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
+    deal_channel_filter = "dc.channel_id IN {channel_ids:Array(UInt64)} AND dc.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "dc.channel_id IN (SELECT id FROM brand_channels)"
     common = f"""
     WITH brand_channels AS (
-      SELECT id FROM ods.channel WHERE del_flag=0 AND enable_flag=1 AND channel_name LIKE {{brand:String}}
+      SELECT id FROM ods.channel WHERE del_flag=0 AND (
+        ({{brand:String}}='ZHENYAN' AND channel_name LIKE '%帧颜%') OR
+        ({{brand:String}}='YEMEI' AND (channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')) OR
+        ({{brand:String}}='ALL' AND (channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%'))
+      )
     ), scoped_customers AS (
       SELECT c.id AS customer_id FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
         AND c.create_time >= {{start:DateTime}} AND c.create_time <= {{end:DateTime}}
@@ -224,10 +235,12 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       FROM dispatch_rows GROUP BY customer_id
     ), valid_deals AS (
       SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount
-      FROM ods.customer_deal de INNER JOIN scoped_customers c ON c.customer_id=de.customer_id
+      FROM ods.customer_deal de INNER JOIN ods.customer dc ON dc.id=de.customer_id
       WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
+        AND dc.tenant_id=1 AND dc.del_flag=0 AND dc.customer_type!=6 AND __DEAL_CHANNEL_FILTER__
+        AND de.create_time >= {{start:DateTime}} AND de.create_time <= {{end:DateTime}}
     )
-    """
+    """.replace("__DEAL_CHANNEL_FILTER__", deal_channel_filter)
     overview = client().query(common + "SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount) FROM valid_deals", parameters=params).first_row or (0,0,0)
     project_rows = client().query(common + """
       SELECT fd.dispatch_project,uniqExact(fd.customer_id) dispatch_customers,

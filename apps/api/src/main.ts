@@ -297,11 +297,12 @@ class ApiController {
     const results=[];for(const input of normalized){const existing=store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===input.metricCode);if(existing){existing.target=input.target;results.push(existing);}else{const goal={id:randomUUID(),month,brand,metricCode:input.metricCode,target:input.target};store.brandGoals.push(goal);results.push(goal);}}
     await store.save();await this.audit(id,'BRAND_GOAL_BATCH_SAVE','BRAND_GOAL',undefined,{month,brand,count:results.length});return {saved:results.length,goals:results};
   }
-  @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
+  @Get('metrics/deep-dive') async deepDive(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date?:string,@Query('startDate') startDate?:string,@Query('endDate') endDate?:string,@Query('brand') requestedBrand='ZHENYAN') {
     const user=currentUser(id);if(user.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ZHENYAN';if((startDate&&!endDate)||(!startDate&&endDate))return {error:'INVALID_DATE_RANGE'};
     const selected=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
     const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    return this.crm.deepDive({month,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
+    return this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
   }
   @Get('metrics/recent-deals') async recentDeals(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const user=currentUser(id);const selected=user.role==='OPERATOR'?[user]:user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
