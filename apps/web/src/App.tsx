@@ -251,6 +251,11 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const battlePercent=Math.round(battleCompleted/Math.max(1,battleSteps.length)*100);
   const nextBattleStep=battleSteps.find((step)=>!step.done);
   const runBattleAction=(action:string|null)=>{if(action==='查看任务')return nav('/tasks');const app=data.apps.find((item)=>item.id===action);if(!app)return;app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`);};
+  const teamAverage=data.today?.benchmark?.values??{};
+  const rate=(to:number,from:number)=>from?to/from:0;
+  const personalDiagnosis=(()=>{const total=Number(todayValues.total_customers??0),valid=Number(todayValues.valid_leads??0),dispatch=Number(todayValues.dispatch_customers??0);const avgTotal=Number(teamAverage.total_customers??0),avgValid=Number(teamAverage.valid_leads??0),avgDispatch=Number(teamAverage.dispatch_customers??0);if(avgTotal>0&&total<avgTotal*.8)return {level:'重点提升',title:'今日获客量低于团队平均',detail:`当前 ${total} 条，团队人均 ${avgTotal} 条。先完成获客动作，补足客资入口。`,course:'获客上手'};if(rate(valid,total)+.05<rate(avgValid,avgTotal))return {level:'需要练习',title:'有效客资识别能力需要提升',detail:`当前有效率 ${Math.round(rate(valid,total)*100)}%，建议复习需求判断并使用聊天辅助。`,course:'沟通进阶'};if(rate(dispatch,valid)+.05<rate(avgDispatch,avgValid))return {level:'需要推进',title:'有效客资到派单转化偏低',detail:`当前派单率 ${Math.round(rate(dispatch,valid)*100)}%，重点练习项目判断和推进话术。`,course:'沟通进阶'};return {level:'状态良好',title:'核心动作达到当前团队节奏',detail:'继续按今日作战流程执行，保持客资、有效和派单的连续性。',course:'入职必修'};})();
+  const teamRows=data.teamRanking?.rows??[];const teamRowAvg={total:teamRows.reduce((sum,row)=>sum+row.totalCustomers,0)/Math.max(1,teamRows.length),validRate:teamRows.reduce((sum,row)=>sum+rate(row.validLeads,row.totalCustomers),0)/Math.max(1,teamRows.length),dispatchRate:teamRows.reduce((sum,row)=>sum+rate(row.dispatchCustomers,row.validLeads),0)/Math.max(1,teamRows.length)};
+  const diagnoseRow=(row:TeamRanking['rows'][number])=>row.totalCustomers<teamRowAvg.total*.8?{label:'获客量不足',color:'red'}:rate(row.validLeads,row.totalCustomers)+.05<teamRowAvg.validRate?{label:'有效率偏低',color:'orange'}:rate(row.dispatchCustomers,row.validLeads)+.05<teamRowAvg.dispatchRate?{label:'派单率偏低',color:'gold'}:{label:'节奏正常',color:'green'};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
     const key=`zhenye:last-gmv:${data.user.id}:${data.selectedMonth}`;const previousRaw=localStorage.getItem(key);const current=Number(gmv);
@@ -337,6 +342,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Col xs={24} lg={9}><Card className="battle-focus-card"><div className="battle-progress"><Progress type="circle" percent={battlePercent} size={108} strokeWidth={8}/><div><Typography.Text>当前重点</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持节奏，等待新的客户和任务反馈。'}</Typography.Paragraph></div></div>{nextBattleStep?.action&&<Button type="primary" size="large" block onClick={()=>runBattleAction(nextBattleStep.action)}>立即执行</Button>}<div className="benchmark-line"><span>我的今日有效客资 <b>{Number(todayValues.valid_leads??0)}</b></span><span>团队人均 <b>{Number(data.today?.benchmark?.values.valid_leads??0)}</b></span></div></Card></Col>
           <Col xs={24} lg={15}><Card className="panel battle-list-card" title="今日标准动作"><div className="battle-list">{battleSteps.map((step,index)=><div className={`battle-step ${step.done?'done':nextBattleStep?.key===step.key?'current':''}`} key={step.key}><div className="battle-step-index">{step.done?<CheckCircleOutlined/>:index+1}</div><div className="battle-step-copy"><b>{step.title}</b><span>{step.description}</span></div>{step.done?<Tag color="green">已完成</Tag>:step.action?<Button size="small" onClick={()=>runBattleAction(step.action)}>立即执行</Button>:<Tag>待完成</Tag>}</div>)}</div></Card></Col>
         </Row>
+        <Card className="panel ability-diagnosis-card"><Row gutter={[18,18]} align="middle"><Col xs={24} lg={17}><Space direction="vertical" size={8}><Tag color={personalDiagnosis.level==='状态良好'?'green':'orange'}>{personalDiagnosis.level}</Tag><Typography.Title level={3}>{personalDiagnosis.title}</Typography.Title><Typography.Paragraph>{personalDiagnosis.detail}</Typography.Paragraph><div className="diagnosis-metrics"><span>我的有效客资 <b>{Number(todayValues.valid_leads??0)}</b></span><span>团队人均 <b>{Number(teamAverage.valid_leads??0)}</b></span><span>我的派单 <b>{Number(todayValues.dispatch_customers??0)}</b></span><span>团队人均 <b>{Number(teamAverage.dispatch_customers??0)}</b></span></div></Space></Col><Col xs={24} lg={7}><Button type="primary" size="large" block icon={<ReadOutlined/>} onClick={()=>nav('/learning')}>开始针对性训练</Button><Typography.Paragraph type="secondary" style={{marginTop:10,textAlign:'center'}}>推荐阶段：{personalDiagnosis.course}</Typography.Paragraph></Col></Row></Card>
       </>}
       {data.user?.role==='MANAGER'&&<>
         <div className="section-title"><div><Typography.Title level={3}>团队成员今日进度</Typography.Title><Typography.Text type="secondary">自动识别未达标成员，组长可直接安排跟进</Typography.Text></div><Tag color={(data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0)>0?'orange':'green'}>{data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0} 人未达标</Tag></div>
@@ -348,7 +354,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},
           {title:'成交客户',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},
           {title:'成交金额',dataIndex:'gmv',sorter:(a,b)=>a.gmv-b.gmv,render:(value:number)=>`¥${value.toLocaleString()}`},
-          {title:'管理动作',fixed:'right',width:120,render:(_,row)=><Button size="small" type={row.target>0&&row.completionRate<100?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&template=FOLLOW_UP`)}>派跟进任务</Button>},
+          {title:'能力诊断',width:120,render:(_,row)=>{const issue=diagnoseRow(row);return <Tag color={issue.color}>{issue.label}</Tag>}},
+          {title:'管理动作',fixed:'right',width:120,render:(_,row)=>{const issue=diagnoseRow(row);return <Button size="small" type={issue.label!=='节奏正常'?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&issue=${encodeURIComponent(issue.label)}`)}>派训练任务</Button>}},
         ]}/></Card>
         <div className="section-title"><div><Typography.Title level={3}>团队经营诊断</Typography.Title><Typography.Text type="secondary">从结果看差距，并给出组长当日管理动作</Typography.Text></div><Tag color="blue">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></div>
         <Row gutter={[18,18]}>
@@ -525,7 +532,8 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     const assigneeId=searchParams.get('assigneeId');
     if(!assigneeId||data.user?.role==='OPERATOR')return;
     const member=data.members.find((item)=>item.id===assigneeId);
-    form.setFieldsValue({title:'今日客资未达标跟进',description:`请跟进${member?.name??'该成员'}今日客资进度，确认差距原因并在完成后提交复盘。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true});
+    const issue=searchParams.get('issue')??'今日进度未达标';
+    form.setFieldsValue({title:`${issue}专项训练`,description:`请${member?.name??'该成员'}完成“${issue}”对应课程和实战动作，提交问题原因、训练结果及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true});
     setOpen(true);setSearchParams({}, {replace:true});
   },[data.members,data.user?.role,form,searchParams,setSearchParams]);
   const submit = async (id: string) => {
