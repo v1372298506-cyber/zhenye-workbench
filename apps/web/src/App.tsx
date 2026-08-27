@@ -303,6 +303,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const personalDiagnosis=(()=>{const total=Number(todayValues.total_customers??0),valid=Number(todayValues.valid_leads??0),dispatch=Number(todayValues.dispatch_customers??0);const avgTotal=Number(teamAverage.total_customers??0),avgValid=Number(teamAverage.valid_leads??0),avgDispatch=Number(teamAverage.dispatch_customers??0);if(avgTotal>0&&total<avgTotal*.8)return {level:'重点提升',title:'今日获客量低于团队平均',detail:`当前 ${total} 条，团队人均 ${avgTotal} 条。先完成获客动作，补足客资入口。`,course:'获客上手'};if(rate(valid,total)+.05<rate(avgValid,avgTotal))return {level:'需要练习',title:'有效客资识别能力需要提升',detail:`当前有效率 ${Math.round(rate(valid,total)*100)}%，建议复习需求判断并使用聊天辅助。`,course:'沟通进阶'};if(rate(dispatch,valid)+.05<rate(avgDispatch,avgValid))return {level:'需要推进',title:'有效客资到派单转化偏低',detail:`当前派单率 ${Math.round(rate(dispatch,valid)*100)}%，重点练习项目判断和推进话术。`,course:'沟通进阶'};return {level:'状态良好',title:'核心动作达到当前团队节奏',detail:'继续按今日作战流程执行，保持客资、有效和派单的连续性。',course:'入职必修'};})();
   const teamRows=data.teamRanking?.rows??[];const teamRowAvg={total:teamRows.reduce((sum,row)=>sum+row.totalCustomers,0)/Math.max(1,teamRows.length),validRate:teamRows.reduce((sum,row)=>sum+rate(row.validLeads,row.totalCustomers),0)/Math.max(1,teamRows.length),dispatchRate:teamRows.reduce((sum,row)=>sum+rate(row.dispatchCustomers,row.validLeads),0)/Math.max(1,teamRows.length)};
   const diagnoseRow=(row:TeamRanking['rows'][number])=>row.totalCustomers<teamRowAvg.total*.8?{label:'获客量不足',color:'red'}:rate(row.validLeads,row.totalCustomers)+.05<teamRowAvg.validRate?{label:'有效率偏低',color:'orange'}:rate(row.dispatchCustomers,row.validLeads)+.05<teamRowAvg.dispatchRate?{label:'派单率偏低',color:'gold'}:{label:'节奏正常',color:'green'};
+  const recommendedAction=(issue:string)=>issue==='获客量不足'?'完成一轮获客工具实操，并提交新增客资截图与过程复盘':issue==='有效率偏低'?'复盘10条客资判断，标记无效原因并提交3条有效沟通案例':issue==='派单率偏低'?'完成项目判断与推进话术练习，并提交3个未派单客户的下一步方案':'保持今日节奏并复盘一个成功案例';
   const managementIssues=teamRows.map((row)=>({row,issue:diagnoseRow(row)})).filter((item)=>item.issue.label!=='节奏正常');
   const goalGaps=teamRows.filter((row)=>row.role==='OPERATOR'&&!row.target);
   const pendingApprovals=data.tasks.filter((task)=>task.status==='SUBMITTED'&&(task.teamId===data.user?.teamId||task.creatorId===data.user?.id));
@@ -443,7 +444,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'成交客户',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},
           {title:'成交金额',dataIndex:'gmv',sorter:(a,b)=>a.gmv-b.gmv,render:(value:number)=>`¥${value.toLocaleString()}`},
           {title:'能力诊断',width:120,render:(_,row)=>{const issue=diagnoseRow(row);return <Tag color={issue.color}>{issue.label}</Tag>}},
-          {title:'管理动作',fixed:'right',width:120,render:(_,row)=>{const issue=diagnoseRow(row);return <Button size="small" type={issue.label!=='节奏正常'?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&issue=${encodeURIComponent(issue.label)}`)}>派训练任务</Button>}},
+          {title:'建议动作',width:240,render:(_,row)=>{const issue=diagnoseRow(row);return <Typography.Text type="secondary">{recommendedAction(issue.label)}</Typography.Text>}},
+          {title:'管理动作',fixed:'right',width:130,render:(_,row)=>{const issue=diagnoseRow(row);return <Button size="small" type={issue.label!=='节奏正常'?'primary':'default'} onClick={()=>nav(`/tasks?assigneeId=${row.memberId}&issue=${encodeURIComponent(issue.label)}&action=${encodeURIComponent(recommendedAction(issue.label))}`)}>确认并派发</Button>}},
         ]}/></Card>
         <div className="section-title" id="performance"><div><Typography.Title level={3}>团队经营诊断</Typography.Title><Typography.Text type="secondary">从结果看差距，并给出组长当日管理动作</Typography.Text></div><Tag color="blue">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></div>
         <Row gutter={[18,18]}>
@@ -646,7 +648,8 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     if(!assigneeId||data.user?.role==='OPERATOR')return;
     const member=data.members.find((item)=>item.id===assigneeId);
     const issue=searchParams.get('issue')??'今日进度未达标';
-    form.setFieldsValue({title:`${issue}专项训练`,description:`请${member?.name??'该成员'}完成“${issue}”对应课程和实战动作，提交问题原因、训练结果及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue});
+    const action=searchParams.get('action')??`完成“${issue}”对应课程和实战动作`;
+    form.setFieldsValue({title:`${issue}专项训练`,description:`系统建议：${action}。请${member?.name??'该成员'}提交执行结果、问题原因及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue});
     setOpen(true);setSearchParams({}, {replace:true});
   },[data.members,data.user?.role,form,searchParams,setSearchParams]);
   const submit = async (id: string) => {
