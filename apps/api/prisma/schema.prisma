@@ -180,3 +180,31 @@ model AuditLog {
   @@index([actorId])
   @@index([resource])
 }
+
+model EffectivenessSnapshot {
+  id String @id
+  date String
+  kind String
+  teamId String
+  memberId String?
+  validLeads Float @default(0)
+  dispatchCustomers Float @default(0)
+  gmv Float @default(0)
+  benchmarkValidLeads Float @default(0)
+  benchmarkDispatchCustomers Float @default(0)
+  benchmarkGmv Float @default(0)
+  averageScore Float @default(0)
+  status String
+  learningRate Float @default(0)
+  openTasks Int @default(0)
+  managementScore Float?
+  goalCoverage Float?
+  interventionCoverage Float?
+  taskClosure Float?
+  syncStatus String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([date])
+  @@index([teamId, date])
+  @@index([memberId, date])
+}

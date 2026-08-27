@@ -42,6 +42,8 @@ export class WorkbenchStore {
   async disconnect(){await this.prisma.$disconnect();}
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
   async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async upsertEffectivenessSnapshots(items:any[]){await this.prisma.$transaction(items.map((item)=>this.prisma.effectivenessSnapshot.upsert({where:{id:item.id},create:item,update:{...item,id:undefined,createdAt:undefined}})));}
+  async effectivenessHistory(input:{teamIds:string[];memberIds:string[];startDate:string;endDate:string}){return this.prisma.effectivenessSnapshot.findMany({where:{date:{gte:input.startDate,lte:input.endDate},OR:[{teamId:{in:input.teamIds},kind:'TEAM'},{memberId:{in:input.memberIds},kind:'MEMBER'}]},orderBy:{date:'asc'}});}
   async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
   private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,brandGoals:this.data.brandGoals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
 
