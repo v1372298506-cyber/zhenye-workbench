@@ -135,6 +135,8 @@ model LearningModule {
   teamIds String[]
   sort Int @default(0)
   enabled Boolean @default(true)
+  assessmentType String @default("REVIEW")
+  passStandard String @default("由组长确认能够独立完成本节标准动作")
 }
 
 model LearningProgress {
@@ -144,6 +146,22 @@ model LearningProgress {
   completedAt DateTime
   @@unique([userId, moduleId])
   @@index([userId])
+}
+
+model LearningSubmission {
+  id String @id
+  userId String
+  moduleId String
+  teamId String
+  answer String
+  status String @default("SUBMITTED")
+  reviewerId String?
+  feedback String?
+  submittedAt DateTime @default(now())
+  reviewedAt DateTime?
+  updatedAt DateTime @updatedAt
+  @@unique([userId, moduleId])
+  @@index([teamId, status])
 }
 
 model Task {

@@ -36,9 +36,9 @@ export const battleSteps = [
   { id:'battle-tasks', title:'完成今日待办', description:'处理并闭环今天分配给你的任务', completionType:'TASKS_CLOSED', metricCode:null, threshold:1, actionType:'TASKS', appId:null, teamIds:[], sort:5, enabled:true },
 ];
 export const learningModules = [
-  { id:'learn-1', stage:'入职必修', title:'认识业务目标与工作台', description:'理解有效客资、派单和成交三项核心结果。', content:'先查看首页今日目标和团队平均水平。每天按照作战流程逐项执行，CRM结果会自动回流并完成对应动作。', appId:null, teamIds:[] as string[], sort:1, enabled:true },
-  { id:'learn-2', stage:'获客上手', title:'完成第一批客资获取', description:'掌握AI自动获客工具的基本操作。', content:'进入AI自动获客，按照团队要求创建获客任务。完成后回到工作台查看今日总客资是否增加。', appId:'lead-ai', teamIds:[] as string[], sort:2, enabled:true },
-  { id:'learn-3', stage:'沟通进阶', title:'识别有效需求并推进派单', description:'使用聊天辅助完成需求判断和下一步邀约。', content:'把客户问题和沟通背景输入聊天辅助，选择符合实际情况的话术。确认项目意向后及时在CRM完成记录。', appId:'chat-helper', teamIds:[] as string[], sort:3, enabled:true },
+  { id:'learn-1', stage:'入职必修', title:'认识业务目标与工作台', description:'理解有效客资、派单和成交三项核心结果。', content:'先查看首页今日目标和团队平均水平。每天按照作战流程逐项执行，CRM结果会自动回流并完成对应动作。', appId:null, teamIds:[] as string[], sort:1, enabled:true,assessmentType:'REVIEW',passStandard:'能够说明有效客资、派单和成交的定义及每日动作' },
+  { id:'learn-2', stage:'获客上手', title:'完成第一批客资获取', description:'掌握AI自动获客工具的基本操作。', content:'进入AI自动获客，按照团队要求创建获客任务。完成后回到工作台查看今日总客资是否增加。', appId:'lead-ai', teamIds:[] as string[], sort:2, enabled:true,assessmentType:'REVIEW',passStandard:'提交一次真实获客操作结果，由组长确认可独立完成' },
+  { id:'learn-3', stage:'沟通进阶', title:'识别有效需求并推进派单', description:'使用聊天辅助完成需求判断和下一步邀约。', content:'把客户问题和沟通背景输入聊天辅助，选择符合实际情况的话术。确认项目意向后及时在CRM完成记录。', appId:'chat-helper', teamIds:[] as string[], sort:3, enabled:true,assessmentType:'REVIEW',passStandard:'提交一段真实或脱敏案例，能够识别需求并给出下一步推进方案' },
 ];
 export const learningProgress: Array<{id:string;userId:string;moduleId:string;completedAt:string}> = [];
 export const tasks: Array<{id:string;title:string;description:string;assigneeId:string;creatorId:string;teamId:string|null;dueAt:string;requiresApproval:boolean;status:TaskStatus;submittedAt?:string;completedAt?:string;diagnosisType?:string;baselineMetric?:string;baselineValue?:number;baselineAt?:string}> = [
