@@ -82,6 +82,7 @@ import type {
   InterventionEffect,
   TeamOverviewRow,
   Effectiveness,
+  ManagementReview,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -125,11 +126,12 @@ function useWorkspace() {
   const [battleSteps,setBattleSteps]=useState<BattleStep[]>([]);
   const [interventionEffects,setInterventionEffects]=useState<InterventionEffect[]>([]);
   const [effectiveness,setEffectiveness]=useState<Effectiveness>();
+  const [managementReviews,setManagementReviews]=useState<ManagementReview[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr,tp,rd,ie,ef]=await Promise.all([
+      const [s,td,dg,t,tr,tp,rd,ie,ef,mr]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
@@ -139,8 +141,9 @@ function useWorkspace() {
         api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
         user?.role==='MANAGER'?api<InterventionEffect[]>('/metrics/intervention-effects'):Promise.resolve(undefined),
         api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`),
+        user?.role&&user.role!=='OPERATOR'?api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve([]),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -174,6 +177,7 @@ function useWorkspace() {
       setRecentDeals(rd.deals);
       setBattleSteps(bs);
       setEffectiveness(await api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`));
+      if(u.role!=='OPERATOR')setManagementReviews(await api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`));
       if(u.role==='MANAGER'){const [ranking,performance,effects]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`),api<InterventionEffect[]>('/metrics/intervention-effects')]);setTeamRanking(ranking);setTeamPerformance(performance);setInterventionEffects(effects);}
       setLastUpdated(new Date().toISOString());
     } catch {
@@ -211,6 +215,7 @@ function useWorkspace() {
     battleSteps,
     interventionEffects,
     effectiveness,
+    managementReviews,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -258,6 +263,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [brandGoalOpen,setBrandGoalOpen]=useState(false);
   const [brandGoalForm]=Form.useForm();
   const [effectDays,setEffectDays]=useState<7|30>(7);
+  const [reviewOpen,setReviewOpen]=useState(false);
+  const [reviewSaving,setReviewSaving]=useState(false);
+  const [reviewDetail,setReviewDetail]=useState<ManagementReview>();
+  const [reviewForm]=Form.useForm();
   const surpriseInitialized=useRef('');
   const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');const superAdmin=data.user?.role==='SUPER_ADMIN';const start=brandRange[0].format('YYYY-MM-DD'),end=brandRange[1].format('YYYY-MM-DD');const query=superAdmin?`startDate=${start}&endDate=${end}&brand=${brand}`:`month=${data.selectedMonth}`;setDeepPeriod(superAdmin?(start===end?brandRange[0].format('YYYY年M月D日'):`${brandRange[0].format('YYYY年M月D日')}—${brandRange[1].format('M月D日')}`):dayjs(data.selectedMonth).format('YYYY年M月'));try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?${query}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
@@ -298,15 +307,18 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const pendingApprovals=data.tasks.filter((task)=>task.status==='SUBMITTED'&&(task.teamId===data.user?.teamId||task.creatorId===data.user?.id));
   const todayTasks=data.tasks.filter((task)=>task.creatorId===data.user?.id&&dayjs(task.dueAt).isSame(dayjs(),'day'));
   const coveredIssues=managementIssues.filter((item)=>todayTasks.some((task)=>task.assigneeId===item.row.memberId)).length;
+  const todayReview=data.managementReviews.find((review)=>review.managerId===data.user?.id);
   const managementSteps=[
     {key:'goals',title:'确认全员今日目标',detail:goalGaps.length?`${goalGaps.length} 人尚未设置目标`:'团队成员今日目标已完整',done:goalGaps.length===0,path:'/metrics'},
     {key:'diagnosis',title:'查看成员能力诊断',detail:managementIssues.length?`发现 ${managementIssues.length} 人需要重点干预`:'团队成员当前节奏正常',done:!!data.teamRanking,path:'#ranking'},
     {key:'intervention',title:'对异常成员安排动作',detail:managementIssues.length?`已覆盖 ${coveredIssues}/${managementIssues.length} 人`:'当前无需额外干预',done:managementIssues.length===0||coveredIssues>=managementIssues.length,path:managementIssues[0]?`/tasks?assigneeId=${managementIssues[0].row.memberId}&issue=${encodeURIComponent(managementIssues[0].issue.label)}`:'/tasks'},
     {key:'approval',title:'完成任务验收',detail:pendingApprovals.length?`${pendingApprovals.length} 项结果等待验收`:'待验收任务已经清零',done:pendingApprovals.length===0,path:'/tasks'},
-    {key:'review',title:'复盘团队经营结果',detail:'查看漏斗、趋势和异常提醒',done:!!data.teamPerformance,path:'#performance'},
+    {key:'review',title:'提交今日管理复盘',detail:todayReview?`已于 ${dayjs(todayReview.submittedAt).format('HH:mm')} 留痕`:'填写问题、动作、跟进成员和明日计划',done:!!todayReview,path:'#review'},
   ];
   const managementDone=managementSteps.filter((step)=>step.done).length;const managementPercent=Math.round(managementDone/managementSteps.length*100);const nextManagement=managementSteps.find((step)=>!step.done);
-  const runManagement=(path:string)=>{if(path==='#ranking'||path==='#performance'){document.querySelector(path)?.scrollIntoView({behavior:'smooth',block:'start'});return;}nav(path);};
+  const runManagement=(path:string)=>{if(path==='#review'){openReview();return;}if(path==='#ranking'||path==='#performance'){document.querySelector(path)?.scrollIntoView({behavior:'smooth',block:'start'});return;}nav(path);};
+  const openReview=()=>{reviewForm.setFieldsValue(todayReview??{issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});setReviewOpen(true);};
+  const saveReview=async()=>{const values=await reviewForm.validateFields();setReviewSaving(true);try{await api('/management-reviews',{method:'POST',body:JSON.stringify({date:dayjs().format('YYYY-MM-DD'),...values})});message.success('今日管理复盘已提交并留痕');setReviewOpen(false);await data.refreshLive();}finally{setReviewSaving(false);}};
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`).then((result)=>{setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);});},[data.user?.role,data.selectedMonth,data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN'||!adminTeamId)return;void Promise.all([api<TeamRanking>(`/metrics/team-ranking?teamId=${adminTeamId}&date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?teamId=${adminTeamId}&month=${data.selectedMonth}`)]).then(([ranking,performance])=>{setAdminRanking(ranking);setAdminPerformance(performance);});},[data.user?.role,adminTeamId,data.selectedMonth,data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);},[data.user?.role,data.selectedMonth]);
@@ -418,6 +430,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {data.user?.role==='MANAGER'&&<>
         <div className="section-title"><div><Typography.Title level={3}>组长每日管理驾驶舱</Typography.Title><Typography.Text type="secondary">按公司管理标准完成识别、干预、验收和复盘</Typography.Text></div><Tag color={managementPercent===100?'green':'purple'}>{managementDone}/{managementSteps.length} 已完成</Tag></div>
         <Row gutter={[18,18]}><Col xs={24} xl={9}><Card className="management-cockpit"><div className="cockpit-score"><Progress type="dashboard" percent={managementPercent} size={126} strokeColor={{'0%':'#8d7cff','100%':'#55d6a8'}}/><div><Typography.Text>下一项管理动作</Typography.Text><Typography.Title level={3}>{nextManagement?.title??'今日管理动作已闭环'}</Typography.Title><Typography.Paragraph>{nextManagement?.detail??'保持关注团队经营数据，及时处理新的异常。'}</Typography.Paragraph></div></div>{nextManagement&&<Button type="primary" size="large" block onClick={()=>runManagement(nextManagement.path)}>立即处理</Button>}<div className="cockpit-kpis"><span><b>{managementIssues.length}</b> 异常成员</span><span><b>{goalGaps.length}</b> 目标缺失</span><span><b>{pendingApprovals.length}</b> 待验收</span></div></Card></Col><Col xs={24} xl={15}><Card className="panel management-standard-card" title="今日管理标准"><div className="management-standard-list">{managementSteps.map((step,index)=><div className={`management-standard-step ${step.done?'done':'pending'}`} key={step.key}><div className="standard-check">{step.done?<CheckCircleOutlined/>:index+1}</div><div><b>{step.title}</b><Typography.Text type="secondary">{step.detail}</Typography.Text></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" onClick={()=>runManagement(step.path)}>去处理</Button>}</div>)}</div></Card></Col></Row>
+        <Card id="review" className={`panel management-review-card ${todayReview?'submitted':''}`}><div className="review-heading"><div><Space><Tag color={todayReview?'green':'orange'}>{todayReview?'今日已留痕':'今日待提交'}</Tag><Typography.Title level={4}>管理复盘</Typography.Title></Space><Typography.Paragraph type="secondary">复盘不是浏览数据，必须写下判断、动作和明日计划才算闭环。</Typography.Paragraph></div><Button type="primary" onClick={openReview}>{todayReview?'查看并修改':'提交今日复盘'}</Button></div>{todayReview&&<Row gutter={[16,16]}><Col xs={24} md={8}><div className="review-summary"><span>今日问题</span><b>{todayReview.issueSummary}</b></div></Col><Col xs={24} md={8}><div className="review-summary"><span>已采取动作</span><b>{todayReview.actions}</b></div></Col><Col xs={24} md={8}><div className="review-summary"><span>明日计划</span><b>{todayReview.tomorrowPlan}</b></div></Col></Row>}</Card>
         {data.interventionEffects.length>0&&<Card className="panel intervention-effect-card" title="最近管理干预效果"><div className="intervention-effect-list">{data.interventionEffects.slice(0,4).map((effect)=>{const status=effect.status==='IMPROVED'?{text:'已改善',color:'green'}:effect.status==='RETRY'?{text:'建议二次辅导',color:'red'}:{text:'观察中',color:'blue'};return <div className="intervention-effect" key={effect.taskId}><div><b>{effect.memberName}</b><Typography.Text type="secondary">{effect.diagnosisType}</Typography.Text></div><div className="effect-change"><span>派发前 {effect.baseline}</span><b>→</b><span>当前 {effect.current}</span></div><Tag color={status.color}>{status.text}{effect.change>0?` +${effect.change}`:''}</Tag>{effect.status==='RETRY'&&<Button size="small" onClick={()=>nav(`/tasks?assigneeId=${effect.memberId}&issue=${encodeURIComponent(effect.diagnosisType)}`)}>再次辅导</Button>}</div>})}</div></Card>}
         <div className="section-title" id="ranking"><div><Typography.Title level={3}>团队成员今日进度</Typography.Title><Typography.Text type="secondary">自动识别未达标成员，组长可直接安排跟进</Typography.Text></div><Tag color={(data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0)>0?'orange':'green'}>{data.teamRanking?.rows.filter((row)=>row.target>0&&row.completionRate<100).length??0} 人未达标</Tag></div>
         <Card className="panel ranking-card"><Table rowKey="memberId" pagination={false} dataSource={data.teamRanking?.rows??[]} scroll={{x:920}} columns={[
@@ -460,7 +473,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </>}
       {data.user?.role==='SUPER_ADMIN'&&data.effectiveness&&<>
         <div className="section-title"><div><Typography.Title level={3}>人才培养与组长履职</Typography.Title><Typography.Text type="secondary">跨团队比较新人达标效果与管理标准执行质量</Typography.Text></div><Space><Segmented size="small" value={effectDays} onChange={(value)=>setEffectDays(value as 7|30)} options={[{label:'近7天',value:7},{label:'近30天',value:30}]}/><Tag color="purple">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></Space></div>
-        <Card className="panel effectiveness-company"><Table rowKey="teamId" pagination={false} dataSource={data.effectiveness.teams} scroll={{x:1180}} columns={[{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'组长履职',dataIndex:['management','score'],sorter:(a,b)=>a.management.score-b.management.score,render:(value:number,row)=><div><b>{value}%</b><Progress percent={value} size="small" status={value<70?'exception':'normal'}/><MiniTrend values={recentTrend(row.trend).map((item)=>item.managementScore)} color="#55b98b"/></div>},{title:'目标覆盖',dataIndex:['management','goalCoverage'],render:(value:number)=>`${value}%`},{title:'异常干预',dataIndex:['management','interventionCoverage'],render:(value:number)=>`${value}%`},{title:'任务闭环',dataIndex:['management','taskClosure'],render:(value:number)=>`${value}%`},{title:'新人',dataIndex:'newcomerCount',render:(value:number)=>`${value}人`},{title:'已达人均',dataIndex:'reachedCount',render:(value:number)=>`${value}人`},{title:'重点提升',dataIndex:'atRiskCount',render:(value:number)=><Tag color={value?'red':'green'}>{value}人</Tag>}]} /></Card>
+        <Card className="panel effectiveness-company"><Table rowKey="teamId" pagination={false} dataSource={data.effectiveness.teams} scroll={{x:1280}} columns={[{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'组长履职',dataIndex:['management','score'],sorter:(a,b)=>a.management.score-b.management.score,render:(value:number,row)=><div><b>{value}%</b><Progress percent={value} size="small" status={value<70?'exception':'normal'}/><MiniTrend values={recentTrend(row.trend).map((item)=>item.managementScore)} color="#55b98b"/></div>},{title:'今日复盘',width:120,render:(_,row)=>{const review=data.managementReviews.find((item)=>item.managerId===row.managerId);return review?<Button type="link" onClick={()=>setReviewDetail(review)}>已提交 · 查看</Button>:<Tag color="orange">未提交</Tag>}},{title:'目标覆盖',dataIndex:['management','goalCoverage'],render:(value:number)=>`${value}%`},{title:'异常干预',dataIndex:['management','interventionCoverage'],render:(value:number)=>`${value}%`},{title:'任务闭环',dataIndex:['management','taskClosure'],render:(value:number)=>`${value}%`},{title:'新人',dataIndex:'newcomerCount',render:(value:number)=>`${value}人`},{title:'已达人均',dataIndex:'reachedCount',render:(value:number)=>`${value}人`},{title:'重点提升',dataIndex:'atRiskCount',render:(value:number)=><Tag color={value?'red':'green'}>{value}人</Tag>}]} /></Card>
       </>}
       <div className="section-title">
         <div>
@@ -497,6 +510,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Col>
         ))}
       </Row>
+      <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Typography.Paragraph type="secondary">提交后才计入今日管理闭环；当天可继续修改，系统保留最后提交时间。</Typography.Paragraph><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写问题；如无异常可填写“今日无异常”'}]}><Input.TextArea rows={2} placeholder="例如：2名成员派单率低于团队平均" maxLength={300} showCount/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写今天采取的管理动作'}]}><Input.TextArea rows={2} placeholder="例如：完成一对一复盘并派发话术练习任务" maxLength={500} showCount/></Form.Item><Form.Item label="重点跟进成员（可多选）" name="followUpMemberIds"><Select mode="multiple" allowClear placeholder="今日无重点成员可不选" options={data.members.filter((member)=>member.active&&member.teamId===data.user?.teamId&&member.role!=='SUPER_ADMIN').map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日管理计划'}]}><Input.TextArea rows={2} placeholder="例如：上午检查跟进结果，下午复核派单转化" maxLength={300} showCount/></Form.Item></Form></Modal>
+      <Modal title="组长今日管理复盘" open={!!reviewDetail} onCancel={()=>setReviewDetail(undefined)} footer={<Button type="primary" onClick={()=>setReviewDetail(undefined)}>知道了</Button>}><div className="review-detail"><span>提交时间</span><b>{reviewDetail?dayjs(reviewDetail.submittedAt).format('YYYY年M月D日 HH:mm'):'--'}</b><span>今日问题</span><p>{reviewDetail?.issueSummary}</p><span>管理动作</span><p>{reviewDetail?.actions}</p><span>跟进成员</span><p>{reviewDetail?.followUpMemberIds.map((memberId)=>data.members.find((member)=>member.id===memberId)?.name??memberId).join('、')||'无重点跟进成员'}</p><span>明日计划</span><p>{reviewDetail?.tomorrowPlan}</p></div></Modal>
       <Modal title={`设置${brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美（含智美星翰）'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="有效客户目标" name="valid_leads" rules={[{required:true,message:'请输入有效客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="派单客户目标" name="dispatch_customers" rules={[{required:true,message:'请输入派单客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
       <Drawer title="团队经营深层数据" open={deepOpen} onClose={()=>setDeepOpen(false)} width={760}>
         <Spin spinning={deepLoading}>

@@ -94,6 +94,17 @@ class ApiController {
     const user = currentUser(id);
     return (user.role === 'SUPER_ADMIN' ? store.members : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
   }
+  @Get('management-reviews') async managementReviews(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return {error:'INVALID_DATE'};
+    return store.managementReviews({date,teamId:actor.role==='MANAGER'?actor.teamId??undefined:undefined,managerId:actor.role==='MANAGER'?actor.id:undefined});
+  }
+  @Post('management-reviews') async saveManagementReview(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};const date=String(body.date??shanghaiDate());
+    const issueSummary=String(body.issueSummary??'').trim(),actions=String(body.actions??'').trim(),tomorrowPlan=String(body.tomorrowPlan??'').trim();const followUpMemberIds:string[]=[...new Set<string>((Array.isArray(body.followUpMemberIds)?body.followUpMemberIds:[]).map((value:unknown)=>String(value)))];
+    if(date!==shanghaiDate())return {error:'ONLY_TODAY_ALLOWED'};if(!issueSummary||!actions||!tomorrowPlan)return {error:'REVIEW_FIELDS_REQUIRED'};
+    const teamMemberIds=new Set(store.members.filter((member)=>member.active&&member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN').map((member)=>member.id));if(followUpMemberIds.some((memberId)=>!teamMemberIds.has(memberId)))return {error:'OUTSIDE_TEAM'};
+    const review=await store.upsertManagementReview({id:`${date}:${actor.id}`,date,managerId:actor.id,teamId:actor.teamId,issueSummary,actions,followUpMemberIds,tomorrowPlan,submittedAt:new Date()});await this.audit(id,'MANAGEMENT_REVIEW_SAVE','MANAGEMENT_REVIEW',review.id,{date,teamId:actor.teamId,followUpCount:followUpMemberIds.length});return review;
+  }
   @Get('apps') listApps(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
     return store.apps.filter((app) => app.enabled && app.roles.includes(user.role) && (!app.teamIds.length || (!!user.teamId && (app.teamIds as string[]).includes(user.teamId)))).sort((a,b) => a.sort-b.sort);

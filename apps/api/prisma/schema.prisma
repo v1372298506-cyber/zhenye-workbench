@@ -208,3 +208,20 @@ model EffectivenessSnapshot {
   @@index([teamId, date])
   @@index([memberId, date])
 }
+
+model ManagementReview {
+  id                String   @id
+  date              String
+  managerId         String
+  teamId            String
+  issueSummary      String
+  actions           String
+  followUpMemberIds String[]
+  tomorrowPlan      String
+  submittedAt       DateTime
+  updatedAt         DateTime @updatedAt
+
+  @@unique([date, managerId])
+  @@index([date])
+  @@index([teamId, date])
+}
