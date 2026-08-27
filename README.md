@@ -1,6 +1,29 @@
 # 帧野工作台
 
-面向业务专员、管理人员和超级管理员的模块化企业工作台原型。独立工具保持独立部署与升级，工作台提供统一入口、角色视角、目标任务和CRM摘要。
+帧野工作台是一套面向业务专员、组长和超级管理员的岗位能力复制系统。它不把现有工具强行合并，而是统一账号、入口、目标、学习、任务、管理动作和 CRM 结果，让新人更快达到团队平均水平，让组长按公司标准完成管理。
+
+## 当前状态
+
+- 线上地址：`http://47.100.82.52/`
+- 日常分支：`workbench-dev`
+- 当前版本：`#26 重整项目框架与路线文档`
+- 认证：管理员开户的本地账号体系；Casdoor 暂停
+- 数据：PostgreSQL 保存工作台数据，真实 CRM 网关提供经营数据
+- 部署：Docker Compose + Nginx，网页支持 PWA
+- 发布规则：每次变更使用 `#序号` 提交；没有用户明确指令不得 push
+
+完整产品框架、完成度和下一步以 [项目总蓝图](docs/project-blueprint.md) 为准。
+
+## 项目结构
+
+```text
+apps/web                 React + TypeScript + Vite + Ant Design
+apps/api                 NestJS + Prisma API
+services/crm-gateway     真实 CRM 语义数据网关
+nginx                    统一反向代理
+deploy/systemd           自动备份与巡检任务
+docs                     产品、接口、部署与路线文档
+```
 
 ## 本地运行
 
@@ -11,41 +34,19 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:5173`。默认是演示模式，顶部提供运营、管理和超级管理员三个身份；数据保存在 `data/workbench.json`。
-
-## Docker运行
-
-安装 Docker 后：
+前端默认打开 `http://localhost:5173`。完整环境建议使用 Docker：
 
 ```bash
 cp .env.example .env
-docker compose up --build
+docker compose up -d --build
 ```
 
-打开 `http://localhost`。默认启动轻量首发所需的前端、API和Nginx；数据保存在独立 Docker 卷。正式启用 PostgreSQL 或 Casdoor 时分别增加 `--profile database`、`--profile auth`，并先配置 HTTPS 与 OIDC 应用。
+不要把 `.env`、CRM 数据库配置或服务器私密目录提交到 GitHub。
 
-## 当前完成情况
+## 文档索引
 
-- 角色化应用桌面与后台式导航；
-- 三类演示账号和按角色/团队过滤的应用入口；
-- 超级管理员应用管理：新增、编辑、停用、排序、角色与团队可见范围；
-- 组织与成员管理：新增团队、成员，配置身份、归属和启停状态；
-- 指标与目标管理：维护指标库，创建团队或个人月目标；
-- 三个初始独立工具占位；
-- 内嵌与新标签打开策略；
-- 团队/个人月目标及CRM模拟摘要；
-- 普通完成、提交验收两种任务闭环；
-- NestJS API、Prisma PostgreSQL模型、PWA配置和Docker部署骨架；
-- Casdoor容器、OIDC登录/回调/退出、令牌校验及成员账号绑定。
-
-## 切换到统一登录
-
-在 Casdoor 创建工作台应用，把回调地址设为 `https://你的工作台域名/auth/callback`，退出回调设为工作台首页。然后在 `.env` 中将前后端认证模式都改为 `oidc`，填写 Casdoor 地址和客户端ID。工作台成员的 `username` 必须与 Casdoor 登录账号一致；首次成功登录会自动绑定不可伪造的账号标识，成员停用后接口会拒绝访问。
-
-本地预览使用 `data/workbench.json` 持久化应用与任务，采用原子替换写入；Docker部署将该目录挂载为独立数据卷。PostgreSQL的Prisma模型已经通过校验，正式切换数据库前仍需完成仓储层迁移和真实容器联调。
-
-## 尚需真实资料
-
-- 聊天辅助与AI自动获客的HTTPS域名（当前HTTP地址只能可靠地新标签页打开）；
-- CRM接口文档、鉴权方式和指标字段；
-- 正式域名及Casdoor OIDC客户端配置。
+- [项目总蓝图](docs/project-blueprint.md)：产品框架、角色、功能完成度、问题和优先级
+- [后续路线](docs/roadmap.md)：产品北极星、实施记录和阶段计划
+- [CRM 网关契约](docs/crm-gateway-contract.md)：真实数据请求、口径和安全边界
+- [独立模块接入规范](docs/module-integration.md)：现有工具如何注册和后续统一身份
+- [运行保障](docs/operations.md)：备份、监控和恢复流程

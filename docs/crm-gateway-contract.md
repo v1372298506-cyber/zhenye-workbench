@@ -1,44 +1,38 @@
 # CRM 数据网关接入契约
 
-工作台的数据来源为 `taoxi-project/llm_auto_report` 所定义的 ClickHouse / MySQL 业务口径。工作台不复制该仓库的数据库直连代码和凭据，而是消费其规划中的独立语义数据网关。
+## 当前状态
 
-## 请求
+工作台已经通过独立 CRM 网关读取真实 CRM 数据。账号使用 CRM 员工ID绑定个人数据；工作台数据库目前只保存组织、配置和过程状态，不复制 CRM 客户或订单明细。每日汇总快照将在后续效果度量版本中增加。
 
-`POST /v1/query`，使用 `Authorization: Bearer <token>`。首批请求只允许以下度量：
+CRM 数据库配置只允许位于服务器私密目录，并以只读挂载提供给网关，禁止提交到 GitHub。
 
-- `valid_customers`：有效客户数；
-- `deal_customers`：成交客户数；
-- `deal_amount`：成交金额。
+## 网关接口
 
-工作台发送月份以及可选团队、成员范围，不发送SQL。示例：
+- `GET /health`：网关健康状态。
+- `POST /v1/query`：经营摘要，支持月份、指定日期、日期范围、品牌渠道和 CRM 员工ID范围。
+- `POST /v1/deep-dive`：成交订单、成交客户、GMV、客单价、首次派单项目占比和成交项目。
+- `POST /v1/recent-deals`：最近成交金额、机构、项目和成交周期，用于成交提醒。
 
-```json
-{
-  "version": "1.0",
-  "dimensions": [],
-  "measures": ["valid_customers", "deal_customers", "deal_amount"],
-  "filters": [
-    { "field": "month", "op": "eq", "value": "2026-08" },
-    { "field": "team_id", "op": "eq", "value": "team-1" }
-  ],
-  "limit": 1
-}
-```
+所有业务接口使用 `Authorization: Bearer <token>`。工作台 API 只发送白名单筛选条件，不允许前端传入 SQL。
 
-## 响应
+## 关键数据口径
 
-```json
-{
-  "rows": [{
-    "valid_customers": 232,
-    "deal_customers": 28,
-    "deal_amount": 210720
-  }]
-}
-```
+- 工作台日期使用 Asia/Shanghai 自然日；CRM 时间字段以 UTC 保存时，网关统一转换查询边界。
+- 帧颜：帧颜渠道。
+- 野美：野美 + 智美星翰渠道。
+- 全部：帧颜 + 野美 + 智美星翰。
+- 客户、有效和派单按客户建档范围归因。
+- 成交金额按成交记录创建日期统计。
+- 同一客户派单多个项目时，首次派单项目只归入客户级最早派单项目。
+- 深层数据必须继承调用方选择的日期和渠道，不能自动扩大为整月。
 
-网关不可用时，工作台保留最近一次成功摘要并标记为 `STALE`；从未成功同步时回退到明确标识的模拟数据。数据库凭据只能存在于网关服务器。
+## 工作台 API 适配
 
-## 待CRM网关确认
+网页使用 `/api/metrics/summary`、`today`、`brand-summary`、`data-center`、`deep-dive`、`recent-deals`、`team-ranking`、`team-overview`、`team-performance` 和 `effectiveness` 等稳定接口，不直接调用 CRM 数据库。
 
-`llm_auto_report` 当前只有网关需求草案，尚无可调用HTTP服务。正式联调前需在网关语义层增加 `team_id`、`user_id` 和 `month` 白名单过滤，并明确工作台团队/成员ID与CRM `sys_user`、部门树之间的映射。
+## 容错与性能要求
+
+- CRM 请求有超时限制，失败时不得把错误结果当作真实零值。
+- 页面标注同步时间、数据状态和异常说明。
+- 当前成长效果会按成员发起查询，成员规模扩大前必须增加批量查询、短时缓存或每日快照。
+- 工作台只保存产品所需汇总与快照，不保存 CRM 业务明细。
