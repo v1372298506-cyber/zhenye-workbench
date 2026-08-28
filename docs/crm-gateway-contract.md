@@ -10,6 +10,7 @@ CRM 数据库配置只允许位于服务器私密目录，并以只读挂载提�
 
 - `GET /health`：网关健康状态。
 - `POST /v1/query`：经营摘要，支持月份、指定日期、日期范围、品牌渠道和 CRM 员工ID范围。
+- `POST /v1/employees`：根据 CRM 员工ID读取 `sys_user.create_time`，作为员工真实入职日期。
 - `POST /v1/deep-dive`：成交订单、成交客户、GMV、客单价、首次派单项目占比和成交项目。
 - `POST /v1/recent-deals`：最近成交金额、机构、项目和成交周期，用于成交提醒。
 

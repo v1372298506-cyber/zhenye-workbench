@@ -13,7 +13,7 @@ import { WorkbenchStore } from './store';
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
 const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
-const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt });
+const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL' });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
@@ -73,6 +73,7 @@ class ApiController {
   private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
+  private async syncJoinedAt(members:typeof store.members){const bound=members.filter((member)=>member.crmEmployeeId);if(!bound.length)return 0;try{const profiles=await this.crm.employees(bound.map((member)=>member.crmEmployeeId!));const byId=new Map(profiles.map((item)=>[item.crmEmployeeId,item.createdAt]));let changed=0;for(const member of bound){const date=byId.get(member.crmEmployeeId!);if(!date)continue;const joinedAt=new Date(`${date}T00:00:00+08:00`).toISOString();if(member.joinedAt!==joinedAt||member.joinedAtSource!=='CRM'){member.joinedAt=joinedAt;member.joinedAtSource='CRM';changed++;}}if(changed)await store.save();return changed;}catch(error){console.error('CRM employee joined-at sync failed',error);return 0;}}
   @Get('health') health() { return { status: 'ok', time: new Date().toISOString() }; }
   @Post('auth/login') async login(@Body() body:any) {
     const username=String(body.username??'').trim(); const password=String(body.password??''); const attempt=this.loginAttempts.get(username);
@@ -191,8 +192,8 @@ class ApiController {
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const joinedAt=/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt??''))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():new Date().toISOString();
-    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[],joinedAt };
-    setPassword(member,initialPassword,true); store.members.push(member); await store.save(); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId}); return publicMember(member);
+    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[],joinedAt,joinedAtSource:'MANUAL' };
+    setPassword(member,initialPassword,true); store.members.push(member);await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
@@ -207,8 +208,8 @@ class ApiController {
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
     const joinedAt=body.joinedAt===undefined?member.joinedAt:/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():member.joinedAt;
-    Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],joinedAt,id:member.id});
-    if(securityChanged)member.tokenVersion++; await store.save(); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active}); return publicMember(member);
+    const manualJoinedAtChanged=body.joinedAt!==undefined;Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,id:member.id});
+    if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
@@ -322,7 +323,7 @@ class ApiController {
     return this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
   }
   @Get('metrics/effectiveness') async effectiveness(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date=shanghaiDate()) {
-    const actor=currentUser(id);const scopedTeams=actor.role==='SUPER_ADMIN'?store.teams:store.teams.filter((team)=>team.id===actor.teamId);
+    const actor=currentUser(id);const scopedTeams=actor.role==='SUPER_ADMIN'?store.teams:store.teams.filter((team)=>team.id===actor.teamId);await this.syncJoinedAt(store.members.filter((member)=>member.active&&scopedTeams.some((team)=>team.id===member.teamId)));
     const monthStart=new Date(`${month}-01T00:00:00+08:00`).getTime();const monthEnd=new Date(`${shiftMonth(month,1)}-01T00:00:00+08:00`).getTime();
     const teams=await Promise.all(scopedTeams.map(async(team)=>{
       const members=store.members.filter((member)=>member.active&&member.teamId===team.id&&member.role!=='SUPER_ADMIN');const operators=members.filter((member)=>member.role==='OPERATOR');const manager=members.find((member)=>member.role==='MANAGER');

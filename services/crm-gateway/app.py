@@ -44,6 +44,10 @@ class RecentDealsQuery(BaseModel):
     limit: int = 8
 
 
+class EmployeeQuery(BaseModel):
+    crm_employee_ids: list[str]
+
+
 def authorize(value: str | None):
     expected = environ.get("CRM_GATEWAY_TOKEN", "")
     actual = (value or "").removeprefix("Bearer ")
@@ -112,6 +116,31 @@ def employee_channel_ids(employee_ids: list[int]):
                 WHERE tenant_id = 1 AND del_flag = 0 AND user_id IN ({placeholders})
             """, employee_ids)
             return [int(row[0]) for row in cursor.fetchall()]
+    finally:
+        connection.close()
+
+
+@app.post("/v1/employees")
+def employees(body: EmployeeQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    if not body.crm_employee_ids or any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    employee_ids = [int(value) for value in body.crm_employee_ids]
+    config = runpy.run_path("/run/secrets/crm_settings.py")
+    connection = pymysql.connect(
+        host=config["MYSQL_HOST"], port=int(config["MYSQL_PORT"]),
+        user=config["MYSQL_USER"], password=config["MYSQL_PASSWORD"],
+        database=config["MYSQL_DATABASE"], charset=config.get("MYSQL_CHARSET", "utf8mb4"),
+        connect_timeout=5, read_timeout=10,
+    )
+    try:
+        placeholders = ",".join(["%s"] * len(employee_ids))
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+                SELECT id, create_time FROM sys_user
+                WHERE id IN ({placeholders}) AND del_flag = 0
+            """, employee_ids)
+            return {"employees": [{"crm_employee_id": str(row[0]), "created_at": row[1].date().isoformat()} for row in cursor.fetchall()]}
     finally:
         connection.close()
 

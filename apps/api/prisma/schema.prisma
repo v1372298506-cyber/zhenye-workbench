@@ -51,6 +51,7 @@ model Member {
   tokenVersion Int @default(0)
   permissions String[] @default([])
   joinedAt DateTime @default(now())
+  joinedAtSource String @default("MANUAL")
   @@index([teamId])
   @@index([crmEmployeeId])
 }

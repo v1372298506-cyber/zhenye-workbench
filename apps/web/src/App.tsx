@@ -934,6 +934,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             render: (v) => <Tag>{roleLabel[v as keyof typeof roleLabel]}</Tag>,
           },
           { title: "团队", dataIndex: "teamId", render: teamName },
+          {title:'入职时间',dataIndex:'joinedAt',render:(value:string,member:User)=><div><b>{dayjs(value).format('YYYY年M月D日')}</b><br/><Tag color={member.joinedAtSource==='CRM'?'green':'default'}>{member.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</Tag></div>},
           {
             title: "状态",
             dataIndex: "active",
@@ -984,10 +985,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               >
                 <Input placeholder="例如 zhangsan" />
               </Form.Item>
-              <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据">
+              <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="绑定后自动读取CRM员工账号创建时间作为入职日期">
                 <Input placeholder="例如 1836329200961851392" />
               </Form.Item>
-              <Form.Item label="入职日期" name="joinedAt" initialValue={dayjs()} rules={[{required:true,message:'请选择入职日期'}]} extra="用于计算新人阶段与达到团队平均水平所需时间"><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+              <Form.Item label="备用入职日期" name="joinedAt" initialValue={dayjs()} rules={[{required:true,message:'请选择入职日期'}]} extra="仅在CRM员工ID不存在或暂时无法读取时使用；CRM时间优先"><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
               <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工首次登录后必须修改">
                 <Input.Password />
               </Form.Item>
@@ -1029,8 +1030,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <Form form={editForm} layout="vertical">
           <Form.Item label="成员姓名" name="name" rules={[{required:true,message:"请输入成员姓名"}]}><Input /></Form.Item>
           <Form.Item label="登录账号" name="username" rules={[{required:true,message:"请输入登录账号"}]}><Input /></Form.Item>
-          <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="用于绑定该成员负责的渠道报表数据"><Input /></Form.Item>
-          <Form.Item label="入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+          <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
+          <Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>
@@ -1247,7 +1248,7 @@ function MemberProfilePage({data}:{data:ReturnType<typeof useWorkspace>}) {
   const allowed=member&&(data.user?.role==='SUPER_ADMIN'||data.user?.id===member.id||data.user?.role==='MANAGER'&&data.user.teamId===member.teamId);
   useEffect(()=>{if(allowed)void api<LearningSubmission[]>('/learning/submissions').then((items)=>setSubmissions(items.filter((item)=>item.userId===id)));},[id,allowed]);
   if(!allowed)return <div className="page"><Empty description="无权查看该成员资料"/></div>;if(!effect)return <div className="page"><Empty description="该成员暂无成长快照"/></div>;
-  const status=effect.status==='AVERAGE_REACHED'?{color:'green',label:'已达团队人均'}:effect.status==='NEAR_AVERAGE'?{color:'orange',label:'接近团队人均'}:{color:'red',label:'需要重点提升'};return <div className="page member-profile"><Flex justify="space-between" align="center"><div><Button type="link" onClick={()=>nav(-1)}>← 返回</Button><Typography.Title level={2}>{member.name} · 个人成长档案</Typography.Title><Typography.Paragraph type="secondary">{team?.teamName} · 入职第 {effect.daysInRole} 天 · {effect.stage}</Typography.Paragraph></div><Tag color={status.color}>{status.label}</Tag></Flex>
+  const status=effect.status==='AVERAGE_REACHED'?{color:'green',label:'已达团队人均'}:effect.status==='NEAR_AVERAGE'?{color:'orange',label:'接近团队人均'}:{color:'red',label:'需要重点提升'};return <div className="page member-profile"><Flex justify="space-between" align="center"><div><Button type="link" onClick={()=>nav(-1)}>← 返回</Button><Typography.Title level={2}>{member.name} · 个人成长档案</Typography.Title><Typography.Paragraph type="secondary">{team?.teamName} · {dayjs(member.joinedAt).format('YYYY年M月D日')}入职 · 第 {effect.daysInRole} 天 · {effect.stage} <Tag color={member.joinedAtSource==='CRM'?'green':'default'}>{member.joinedAtSource==='CRM'?'CRM入职时间':'手工入职时间'}</Tag></Typography.Paragraph></div><Tag color={status.color}>{status.label}</Tag></Flex>
     <Row gutter={[14,14]}><Col xs={12} lg={6}><Card><Statistic title="当前人均达成" value={effect.averageScore} suffix="%"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="学习通过率" value={effect.learningRate} suffix="%"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="待完成任务" value={effect.openTasks} suffix="项"/></Card></Col><Col xs={12} lg={6}><Card><Statistic title="首次达标" value={effect.daysToAverage??0} suffix={effect.daysToAverage?'天':'未达标'}/></Card></Col></Row>
     <div className="section-title"><Typography.Title level={3}>指标与成长趋势</Typography.Title><Typography.Text type="secondary">连续落后 {effect.consecutiveBelowDays} 天</Typography.Text></div><Card className="panel"><Row gutter={[16,16]}>{[['有效客资',effect.values.validLeads,team?.benchmarks.validLeads],['派单客户',effect.values.dispatchCustomers,team?.benchmarks.dispatchCustomers],['成交金额',effect.values.gmv,team?.benchmarks.gmv]].map(([name,value,benchmark])=><Col xs={24} md={8} key={String(name)}><div className="growth-metric"><span>{name}</span><b>{Number(value).toLocaleString()}{name==='成交金额'?'元':'人'}</b><small>团队人均 {Math.round(Number(benchmark??0)).toLocaleString()}</small></div></Col>)}</Row><MiniTrend values={effect.trend.map((item)=>item.averageScore)}/></Card>
     <Row gutter={[18,18]} style={{marginTop:18}}><Col xs={24} xl={12}><Card className="panel" title="学习验收记录"><Table size="small" rowKey="id" pagination={false} dataSource={submissions} columns={[{title:'课程',render:(_,item)=>item.moduleId},{title:'状态',render:(_,item)=><Tag color={item.status==='APPROVED'?'green':item.status==='REJECTED'?'red':'orange'}>{item.status==='APPROVED'?'通过':item.status==='REJECTED'?'重做':'待验收'}</Tag>},{title:'提交时间',dataIndex:'submittedAt',render:(value)=>dayjs(value).format('M月D日 HH:mm')}]} /></Card></Col><Col xs={24} xl={12}><Card className="panel" title="任务与干预记录"><Table size="small" rowKey="id" pagination={false} dataSource={tasks} columns={[{title:'任务',dataIndex:'title'},{title:'诊断',dataIndex:'diagnosisType',render:(value)=>value??'常规任务'},{title:'状态',dataIndex:'status',render:(value)=><Tag>{value==='DONE'?'已完成':value==='SUBMITTED'?'待验收':'进行中'}</Tag>}]} />{interventions.length>0&&<Typography.Paragraph type="secondary">最近干预：{interventions[0].diagnosisType}，指标变化 {interventions[0].change>=0?'+':''}{interventions[0].change}</Typography.Paragraph>}</Card></Col></Row>

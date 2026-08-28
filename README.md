@@ -6,7 +6,7 @@
 
 - 线上地址：`http://47.100.82.52/`
 - 日常分支：`workbench-dev`
-- 当前版本：`#31 新人个人成长档案`
+- 当前版本：`#32 CRM入职时间与成长时间轴`
 - 认证：管理员开户的本地账号体系；Casdoor 暂停
 - 数据：PostgreSQL 保存工作台数据，真实 CRM 网关提供经营数据
 - 部署：Docker Compose + Nginx，网页支持 PWA
