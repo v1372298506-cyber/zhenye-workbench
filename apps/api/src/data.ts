@@ -28,7 +28,8 @@ export const goals = [
 ];
 export const brandGoals: Array<{id:string;month:string;brand:string;metricCode:string;target:number}> = [];
 export const dailyGoals: Array<{id:string;date:string;userId:string;target:number;creatorId:string;createdAt:string}> = [];
-export const dailyReports: Array<{id:string;date:string;userId:string;accountCount:number;activeAccounts:number;privateMessages:number;evidenceUrl?:string|null;evidenceNote?:string|null;status:'PENDING'|'APPROVED'|'NEEDS补充';reviewerId?:string|null;reviewNote?:string|null;reviewedAt?:string|null;createdAt:string;updatedAt:string}> = [];
+export type DailyAccount = { id:string; account:string; profileUrl:string; platform:string; privateMessages:number; contentCount?:number|null };
+export const dailyReports: Array<{id:string;date:string;userId:string;accountCount:number;activeAccounts:number;privateMessages:number;accountDetails?:DailyAccount[];evidenceUrl?:string|null;evidenceNote?:string|null;status:'PENDING'|'APPROVED'|'NEEDS补充';reviewerId?:string|null;reviewNote?:string|null;reviewedAt?:string|null;createdAt:string;updatedAt:string}> = [];
 export const battleSteps = [
   { id:'battle-target', title:'确认今日目标', description:'确认今天需要完成的有效客资目标', completionType:'DAILY_GOAL', metricCode:null, threshold:1, actionType:'NONE', appId:null, teamIds:[] as string[], sort:1, enabled:true },
   { id:'battle-acquire', title:'启动获客', description:'使用获客工具完成第一批客资入库', completionType:'METRIC', metricCode:'total_customers', threshold:1, actionType:'APP', appId:'lead-ai', teamIds:[], sort:2, enabled:true },

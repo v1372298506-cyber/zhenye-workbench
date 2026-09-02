@@ -119,6 +119,7 @@ model DailyReport {
   accountCount   Int      @default(0)
   activeAccounts Int      @default(0)
   privateMessages Int     @default(0)
+  accountDetails Json?
   evidenceUrl    String?
   evidenceNote   String?
   status         String   @default("PENDING")

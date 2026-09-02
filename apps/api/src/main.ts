@@ -6,7 +6,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { company, Role } from './data';
+import { company, DailyAccount, Role } from './data';
 import { CrmGatewayClient } from './crm-gateway';
 import { WorkbenchStore } from './store';
 
@@ -275,8 +275,18 @@ class ApiController {
   }
   @Post('daily-reports') async saveDailyReport(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
     const actor=currentUser(id); if(actor.role==='SUPER_ADMIN'||!actor.teamId)return {error:'FORBIDDEN'}; const date=String(body.date??shanghaiDate()); if(date!==shanghaiDate())return {error:'ONLY_TODAY_ALLOWED'};
-    const accountCount=Math.max(0,Number(body.accountCount)),activeAccounts=Math.max(0,Number(body.activeAccounts)),privateMessages=Math.max(0,Number(body.privateMessages)); if(![accountCount,activeAccounts,privateMessages].every(Number.isFinite)||activeAccounts>accountCount)return {error:'INVALID_DAILY_REPORT'};
-    const now=new Date().toISOString(); const existing=store.dailyReports.find((report)=>report.date===date&&report.userId===actor.id); const report:any={id:existing?.id??`report-${date}-${actor.id}`,date,userId:actor.id,accountCount,activeAccounts,privateMessages,evidenceUrl:body.evidenceUrl?String(body.evidenceUrl):null,evidenceNote:body.evidenceNote?String(body.evidenceNote):null,status:'PENDING',reviewerId:null,reviewNote:null,reviewedAt:null,createdAt:existing?.createdAt??now,updatedAt:now}; if(existing)Object.assign(existing,report);else store.dailyReports.push(report); await store.save(); await this.audit(id,'DAILY_REPORT_SAVE','DAILY_REPORT',report.id,{date,accountCount,activeAccounts,privateMessages}); return report;
+    const platformOptions=new Set(['抖音','小红书','闲鱼','视频号','其他']);
+    const rawAccounts=Array.isArray(body.accounts)?body.accounts:[];
+    let accountDetails:DailyAccount[]|undefined;
+    if(rawAccounts.length){
+      accountDetails=rawAccounts.map((item:any,index:number)=>({id:String(item.id??`account-${index+1}`),account:String(item.account??'').trim(),profileUrl:String(item.profileUrl??'').trim(),platform:String(item.platform??'').trim(),privateMessages:Math.max(0,Number(item.privateMessages??0)),contentCount:item.contentCount===null||item.contentCount===undefined||item.contentCount===''?null:Math.max(0,Number(item.contentCount))}));
+      if(accountDetails && accountDetails.some((item)=>!item.account||!platformOptions.has(item.platform)||!Number.isFinite(item.privateMessages)||item.privateMessages<0||item.contentCount!==null&&!Number.isFinite(item.contentCount)))return {error:'INVALID_DAILY_REPORT_ACCOUNTS'};
+    }
+    const accountCount=accountDetails?accountDetails.length:Math.max(0,Number(body.accountCount));
+    const activeAccounts=accountDetails?accountDetails.length:Math.max(0,Number(body.activeAccounts));
+    const privateMessages=accountDetails?accountDetails.reduce((sum,item)=>sum+item.privateMessages,0):Math.max(0,Number(body.privateMessages));
+    if(![accountCount,activeAccounts,privateMessages].every(Number.isFinite)||activeAccounts>accountCount)return {error:'INVALID_DAILY_REPORT'};
+    const now=new Date().toISOString(); const existing=store.dailyReports.find((report)=>report.date===date&&report.userId===actor.id); const report:any={id:existing?.id??`report-${date}-${actor.id}`,date,userId:actor.id,accountCount,activeAccounts,privateMessages,accountDetails:accountDetails??existing?.accountDetails??[],evidenceUrl:body.evidenceUrl?String(body.evidenceUrl):null,evidenceNote:body.evidenceNote?String(body.evidenceNote):null,status:'PENDING',reviewerId:null,reviewNote:null,reviewedAt:null,createdAt:existing?.createdAt??now,updatedAt:now}; if(existing)Object.assign(existing,report);else store.dailyReports.push(report); await store.save(); await this.audit(id,'DAILY_REPORT_SAVE','DAILY_REPORT',report.id,{date,accountCount,privateMessages,accountDetails:accountDetails?.length??0}); return report;
   }
   @Patch('daily-reports/:id/review') async reviewDailyReport(@Headers('x-demo-user') id:string|undefined,@Param('id') reportId:string,@Body() body:any) {
     const actor=currentUser(id); if(actor.role==='OPERATOR')return {error:'FORBIDDEN'}; const report=store.dailyReports.find((item)=>item.id===reportId); if(!report)return {error:'NOT_FOUND'}; const member=store.members.find((item)=>item.id===report.userId); if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'}; const status=body.status==='APPROVED'?'APPROVED':body.status==='NEEDS补充'?'NEEDS补充':null; if(!status)return {error:'INVALID_REVIEW_STATUS'}; report.status=status;report.reviewerId=actor.id;report.reviewNote=body.reviewNote?String(body.reviewNote):null;report.reviewedAt=new Date().toISOString();report.updatedAt=report.reviewedAt;await store.save();await this.audit(id,'DAILY_REPORT_REVIEW','DAILY_REPORT',report.id,{status});return report;
