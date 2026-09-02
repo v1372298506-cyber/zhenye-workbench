@@ -61,6 +61,9 @@ export class WorkbenchStore {
     }
     return saved;
   }
+  async managementFollowUps(input:{teamId?:string;memberId?:string;managerId?:string}){return this.prisma.managementFollowUp.findMany({where:{teamId:input.teamId,memberId:input.memberId,managerId:input.managerId},orderBy:[{status:'asc'},{dueAt:'asc'},{createdAt:'desc'}]});}
+  async createManagementFollowUp(input:{teamId:string;memberId:string;managerId:string;dimension:string;baselineValue:number;benchmarkValue:number;targetValue:number;dueAt:Date;note:string;evidenceUrl?:string|null}){return this.prisma.managementFollowUp.create({data:{id:randomUUID(),...input,status:'YELLOW'}});}
+  async updateManagementFollowUp(id:string,input:{status?:string;resolvedAt?:Date|null;targetValue?:number;dueAt?:Date;note?:string;evidenceUrl?:string|null}){return this.prisma.managementFollowUp.update({where:{id},data:input});}
   async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
   private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,brandGoals:this.data.brandGoals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
 

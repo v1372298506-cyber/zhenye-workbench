@@ -146,6 +146,28 @@ model OperatingAccount {
   @@unique([userId, account, platform])
 }
 
+model ManagementFollowUp {
+  id             String   @id
+  teamId         String
+  memberId       String
+  managerId      String
+  dimension      String
+  baselineValue  Float
+  benchmarkValue Float
+  targetValue    Float
+  dueAt          DateTime
+  note           String
+  evidenceUrl    String?
+  status         String   @default("YELLOW")
+  resolvedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  @@index([teamId])
+  @@index([memberId])
+  @@index([managerId])
+  @@index([status])
+}
+
 model BattleStep {
   id             String @id
   title          String
