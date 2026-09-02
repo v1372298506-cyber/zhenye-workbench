@@ -94,8 +94,9 @@ const roleLabel = {
   MANAGER: "组长",
   SUPER_ADMIN: "超级管理员",
 };
-const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'目标与任务'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'指标设置'},{value:'DATA_CENTER',label:'数据中心'}];
-const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||!user.permissions?.length||user.permissions.includes(feature);
+const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'目标与任务'},{value:'DAILY_REPORTS',label:'每日数据核验'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'指标设置'},{value:'DATA_CENTER',label:'数据中心'}];
+const defaultManagerFeatures=['TASKS','DAILY_REPORTS','TEAM'];
+const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||(user.permissions?.length?user.permissions.includes(feature):defaultManagerFeatures.includes(feature));
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
@@ -482,7 +483,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <div className="section-title"><div><Typography.Title level={3}>人才培养与组长履职</Typography.Title><Typography.Text type="secondary">跨团队比较新人达标效果与管理标准执行质量</Typography.Text></div><Space><Segmented size="small" value={effectDays} onChange={(value)=>setEffectDays(value as 7|30)} options={[{label:'近7天',value:7},{label:'近30天',value:30}]}/><Tag color="purple">{dayjs(data.selectedMonth).format('YYYY年M月')}</Tag></Space></div>
         <Card className="panel effectiveness-company"><Table rowKey="teamId" pagination={false} dataSource={data.effectiveness.teams} scroll={{x:1280}} columns={[{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'组长履职',dataIndex:['management','score'],sorter:(a,b)=>a.management.score-b.management.score,render:(value:number,row)=><div><b>{value}%</b><Progress percent={value} size="small" status={value<70?'exception':'normal'}/><MiniTrend values={recentTrend(row.trend).map((item)=>item.managementScore)} color="#55b98b"/></div>},{title:'今日复盘',width:120,render:(_,row)=>{const review=data.managementReviews.find((item)=>item.managerId===row.managerId);return review?<Button type="link" onClick={()=>setReviewDetail(review)}>已提交 · 查看</Button>:<Tag color="orange">未提交</Tag>}},{title:'目标覆盖',dataIndex:['management','goalCoverage'],render:(value:number)=>`${value}%`},{title:'异常干预',dataIndex:['management','interventionCoverage'],render:(value:number)=>`${value}%`},{title:'任务闭环',dataIndex:['management','taskClosure'],render:(value:number)=>`${value}%`},{title:'新人',dataIndex:'newcomerCount',render:(value:number)=>`${value}人`},{title:'已达人均',dataIndex:'reachedCount',render:(value:number)=>`${value}人`},{title:'重点提升',dataIndex:'atRiskCount',render:(value:number)=><Tag color={value?'red':'green'}>{value}人</Tag>}]} /></Card>
       </>}
-      <div className="section-title">
+      {data.user?.role!=='MANAGER'||canViewFeature(data.user,'APPS')?<><div className="section-title">
         <div>
           <Typography.Title level={3}>常用工具</Typography.Title>
           <Typography.Text type="secondary">
@@ -516,7 +517,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
             </Card>
           </Col>
         ))}
-      </Row>
+      </Row></>:null}
       <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Typography.Paragraph type="secondary">提交后才计入今日管理闭环；当天可继续修改，系统保留最后提交时间。</Typography.Paragraph><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写问题；如无异常可填写“今日无异常”'}]}><Input.TextArea rows={2} placeholder="例如：2名成员派单率低于团队平均" maxLength={300} showCount/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写今天采取的管理动作'}]}><Input.TextArea rows={2} placeholder="例如：完成一对一复盘并派发话术练习任务" maxLength={500} showCount/></Form.Item><Form.Item label="重点跟进成员（可多选）" name="followUpMemberIds"><Select mode="multiple" allowClear placeholder="今日无重点成员可不选" options={data.members.filter((member)=>member.active&&member.teamId===data.user?.teamId&&member.role!=='SUPER_ADMIN').map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日管理计划'}]}><Input.TextArea rows={2} placeholder="例如：上午检查跟进结果，下午复核派单转化" maxLength={300} showCount/></Form.Item></Form></Modal>
       <Modal title="组长今日管理复盘" open={!!reviewDetail} onCancel={()=>setReviewDetail(undefined)} footer={<Button type="primary" onClick={()=>setReviewDetail(undefined)}>知道了</Button>}><div className="review-detail"><span>提交时间</span><b>{reviewDetail?dayjs(reviewDetail.submittedAt).format('YYYY年M月D日 HH:mm'):'--'}</b><span>今日问题</span><p>{reviewDetail?.issueSummary}</p><span>管理动作</span><p>{reviewDetail?.actions}</p><span>跟进成员</span><p>{reviewDetail?.followUpMemberIds.map((memberId)=>data.members.find((member)=>member.id===memberId)?.name??memberId).join('、')||'无重点跟进成员'}</p><span>明日计划</span><p>{reviewDetail?.tomorrowPlan}</p></div></Modal>
       <Modal title={`设置${brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美（含智美星翰）'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="有效客户目标" name="valid_leads" rules={[{required:true,message:'请输入有效客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="派单客户目标" name="dispatch_customers" rules={[{required:true,message:'请输入派单客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
@@ -1553,6 +1554,7 @@ export default function App() {
   const loc = useLocation();
   const nav = useNavigate();
   const [mobile, setMobile] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [installPrompt,setInstallPrompt]=useState<any>();
   const [installHelp,setInstallHelp]=useState(false);
   const standalone=window.matchMedia('(display-mode: standalone)').matches;
@@ -1630,6 +1632,9 @@ export default function App() {
         <Sider
           breakpoint="lg"
           collapsedWidth="0"
+          collapsible
+          collapsed={collapsed}
+          onCollapse={setCollapsed}
           onBreakpoint={setMobile}
           className="sidebar"
         >
