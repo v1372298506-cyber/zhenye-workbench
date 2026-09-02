@@ -31,6 +31,7 @@
 ## 当前技术与部署基线
 
 - 项目目录：`/Users/vseven/Documents/帧颜/workbench`。
+- 开发终端优先级：当前只优化电脑端；移动端专项优化统一放到最后阶段，未收到明确指令时不得顺手修改移动端设计，详见 `docs/development-constraints.md`。
 - 开发分支：`workbench-dev`；功能提交统一使用 `#序号`，没有明确指令不得推送。
 - 线上服务器：阿里云 `47.100.82.52`，项目目录 `/opt/zhenyan-workbench`。
 - 产品形态：React网页 + PWA；API、网页、PostgreSQL、CRM网关由Docker Compose运行。

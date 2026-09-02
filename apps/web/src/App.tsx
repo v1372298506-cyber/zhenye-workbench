@@ -96,8 +96,10 @@ const roleLabel = {
   SUPER_ADMIN: "超级管理员",
 };
 const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'目标与任务'},{value:'DAILY_REPORTS',label:'每日数据核验'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'指标设置'},{value:'DATA_CENTER',label:'数据中心'}];
+const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_ACTIONS',label:'今日管理动作'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'}];
 const defaultManagerFeatures=['TASKS','DAILY_REPORTS','TEAM'];
 const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||(user.permissions?.length?user.permissions.includes(feature):defaultManagerFeatures.includes(feature));
+const canViewHomeModule=(user:User|undefined,module:string)=>!user||user.role!=='MANAGER'||!user.permissions?.some((item)=>item.startsWith('HOME_'))||user.permissions.includes(module);
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
@@ -369,14 +371,19 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     const missingReports=Math.max(0,teamOperators.length-submittedReports.length);
     const pendingReviews=submittedReports.filter((report)=>report.status!=='APPROVED').length;
     const privateMessages=submittedReports.reduce((sum,report)=>sum+report.privateMessages,0);
+    const showTeamProgress=canViewHomeModule(data.user,'HOME_TEAM_PROGRESS');
+    const showAlerts=canViewHomeModule(data.user,'HOME_ALERTS');
+    const showActions=canViewHomeModule(data.user,'HOME_ACTIONS');
+    const showReports=canViewHomeModule(data.user,'HOME_REPORTS');
+    const showPersonal=canViewHomeModule(data.user,'HOME_PERSONAL');
     return <div className="page home-page compact-home manager-focus-home">
       {compactWelcome}
-      <Row gutter={[16,16]}>
-        <Col xs={24} xl={15}><Card className="compact-core-card team-progress-card" title="团队今日进度" extra={<Button type="link" onClick={()=>nav('/data-center')}>查看数据中心 →</Button>}><Row gutter={[14,14]}>{[['总客资',teamValues.total_customers,'人'],['有效客资',teamValues.valid_leads,'人'],['派单客户',teamValues.dispatch_customers,'人'],['成交金额',teamValues.gmv,'元']].map(([name,value,unit])=><Col xs={12} md={6} key={String(name)}><Statistic title={name} value={Number(value??0)} suffix={unit}/></Col>)}</Row></Card></Col>
-        <Col xs={24} xl={9}><Card className="compact-core-card alert-summary-card" title="异常与待处理"><div className="compact-alert-list"><button onClick={()=>nav('/daily-reports')}><span>未提交日报</span><b className={missingReports?'danger':''}>{missingReports} 人</b></button><button onClick={()=>nav('/daily-reports')}><span>待核验数据</span><b className={pendingReviews?'warning':''}>{pendingReviews} 份</b></button><button onClick={()=>nav('/tasks')}><span>待验收任务</span><b className={pendingApprovals.length?'warning':''}>{pendingApprovals.length} 项</b></button><button onClick={()=>nav('/metrics')}><span>未设置目标</span><b className={goalGaps.length?'danger':''}>{goalGaps.length} 人</b></button></div></Card></Col>
-      </Row>
-      <div className="section-title compact-section-title"><div><Typography.Title level={3}>今日管理动作</Typography.Title><Typography.Text type="secondary">按顺序完成，形成统一的组长管理闭环</Typography.Text></div><Tag color={managementPercent===100?'green':'purple'}>{managementDone}/{managementSteps.length} 已完成</Tag></div>
-      <Row gutter={[16,16]}><Col xs={24} xl={15}><Card className="compact-core-card management-action-card"><div className="management-standard-list">{managementSteps.map((step,index)=><div className={`management-standard-step ${step.done?'done':'pending'}`} key={step.key}><div className="standard-check">{step.done?<CheckCircleOutlined/>:index+1}</div><div><b>{step.title}</b><Typography.Text type="secondary">{step.detail}</Typography.Text></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" type={index===managementSteps.findIndex((item)=>!item.done)?'primary':'default'} onClick={()=>runManagement(step.path)}>去处理</Button>}</div>)}</div></Card></Col><Col xs={24} xl={9}><Card className="compact-core-card manager-side-card" title="团队填报概览"><Row gutter={[12,12]}><Col span={12}><Statistic title="团队账号" value={submittedReports.reduce((sum,report)=>sum+report.accountCount,0)} suffix="个"/></Col><Col span={12}><Statistic title="今日私信" value={privateMessages} suffix="次"/></Col></Row><Button block onClick={()=>nav('/daily-reports')}>进入数据核验</Button><div className="manager-personal-strip"><span>我的今日数据</span><b>有效客资 {Number(todayValues.valid_leads??0)} 人</b><b>派单 {Number(todayValues.dispatch_customers??0)} 人</b></div></Card></Col></Row>
+      {(showTeamProgress||showAlerts)&&<Row gutter={[16,16]}>
+        {showTeamProgress&&<Col xs={24} xl={showAlerts?15:24}><Card className="compact-core-card team-progress-card" title="团队今日进度" extra={<Button type="link" onClick={()=>nav('/data-center')}>查看数据中心 →</Button>}><Row gutter={[14,14]}>{[['总客资',teamValues.total_customers,'人'],['有效客资',teamValues.valid_leads,'人'],['派单客户',teamValues.dispatch_customers,'人'],['成交金额',teamValues.gmv,'元']].map(([name,value,unit])=><Col xs={12} md={6} key={String(name)}><Statistic title={name} value={Number(value??0)} suffix={unit}/></Col>)}</Row></Card></Col>}
+        {showAlerts&&<Col xs={24} xl={showTeamProgress?9:24}><Card className="compact-core-card alert-summary-card" title="异常与待处理"><div className="compact-alert-list"><button onClick={()=>nav('/daily-reports')}><span>未提交日报</span><b className={missingReports?'danger':''}>{missingReports} 人</b></button><button onClick={()=>nav('/daily-reports')}><span>待核验数据</span><b className={pendingReviews?'warning':''}>{pendingReviews} 份</b></button><button onClick={()=>nav('/tasks')}><span>待验收任务</span><b className={pendingApprovals.length?'warning':''}>{pendingApprovals.length} 项</b></button><button onClick={()=>nav('/metrics')}><span>未设置目标</span><b className={goalGaps.length?'danger':''}>{goalGaps.length} 人</b></button></div></Card></Col>}
+      </Row>}
+      {showActions&&<><div className="section-title compact-section-title"><div><Typography.Title level={3}>今日管理动作</Typography.Title><Typography.Text type="secondary">按顺序完成，形成统一的组长管理闭环</Typography.Text></div><Tag color={managementPercent===100?'green':'purple'}>{managementDone}/{managementSteps.length} 已完成</Tag></div><Card className="compact-core-card management-action-card"><div className="management-standard-list">{managementSteps.map((step,index)=><div className={`management-standard-step ${step.done?'done':'pending'}`} key={step.key}><div className="standard-check">{step.done?<CheckCircleOutlined/>:index+1}</div><div><b>{step.title}</b><Typography.Text type="secondary">{step.detail}</Typography.Text></div>{step.done?<Tag color="green">已完成</Tag>:<Button size="small" type={index===managementSteps.findIndex((item)=>!item.done)?'primary':'default'} onClick={()=>runManagement(step.path)}>去处理</Button>}</div>)}</div></Card></>}
+      {(showReports||showPersonal)&&<Card className="compact-core-card manager-side-card" title={showReports?'团队填报概览':'组长个人今日数据'}>{showReports&&<><Row gutter={[12,12]}><Col span={12}><Statistic title="团队账号" value={submittedReports.reduce((sum,report)=>sum+report.accountCount,0)} suffix="个"/></Col><Col span={12}><Statistic title="今日私信" value={privateMessages} suffix="次"/></Col></Row><Button block onClick={()=>nav('/daily-reports')}>进入数据核验</Button></>}{showPersonal&&<div className="manager-personal-strip"><span>我的今日数据</span><b>有效客资 {Number(todayValues.valid_leads??0)} 人</b><b>派单 {Number(todayValues.dispatch_customers??0)} 人</b></div>}</Card>}
       <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写今日问题'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写管理动作'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="重点跟进成员" name="followUpMemberIds"><Select mode="multiple" allowClear options={teamOperators.map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日计划'}]}><Input.TextArea rows={2}/></Form.Item></Form></Modal>
     </div>;
   }
@@ -929,6 +936,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     try {
       const v = await form.validateFields();
       if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
+      if(v.role==='MANAGER')v.permissions=[...(v.pagePermissions??[]),...(v.homeModules??[])];
+      delete v.pagePermissions;delete v.homeModules;
       await api(open === "team" ? "/admin/teams" : "/admin/members", {
         method: "POST",
         body: JSON.stringify(v),
@@ -958,13 +967,17 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const openEdit = (member: User) => {
     setEditing(member);
-    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),permissions:member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value) });
+    const permissions=member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value);
+    const configuredHome=permissions.filter((item)=>item.startsWith('HOME_'));
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),pagePermissions:permissions.filter((item)=>!item.startsWith('HOME_')),homeModules:configuredHome.length?configuredHome:managerHomeModuleOptions.map((item)=>item.value) });
   };
   const saveEdit = async () => {
     if (!editing) return;
     try {
       const values = await editForm.validateFields();
       if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
+      if(values.role==='MANAGER')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
+      delete values.pagePermissions;delete values.homeModules;
       await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(values) });
       msg.success("成员资料已更新");
       setEditing(undefined);
@@ -1115,7 +1128,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}
                 />
               </Form.Item>
-              <Form.Item noStyle shouldUpdate>{({getFieldValue})=>data.user?.role==='SUPER_ADMIN'&&getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" initialValue={managerFeatureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]}><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>
+              <Form.Item noStyle shouldUpdate>{({getFieldValue})=>data.user?.role==='SUPER_ADMIN'&&getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" initialValue={managerFeatureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]}><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" initialValue={managerHomeModuleOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="取消勾选后，该模块不会出现在这名组长的工作台首页。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>
               <Form.Item label="所属团队" name="teamId">
                 <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
@@ -1149,7 +1162,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
-          <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<Form.Item label="组长可查看板块" name="permissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item>:null}</Form.Item>
+          <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="超管可为每位组长单独设置首页内容；未勾选模块将在组长首页隐藏。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>
           <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text>
         </Form>
       </Modal>
