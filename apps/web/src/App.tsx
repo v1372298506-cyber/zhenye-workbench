@@ -44,6 +44,7 @@ import {
   Switch,
   Table,
   Tag,
+  Timeline,
   Typography,
   message,
 } from "antd";
@@ -88,6 +89,7 @@ import type {
   DailyAccount,
   ManagerDashboard,
   ManagementFollowUp,
+  FollowUpCenter,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -1667,6 +1669,18 @@ function OperationsPage() {
     <div className="section-title"><Typography.Title level={3}>操作审计日志</Typography.Title><Typography.Text type="secondary">最近 100 条关键变更</Typography.Text></div><Table rowKey="id" dataSource={status?.auditLogs??[]} pagination={{pageSize:15,hideOnSinglePage:true}} columns={[{title:'时间',dataIndex:'createdAt',width:180,render:(value:string)=>dayjs(value).format('YYYY-MM-DD HH:mm:ss')},{title:'操作人',dataIndex:'actorName',width:120},{title:'操作',dataIndex:'action',render:(value:string)=><Tag color="blue">{actionLabel[value]??value}</Tag>},{title:'对象',dataIndex:'resourceId',render:(value:string|null,row)=><Typography.Text type="secondary">{row.resource}{value?` · ${value}`:''}</Typography.Text>}]} />
   </Spin></div>;
 }
+function FollowUpCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
+  const [teamId,setTeamId]=useState<string|undefined>(data.user?.role==='MANAGER'?data.user.teamId??undefined:undefined);const [memberId,setMemberId]=useState<string>();const [status,setStatus]=useState<string>();const [dimension,setDimension]=useState<string>();const [result,setResult]=useState<FollowUpCenter>();const [loading,setLoading]=useState(false);
+  const load=async()=>{setLoading(true);try{const query=new URLSearchParams();if(teamId)query.set('teamId',teamId);if(memberId)query.set('memberId',memberId);if(status)query.set('status',status);if(dimension)query.set('dimension',dimension);setResult(await api<FollowUpCenter>(`/management-follow-ups/center?${query}`));}finally{setLoading(false);}};
+  useEffect(()=>{void load();},[teamId,memberId,status,dimension,data.lastUpdated]);
+  const members=data.members.filter((member)=>member.role==='OPERATOR'&&(!teamId||member.teamId===teamId));const label=(value:string)=>value==='ACCOUNT_COUNT'?'账号数量':value==='PRIVATE_MESSAGES'?'私信数量':'话术效果';const unit=(value:string)=>value==='ACCOUNT_COUNT'?'个':value==='PRIVATE_MESSAGES'?'次':'%';
+  const metrics=result?.metrics;return <div className="page follow-up-center-page"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>管理跟进中心</Typography.Title><Typography.Paragraph type="secondary">统一追踪黄灯跟进、逾期红灯和达标结果，衡量组长是否及时把异常真正解决。</Typography.Paragraph></div><Button loading={loading} onClick={()=>void load()}>刷新状态</Button></Flex>
+    <Row gutter={[14,14]} className="follow-up-metrics"><Col span={6}><Card><Statistic title="跟进总数" value={metrics?.total??0} suffix="条"/><Space><Tag color="gold">黄灯 {metrics?.yellow??0}</Tag><Tag color="red">红灯 {metrics?.red??0}</Tag></Space></Card></Col><Col span={6}><Card><Statistic title="红灯消除率" value={metrics?.redEliminationRate??0} suffix="%"/><Typography.Text type="secondary">曾变红后最终达标</Typography.Text></Card></Col><Col span={6}><Card><Statistic title="按时解决率" value={metrics?.onTimeResolutionRate??0} suffix="%"/><Typography.Text type="secondary">截止时间前完成目标</Typography.Text></Card></Col><Col span={6}><Card><Statistic title="平均解决时长" value={metrics?.averageResolutionHours??0} suffix="小时"/><Typography.Text type="secondary">从建立跟进到达标</Typography.Text></Card></Col></Row>
+    <Card className="panel follow-up-filter-card"><Flex gap={12} wrap="wrap">{data.user?.role==='SUPER_ADMIN'&&<Select allowClear placeholder="全部团队" value={teamId} style={{minWidth:160}} options={data.teams.map((team)=>({value:team.id,label:team.name}))} onChange={(value)=>{setTeamId(value);setMemberId(undefined);}}/>}<Select allowClear placeholder="全部成员" value={memberId} style={{minWidth:160}} options={members.map((member)=>({value:member.id,label:member.name}))} onChange={setMemberId}/><Select allowClear placeholder="全部状态" value={status} style={{minWidth:140}} options={[{value:'YELLOW',label:'黄灯跟进中'},{value:'RED',label:'红灯已逾期'},{value:'GREEN',label:'绿灯已达标'}]} onChange={setStatus}/><Select allowClear placeholder="全部维度" value={dimension} style={{minWidth:140}} options={[{value:'ACCOUNT_COUNT',label:'账号数量'},{value:'PRIVATE_MESSAGES',label:'私信数量'},{value:'SPEECH_QUALITY',label:'话术效果'}]} onChange={setDimension}/></Flex></Card>
+    <Card className="panel" title="跟进记录"><Table rowKey="id" loading={loading} dataSource={result?.rows??[]} pagination={{pageSize:12}} scroll={{x:1350}} columns={[...(data.user?.role==='SUPER_ADMIN'?[{title:'团队',dataIndex:'teamName',width:120,fixed:'left' as const}]:[]),{title:'成员',dataIndex:'memberName',width:110,fixed:'left' as const},{title:'状态',dataIndex:'status',width:100,render:(value:string)=><Tag color={value==='GREEN'?'green':value==='RED'?'red':'gold'}>{value==='GREEN'?'已达标':value==='RED'?'已逾期':'跟进中'}</Tag>},{title:'维度',dataIndex:'dimension',width:110,render:label},{title:'起点 → 目标',width:150,render:(_:unknown,item:FollowUpCenter['rows'][number])=>`${item.baselineValue}${unit(item.dimension)} → ${item.targetValue}${unit(item.dimension)}`},{title:'团队基准',dataIndex:'benchmarkValue',width:110,render:(value:number,item)=>`${value}${unit(item.dimension)}`},{title:'跟进说明',dataIndex:'note',width:240,ellipsis:true},{title:'负责人',dataIndex:'managerName',width:110},{title:'建立时间',dataIndex:'createdAt',width:155,render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'截止时间',dataIndex:'dueAt',width:155,render:(value:string,item)=> <Typography.Text type={item.status==='RED'?'danger':undefined}>{dayjs(value).format('M月D日 HH:mm')}</Typography.Text>},{title:'结果',width:160,render:(_:unknown,item)=><span>{item.status==='GREEN'?`用时 ${Math.max(.1,Math.round(dayjs(item.resolvedAt).diff(dayjs(item.createdAt),'minute')/6)/10)} 小时`:item.status==='RED'?`逾期 ${Math.max(1,dayjs().diff(dayjs(item.dueAt),'hour'))} 小时`:'等待数据达标'}</span>},{title:'证据',width:90,render:(_:unknown,item)=>item.evidenceUrl?<a href={item.evidenceUrl} target="_blank" rel="noreferrer">查看</a>:'—'}]} expandable={{expandedRowRender:(item)=><div className="follow-up-detail"><Typography.Paragraph><b>跟进动作：</b>{item.note}</Typography.Paragraph><Timeline items={[{color:'gold',children:`${dayjs(item.createdAt).format('YYYY年M月D日 HH:mm')} 建立黄灯跟进`},...(item.redAt?[{color:'red',children:`${dayjs(item.redAt).format('YYYY年M月D日 HH:mm')} 超期转为红灯`}]:[]),...(item.resolvedAt?[{color:'green',children:`${dayjs(item.resolvedAt).format('YYYY年M月D日 HH:mm')} 数据达标，自动转绿`}]:[])]}/></div>}}/></Card>
+  </div>;
+}
+
 type DataCenterResult={brand:BrandKey;startDate:string;endDate:string;teamId:string|null;userId:string|null;summary:Summary;rows:Array<{id:string;name:string;kind:'TEAM'|'MEMBER';memberCount:number;total_customers:number;valid_leads:number;dispatch_customers:number;deal_customers:number;gmv:number;valid_rate:number;dispatch_rate:number}>};
 function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const [brand,setBrand]=useState<BrandKey>('ALL');const [teamId,setTeamId]=useState<string|undefined>(data.user?.role==='MANAGER'?data.user.teamId??undefined:undefined);const [userId,setUserId]=useState<string>();const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>([dayjs().startOf('month'),dayjs().subtract(1,'day')]);const [result,setResult]=useState<DataCenterResult>();const [loading,setLoading]=useState(false);
@@ -1711,6 +1725,7 @@ export default function App() {
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
+            ...(canViewFeature(data.user,'TEAM')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
             ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "指标设置" }]:[]),
             ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
           ]
@@ -1806,6 +1821,7 @@ export default function App() {
             <Route path="/tasks" element={canViewFeature(data.user,'TASKS')?<TasksPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/daily-reports" element={<DailyReportsPageV2 data={data}/>} />
             <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'TEAM')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route
