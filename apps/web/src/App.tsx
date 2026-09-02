@@ -84,6 +84,7 @@ import type {
   TeamOverviewRow,
   Effectiveness,
   ManagementReview,
+  DailyReport,
 } from "./types";
 
 const { Header, Sider, Content } = Layout;
@@ -128,6 +129,7 @@ function useWorkspace() {
   const [interventionEffects,setInterventionEffects]=useState<InterventionEffect[]>([]);
   const [effectiveness,setEffectiveness]=useState<Effectiveness>();
   const [managementReviews,setManagementReviews]=useState<ManagementReview[]>([]);
+  const [dailyReports,setDailyReports]=useState<DailyReport[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
   const refreshLive=async()=>{
     setRefreshing(true);
@@ -144,7 +146,7 @@ function useWorkspace() {
         api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`),
         user?.role&&user.role!=='OPERATOR'?api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve([]),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setDailyReports(await api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`));setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
   const reload = async () => {
@@ -177,6 +179,7 @@ function useWorkspace() {
       setToday(td);
       setRecentDeals(rd.deals);
       setBattleSteps(bs);
+      setDailyReports(await api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`));
       setEffectiveness(await api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`));
       if(u.role!=='OPERATOR')setManagementReviews(await api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`));
       if(u.role==='MANAGER'){const [ranking,performance,effects]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`),api<InterventionEffect[]>('/metrics/intervention-effects')]);setTeamRanking(ranking);setTeamPerformance(performance);setInterventionEffects(effects);}
@@ -217,6 +220,7 @@ function useWorkspace() {
     interventionEffects,
     effectiveness,
     managementReviews,
+    dailyReports,
     refreshing,
     lastUpdated,
     selectedMonth,
@@ -799,6 +803,23 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     </div>
   );
 }
+function DailyReportsPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
+  const [form] = Form.useForm();
+  const [saving,setSaving]=useState(false);
+  const [reviewing,setReviewing]=useState<DailyReport>();
+  const [reviewNote,setReviewNote]=useState('');
+  const manager=data.user?.role==='MANAGER'||data.user?.role==='SUPER_ADMIN';
+  const save=async()=>{const values=await form.validateFields();setSaving(true);try{await api('/daily-reports',{method:'POST',body:JSON.stringify({...values,date:dayjs().format('YYYY-MM-DD')})});message.success('今日数据已提交，等待组长核验');await data.reload();}finally{setSaving(false);}};
+  const review=async(status:'APPROVED'|'NEEDS补充')=>{if(!reviewing)return;await api(`/daily-reports/${reviewing.id}/review`,{method:'PATCH',body:JSON.stringify({status,reviewNote})});message.success(status==='APPROVED'?'数据已通过':'已退回补充');setReviewing(undefined);setReviewNote('');await data.reload();};
+  const mine=data.dailyReports.find((item)=>item.userId===data.user?.id);
+  useEffect(()=>{if(mine)form.setFieldsValue(mine);},[mine?.id]);
+  return <div className="page daily-reports-page"><Flex justify="space-between" align="center"><div><Typography.Title level={2}>每日数据核验</Typography.Title><Typography.Paragraph type="secondary">账号和私信量由员工填报，获客量由 CRM 自动回流，组长负责抽查证据。</Typography.Paragraph></div><Tag color={mine?.status==='APPROVED'?'green':mine?'orange':'default'}>{mine?.status==='APPROVED'?'已核验':mine?'待核验':'今日未提交'}</Tag></Flex>
+    {!manager&&<Card className="panel daily-report-form" title="提交今日运营数据"><Form form={form} layout="vertical"><Row gutter={16}><Col xs={24} md={8}><Form.Item label="账号总数" name="accountCount" rules={[{required:true,message:'请输入账号总数'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="个"/></Form.Item></Col><Col xs={24} md={8}><Form.Item label="可正常使用账号" name="activeAccounts" rules={[{required:true,message:'请输入正常账号数'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="个"/></Form.Item></Col><Col xs={24} md={8}><Form.Item label="今日私信客户量" name="privateMessages" rules={[{required:true,message:'请输入私信量'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item></Col></Row><Form.Item label="私信截图链接（可选）" name="evidenceUrl"><Input placeholder="可粘贴截图在内部存储后的链接"/></Form.Item><Form.Item label="补充说明（可选）" name="evidenceNote"><Input.TextArea rows={3} placeholder="说明账号变化、异常或截图范围"/></Form.Item><Button type="primary" loading={saving} onClick={()=>void save()}>{mine?'更新今日数据':'提交今日数据'}</Button></Form></Card>}
+    {manager&&<Card className="panel" title="今日团队数据核验"><Table rowKey="id" dataSource={data.dailyReports} pagination={false} scroll={{x:1000}} columns={[{title:'成员',dataIndex:'memberName',fixed:'left'},{title:'账号',dataIndex:'accountCount',render:(v:number,r:DailyReport)=>`${v}（正常 ${r.activeAccounts}）`},{title:'私信量',dataIndex:'privateMessages'},{title:'CRM新增客资',dataIndex:'crmLeads'},{title:'获客率',dataIndex:'qualityRate',render:(v:number)=>`${v??0}%`,sorter:(a,b)=>(a.qualityRate??0)-(b.qualityRate??0)},{title:'证据',render:(_,r)=>(r.evidenceUrl?<a href={r.evidenceUrl} target="_blank" rel="noreferrer">查看截图</a>:<Typography.Text type="secondary">未上传</Typography.Text>)},{title:'状态',dataIndex:'status',render:(v:string)=><Tag color={v==='APPROVED'?'green':v==='NEEDS补充'?'red':'orange'}>{v==='APPROVED'?'已通过':v==='NEEDS补充'?'需补充':'待核验'}</Tag>},{title:'操作',render:(_,r)=><Button size="small" disabled={r.status==='APPROVED'} onClick={()=>setReviewing(r)}>核验</Button>}]}/></Card>}
+    <Modal title={`核验${reviewing?.memberName??''}的今日数据`} open={!!reviewing} onCancel={()=>setReviewing(undefined)} footer={<Space><Button onClick={()=>void review('NEEDS补充')}>退回补充</Button><Button type="primary" onClick={()=>void review('APPROVED')}>通过核验</Button></Space>}><Typography.Paragraph>账号：{reviewing?.accountCount}（正常 {reviewing?.activeAccounts}）　私信：{reviewing?.privateMessages}　CRM新增：{reviewing?.crmLeads??0}　获客率：{reviewing?.qualityRate??0}%</Typography.Paragraph><Input.TextArea rows={3} value={reviewNote} onChange={(event)=>setReviewNote(event.target.value)} placeholder="填写核验说明或补充要求"/></Modal>
+  </div>;
+}
+
 function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [open, setOpen] = useState<"team" | "member">();
   const [resetting, setResetting] = useState<User>();
@@ -1544,6 +1565,7 @@ export default function App() {
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: data.user?.role==='SUPER_ADMIN'?"学习内容":"学习地图" }]:[]),
       ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "目标与任务" }]:[]),
+      { key: "/daily-reports", icon: <MessageOutlined />, label: data.user?.role==='OPERATOR'?'每日数据填报':'数据核验' },
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
@@ -1637,6 +1659,7 @@ export default function App() {
               element={<EmbeddedApp apps={data.apps} />}
             />
             <Route path="/tasks" element={canViewFeature(data.user,'TASKS')?<TasksPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/daily-reports" element={<DailyReportsPage data={data}/>} />
             <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>

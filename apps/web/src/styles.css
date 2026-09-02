@@ -140,6 +140,8 @@ body {
   max-width: 1380px;
   margin: auto;
 }
+.daily-report-form{max-width:980px;border:1px solid rgba(109,93,252,.12)!important;background:linear-gradient(135deg,#fff,#fbfaff)}
+.daily-reports-page .ant-table-wrapper{overflow:auto}.daily-reports-page .ant-table-thead>tr>th{white-space:nowrap}.daily-reports-page .ant-tag{border-radius:999px}
 .welcome {
   display: flex;
   justify-content: space-between;
