@@ -959,6 +959,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const [msg, ctx] = message.useMessage();
+  const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
+  const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
   const create = async () => {
     try {
       const v = await form.validateFields();
@@ -996,7 +998,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     setEditing(member);
     const permissions=member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value);
     const configuredHome=permissions.filter((item)=>item.startsWith('HOME_'));
-    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),pagePermissions:permissions.filter((item)=>!item.startsWith('HOME_')),homeModules:configuredHome.length?configuredHome:managerHomeModuleOptions.map((item)=>item.value) });
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),employmentStatus:member.employmentStatus??(member.active?'IN_SERVICE':'LEFT'),pagePermissions:permissions.filter((item)=>!item.startsWith('HOME_')),homeModules:configuredHome.length?configuredHome:managerHomeModuleOptions.map((item)=>item.value) });
   };
   const saveEdit = async () => {
     if (!editing) return;
@@ -1054,7 +1056,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         {data.user?.role !== "OPERATOR" && (
           <Space>
             {data.user?.role==='SUPER_ADMIN'&&<Button onClick={() => setOpen("team")}>新增团队</Button>}
-            <Button type="primary" onClick={() => {form.setFieldsValue({role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true});setOpen("member");}}>
+            <Button type="primary" onClick={() => {form.setFieldsValue({role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen("member");}}>
               新增成员
             </Button>
           </Space>
@@ -1067,7 +1069,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Statistic
                 title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{data.members.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
                 value={
-                  data.members.filter((m) => m.teamId === t.id && m.active)
+                  data.members.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT')
                     .length
                 }
                 suffix="人"
@@ -1080,6 +1082,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         rowKey="id"
         dataSource={data.members}
         pagination={false}
+        scroll={{x:1350}}
         columns={[
           { title: "成员", dataIndex: "name" },
           { title: "登录账号", dataIndex: "username" },
@@ -1090,8 +1093,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           },
           { title: "团队", dataIndex: "teamId", render: teamName },
           {title:'入职时间',dataIndex:'joinedAt',render:(value:string,member:User)=><div><b>{dayjs(value).format('YYYY年M月D日')}</b><br/><Tag color={member.joinedAtSource==='CRM'?'green':'default'}>{member.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</Tag></div>},
+          {title:'在职天数',width:120,sorter:(a:User,b:User)=>employmentDays(a)-employmentDays(b),render:(_:unknown,member:User)=><div><b>第 {employmentDays(member)} 天</b><br/><Typography.Text type="secondary">{member.employmentStatus==='LEFT'?'截至离职':'北京时间'}</Typography.Text></div>},
+          {title:'在职状态',dataIndex:'employmentStatus',filters:[{text:'在职',value:'IN_SERVICE'},{text:'离职',value:'LEFT'}],onFilter:(value,member:User)=>member.employmentStatus===value,render:(value:string,member:User)=><div><Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>{value==='LEFT'&&member.leftAt&&<Typography.Text type="secondary">{dayjs(member.leftAt).format('M月D日')}</Typography.Text>}</div>},
           {
-            title: "状态",
+            title: "登录状态",
             dataIndex: "active",
             render: (v) => (
               <Tag color={v ? "green" : "red"}>{v ? "正常" : "停用"}</Tag>
@@ -1104,10 +1109,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   render: (_: unknown, m: User) => (
                     <Space><Button disabled={m.role==='SUPER_ADMIN'} onClick={() => openEdit(m)}>编辑资料</Button><Button onClick={() => setResetting(m)}>重置密码</Button><Button
                       danger={m.active}
-                      disabled={m.id === "u-admin"}
+                      disabled={m.id === "u-admin"||m.employmentStatus==='LEFT'}
                       onClick={() => toggle(m)}
                     >
-                      {m.active ? "停用" : "启用"}
+                      {m.employmentStatus==='LEFT'?'已离职':m.active ? "停用" : "启用"}
                     </Button>{m.id===data.user?.id||m.role==='SUPER_ADMIN'?<Typography.Text type="secondary">当前超管不可删除</Typography.Text>:<Button danger type="link" onClick={()=>setDeletingMember(m)}>删除</Button>}</Space>
                   ),
                 },
@@ -1144,6 +1149,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 <Input placeholder="例如 1836329200961851392" />
               </Form.Item>
               <Form.Item label="备用入职日期" name="joinedAt" initialValue={dayjs()} rules={[{required:true,message:'请选择入职日期'}]} extra="仅在CRM员工ID不存在或暂时无法读取时使用；CRM时间优先"><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+              <Form.Item name="employmentStatus" initialValue="IN_SERVICE" hidden><Input/></Form.Item>
               <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工首次登录后必须修改">
                 <Input.Password />
               </Form.Item>
@@ -1187,6 +1193,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="登录账号" name="username" rules={[{required:true,message:"请输入登录账号"}]}><Input /></Form.Item>
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
           <Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+          <Form.Item label="在职状态" name="employmentStatus" rules={[{required:true,message:'请选择在职状态'}]} extra="设为离职后将立即禁止登录，并退出组长经营统计；历史成长和业务记录继续保留。"><Select options={[{label:'在职',value:'IN_SERVICE'},{label:'离职',value:'LEFT'}]}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="超管可为每位组长单独设置首页内容；未勾选模块将在组长首页隐藏。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>

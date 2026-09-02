@@ -13,7 +13,7 @@ import { WorkbenchStore } from './store';
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
 const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
-const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL' });
+const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
@@ -192,7 +192,8 @@ class ApiController {
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const joinedAt=/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt??''))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():new Date().toISOString();
-    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[],joinedAt,joinedAtSource:'MANUAL' };
+    const employmentStatus:'IN_SERVICE'|'LEFT'=body.employmentStatus==='LEFT'?'LEFT':'IN_SERVICE';
+    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: employmentStatus==='IN_SERVICE'&&body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[],joinedAt,joinedAtSource:'MANUAL',employmentStatus,leftAt:employmentStatus==='LEFT'?new Date().toISOString():null };
     setPassword(member,initialPassword,true); store.members.push(member);await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
@@ -206,10 +207,12 @@ class ApiController {
     if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
-    const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||body.active===false;
+    const employmentStatus:'IN_SERVICE'|'LEFT'=body.employmentStatus===undefined?member.employmentStatus:body.employmentStatus==='LEFT'?'LEFT':'IN_SERVICE';
+    const employmentChanged=employmentStatus!==member.employmentStatus;const nextActive=employmentStatus==='LEFT'?false:body.active===undefined?(employmentChanged?true:member.active):body.active;
+    const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active||employmentChanged;
     const joinedAt=body.joinedAt===undefined?member.joinedAt:/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():member.joinedAt;
-    const manualJoinedAtChanged=body.joinedAt!==undefined;Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:body.active===undefined?member.active:body.active,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,id:member.id});
-    if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,joinedAtSource:member.joinedAtSource}); return publicMember(member);
+    const manualJoinedAtChanged=body.joinedAt!==undefined;Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,id:member.id});
+    if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};

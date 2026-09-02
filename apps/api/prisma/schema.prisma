@@ -52,8 +52,11 @@ model Member {
   permissions String[] @default([])
   joinedAt DateTime @default(now())
   joinedAtSource String @default("MANUAL")
+  employmentStatus String @default("IN_SERVICE")
+  leftAt DateTime?
   @@index([teamId])
   @@index([crmEmployeeId])
+  @@index([employmentStatus])
 }
 
 model RegisteredApp {

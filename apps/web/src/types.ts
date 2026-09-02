@@ -1,5 +1,5 @@
 export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN';
-export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[];joinedAt:string;joinedAtSource:'CRM'|'MANUAL' };
+export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[];joinedAt:string;joinedAtSource:'CRM'|'MANUAL';employmentStatus:'IN_SERVICE'|'LEFT';leftAt:string|null };
 export type Team = { id:string; companyId:string; name:string };
 export type WorkApp = { id:string; name:string; description:string; icon:string; url:string; openMode:'EMBED'|'NEW_TAB'; roles:Role[]; teamIds:string[]; sort:number; enabled:boolean };
 export type Goal = { id:string; month:string; scope:'TEAM'|'USER'; userId:string|null; teamId:string|null; metricCode:string; target:number };
