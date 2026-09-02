@@ -162,6 +162,12 @@ model ManagementFollowUp {
   note           String
   evidenceUrl    String?
   status         String   @default("YELLOW")
+  submissionStatus String?
+  submittedAt    DateTime?
+  submissionNote String?
+  submissionEvidenceUrl String?
+  reviewedAt     DateTime?
+  reviewNote     String?
   redAt          DateTime?
   resolvedAt     DateTime?
   createdAt      DateTime @default(now())
