@@ -402,6 +402,25 @@ class ApiController {
     rows.sort((a,b)=>b.completionRate-a.completionRate||b.validLeads-a.validLeads||b.gmv-a.gmv);
     return {date,teamId,rows:rows.map((row,index)=>({...row,rank:index+1}))};
   }
+  @Get('metrics/manager-dashboard') async managerDashboard(@Headers('x-demo-user') id?:string,@Query('date') requestedDate?:string,@Query('teamId') requestedTeamId?:string) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const date=/^\d{4}-\d{2}-\d{2}$/.test(requestedDate??'')?String(requestedDate):shiftDate(shanghaiDate(),-1);
+    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(!teamId)return {date,teamId:null,teamAverageConversion:0,rows:[]};
+    const members=store.members.filter((member)=>member.active&&member.teamId===teamId&&member.role==='OPERATOR');
+    const accounts=await store.operatingAccounts(members.map((member)=>member.id));
+    const rows=await Promise.all(members.map(async(member)=>{
+      const report=store.dailyReports.find((item)=>item.date===date&&item.userId===member.id);
+      const summary=await this.crm.summary({date,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);
+      const accountCount=accounts.filter((account)=>account.userId===member.id&&account.status==='NORMAL'&&['抖音','小红书'].includes(account.platform)).length;
+      const privateMessages=report?.privateMessages??0,totalCustomers=Number(summary.values.total_customers??0),validLeads=Number(summary.values.valid_leads??0);
+      const conversionRate=privateMessages?Math.round(totalCustomers/privateMessages*10_000)/100:0;
+      const goal=store.dailyGoals.find((item)=>item.userId===member.id&&item.date===date)??store.dailyGoals.find((item)=>item.userId===member.id&&item.date==='LONG_TERM');
+      const target=goal?.target??0;const light=!report||!target?'YELLOW':validLeads>=target?'GREEN':'RED';
+      return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,conversionRate,target,light,reportUpdatedAt:report?.updatedAt??null,syncStatus:summary.syncStatus};
+    }));
+    const totalMessages=rows.reduce((sum,row)=>sum+row.privateMessages,0),totalCustomers=rows.reduce((sum,row)=>sum+row.totalCustomers,0);const teamAverageConversion=totalMessages?Math.round(totalCustomers/totalMessages*10_000)/100:0;
+    return {date,teamId,teamAverageConversion,rows:rows.map((row)=>({...row,speechQuality:!row.privateMessages?'NO_DATA':row.conversionRate>=teamAverageConversion?'ABOVE_AVERAGE':'BELOW_AVERAGE'}))};
+  }
   @Get('metrics/team-overview') async teamOverview(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date=shanghaiDate()) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const rows=await Promise.all(store.teams.map(async(team)=>{const members=store.members.filter((member)=>member.active&&member.teamId===team.id&&member.role!=='SUPER_ADMIN');const operators=members.filter((member)=>member.role==='OPERATOR');const ids=[...new Set(members.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const [monthSummary,todaySummary]=await Promise.all([this.crm.summary({month,crmEmployeeIds:ids,bindingRequired:true},4),this.crm.summary({date,crmEmployeeIds:ids,bindingRequired:true},4)]);const manager=members.find((member)=>member.role==='MANAGER');const goalTarget=operators.reduce((sum,member)=>sum+(store.dailyGoals.find((goal)=>goal.userId===member.id&&goal.date===date)?.target??store.dailyGoals.find((goal)=>goal.userId===member.id&&goal.date==='LONG_TERM')?.target??0),0);const todayValid=Number(todaySummary.values.valid_leads??0);const total=Number(monthSummary.values.total_customers??0),valid=Number(monthSummary.values.valid_leads??0),dispatch=Number(monthSummary.values.dispatch_customers??0);const validRate=total?Math.round(valid/total*10_000)/100:0,dispatchRate=valid?Math.round(dispatch/valid*10_000)/100:0;const pendingTasks=store.tasks.filter((task)=>task.teamId===team.id&&task.status!=='DONE').length;const goalCompletionRate=goalTarget?Math.round(todayValid/goalTarget*10_000)/100:0;const status=validRate<70||dispatchRate<50?'RISK':goalCompletionRate<80||pendingTasks>0?'ATTENTION':'HEALTHY';return {teamId:team.id,teamName:team.name,managerId:manager?.id??null,managerName:manager?.name??'暂未设置',memberCount:members.length,goalTarget,goalCompletionRate,totalCustomers:total,validLeads:valid,dispatchCustomers:dispatch,dealCustomers:Number(monthSummary.values.deal_customers??0),gmv:Number(monthSummary.values.gmv??0),validRate,dispatchRate,pendingTasks,status};}));rows.sort((a,b)=>b.goalCompletionRate-a.goalCompletionRate||b.gmv-a.gmv);return {month,date,rows:rows.map((row,index)=>({...row,rank:index+1}))};
   }
