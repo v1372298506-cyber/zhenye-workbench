@@ -133,6 +133,19 @@ model DailyReport {
   @@index([userId])
 }
 
+model OperatingAccount {
+  id         String   @id
+  userId     String
+  account    String
+  profileUrl String
+  platform   String
+  status     String   @default("NORMAL")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  @@index([userId])
+  @@unique([userId, account, platform])
+}
+
 model BattleStep {
   id             String @id
   title          String

@@ -50,6 +50,17 @@ export class WorkbenchStore {
   async learningSubmissions(input:{teamId?:string;userId?:string}){return this.prisma.learningSubmission.findMany({where:{teamId:input.teamId,userId:input.userId},orderBy:{submittedAt:'desc'}});}
   async upsertLearningSubmission(input:{id:string;userId:string;moduleId:string;teamId:string;answer:string}){return this.prisma.learningSubmission.upsert({where:{userId_moduleId:{userId:input.userId,moduleId:input.moduleId}},create:input,update:{answer:input.answer,status:'SUBMITTED',reviewerId:null,feedback:null,submittedAt:new Date(),reviewedAt:null}});}
   async reviewLearningSubmission(id:string,input:{status:string;reviewerId:string;feedback:string}){return this.prisma.learningSubmission.update({where:{id},data:{...input,reviewedAt:new Date()}});}
+  async operatingAccounts(userIds:string[]){return this.prisma.operatingAccount.findMany({where:{userId:{in:userIds}},orderBy:[{userId:'asc'},{createdAt:'asc'}]});}
+  async saveOperatingAccounts(userId:string,items:Array<{id?:string;account:string;profileUrl:string;platform:string;status:string}>){
+    const saved=[];
+    for(const item of items){
+      const existing=item.id?await this.prisma.operatingAccount.findUnique({where:{id:item.id}}):null;
+      if(existing&&existing.userId!==userId)throw new Error('OUTSIDE_ACCOUNT_OWNER');
+      if(existing){saved.push(await this.prisma.operatingAccount.update({where:{id:existing.id},data:{account:item.account,profileUrl:item.profileUrl,platform:item.platform,status:item.status}}));continue;}
+      saved.push(await this.prisma.operatingAccount.upsert({where:{userId_account_platform:{userId,account:item.account,platform:item.platform}},create:{id:randomUUID(),userId,account:item.account,profileUrl:item.profileUrl,platform:item.platform,status:item.status},update:{profileUrl:item.profileUrl,status:item.status}}));
+    }
+    return saved;
+  }
   async databaseHealth(){const started=Date.now();await this.prisma.$queryRaw`SELECT 1`;return {status:'HEALTHY' as const,latencyMs:Date.now()-started,counts:this.counts()};}
   private counts(){return {members:this.data.members.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,brandGoals:this.data.brandGoals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
 
