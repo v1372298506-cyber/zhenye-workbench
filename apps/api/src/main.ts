@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { canReadGoal } from './goal-access';
 import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
@@ -264,7 +265,7 @@ class ApiController {
   @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
   @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
     const user = currentUser(id);
-    return store.goals.filter((g) => (month === 'all' || g.month === month) && (user.role === 'SUPER_ADMIN' || g.userId === user.id || (user.role === 'MANAGER' && g.teamId === user.teamId)));
+    return store.goals.filter((g) => (month === 'all' || g.month === month) && canReadGoal(user, g, store.members));
   }
   @Get('daily-goals') listDailyGoals(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
     const user=currentUser(id);const allowed=(goal:any)=>user.role==='SUPER_ADMIN'||goal.userId===user.id||(user.role==='MANAGER'&&store.members.find((member)=>member.id===goal.userId)?.teamId===user.teamId);
@@ -324,7 +325,7 @@ class ApiController {
     const user = currentUser(id);
     const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
     let selected = user.role === 'OPERATOR' ? [user] : userId ? store.members.filter((m) => m.id === userId) : (user.role === 'MANAGER' || teamId) ? store.members.filter((m) => m.teamId === (user.role === 'MANAGER' ? user.teamId : teamId)) : [];
-    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId);
+    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId && m.active && m.employmentStatus !== 'LEFT' && m.role !== 'SUPER_ADMIN');
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
     return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
   }

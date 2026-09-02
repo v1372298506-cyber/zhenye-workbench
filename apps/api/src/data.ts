@@ -17,6 +17,7 @@ export const apps = [
   { id: 'lead-ai', name: 'AI 自动获客', description: '自动化获客工具入口', icon: 'ThunderboltOutlined', url: 'http://47.109.27.37/login', openMode: 'NEW_TAB', roles: ['OPERATOR','MANAGER','SUPER_ADMIN'] as Role[], teamIds: [], sort: 3, enabled: true },
 ];
 export const metrics = [
+  { id: 'm-dispatch', code: 'dispatch_customers', name: '派单客户', unit: '人', crmField: 'dispatch_customers', enabled: true },
   { id: 'm-leads', code: 'valid_leads', name: '有效客户', unit: '人', crmField: 'valid_customer_count', enabled: true },
   { id: 'm-deal-customers', code: 'deal_customers', name: '成交客户', unit: '人', crmField: 'deal_customers', enabled: true },
   { id: 'm-gmv', code: 'gmv', name: '成交金额', unit: '元', crmField: 'gmv', enabled: true },

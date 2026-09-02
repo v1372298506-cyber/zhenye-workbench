@@ -1,0 +1,9 @@
+type Actor = { id: string; role: string; teamId: string | null };
+type GoalRef = { scope: string; userId: string | null; teamId: string | null };
+
+export function canReadGoal(actor: Actor, goal: GoalRef, members: Array<{ id: string; teamId: string | null }>) {
+  if (actor.role === 'SUPER_ADMIN') return true;
+  if (goal.scope === 'USER' && goal.userId === actor.id) return true;
+  if (actor.role !== 'MANAGER' || !actor.teamId) return false;
+  return goal.scope === 'TEAM' ? goal.teamId === actor.teamId : members.some((member) => member.id === goal.userId && member.teamId === actor.teamId);
+}

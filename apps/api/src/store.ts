@@ -32,6 +32,7 @@ export class WorkbenchStore {
 
   async initialize(){
     await this.prisma.$connect();
+    await this.prisma.metricDefinition.upsert({where:{code:'dispatch_customers'},update:{},create:seedMetrics.find((metric)=>metric.code==='dispatch_customers')!});
     if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
