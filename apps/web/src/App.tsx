@@ -865,6 +865,8 @@ function DailyReportsPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
 function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [historyLoading,setHistoryLoading]=useState(false);
+  const [history,setHistory]=useState<DailyReport[]>([]);
   const [reviewing, setReviewing] = useState<DailyReport>();
   const [reviewNote, setReviewNote] = useState('');
   const manager = data.user?.role === 'MANAGER' || data.user?.role === 'SUPER_ADMIN';
@@ -872,6 +874,7 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
   const accounts = (Form.useWatch('accounts', form) ?? []) as DailyAccount[];
   const totalPrivateMessages = accounts.reduce((sum, item) => sum + (Number(item?.privateMessages) || 0), 0);
   const normalAccounts = accounts.filter((item) => (item?.status ?? 'NORMAL') === 'NORMAL').length;
+  const loadHistory=async()=>{setHistoryLoading(true);try{setHistory(await api<DailyReport[]>('/daily-reports?date=all'));}finally{setHistoryLoading(false);}};
   const save = async () => {
     const values = await form.validateFields();
     setSaving(true);
@@ -879,6 +882,7 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
       await api('/daily-reports', { method: 'POST', body: JSON.stringify({ ...values, accounts: (values.accounts ?? []).map((item: DailyAccount, index: number) => ({ ...item, id: item.id || `account-${index + 1}` })) , date: dayjs().format('YYYY-MM-DD') }) });
       message.success('今日账号数据已提交，等待组长核验');
       await data.reload();
+      await loadHistory();
     } finally { setSaving(false); }
   };
   const review = async (status: 'APPROVED' | 'NEEDS补充') => {
@@ -891,6 +895,7 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
     const source=mine?.accountDetails?.length?mine.accountDetails:data.operatingAccounts;
     if(source.length||mine)form.setFieldsValue({accounts:source.length?source.map((item)=>({...item,status:item.status??'NORMAL',privateMessages:mine?item.privateMessages:0,contentCount:mine?item.contentCount:null})):[{account:'',profileUrl:'',platform:undefined,status:'NORMAL',privateMessages:0,contentCount:null}],evidenceUrl:mine?.evidenceUrl??'',evidenceNote:mine?.evidenceNote??''});
   }, [mine?.id,data.operatingAccounts.map((item)=>item.id).join(',')]);
+  useEffect(()=>{void loadHistory();},[data.user?.id]);
   const accountColumns = [
     { title: '账号', dataIndex: 'account', width: 160 },
     { title: '主页链接', dataIndex: 'profileUrl', render: (value: string) => value ? <a href={value} target="_blank" rel="noreferrer">打开主页</a> : <Typography.Text type="secondary">未填写</Typography.Text> },
@@ -901,22 +906,24 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
   ];
   return <div className="page daily-reports-page">
     <Flex justify="space-between" align="center"><div><Typography.Title level={2}>{manager ? '每日数据核验' : '每日数据填报'}</Typography.Title><Typography.Paragraph type="secondary">逐个登记运营账号，组长可核对平台、主页、私信与内容产出；CRM获客量自动回流。</Typography.Paragraph></div><Tag color={mine?.status === 'APPROVED' ? 'green' : mine ? 'orange' : 'default'}>{mine?.status === 'APPROVED' ? '已核验' : mine ? '待核验' : '今日未提交'}</Tag></Flex>
-    {!manager && <Card className="panel daily-report-form" title="提交今日运营账号数据">
+    {!manager && <Card className="panel daily-report-form" title={`填写 ${dayjs().format('YYYY年M月D日')} 运营账号数据`} extra={mine?<Typography.Text type="secondary">最后保存：{dayjs(mine.updatedAt).format('HH:mm:ss')}</Typography.Text>:<Tag>今日尚未提交</Tag>}>
+      {mine&&<div className="daily-submit-time"><span>首次提交：{dayjs(mine.createdAt).format('YYYY年M月D日 HH:mm:ss')}</span><span>最后更新：{dayjs(mine.updatedAt).format('YYYY年M月D日 HH:mm:ss')}</span><b>本页只保存今天的数据，不会覆盖历史日报</b></div>}
       <Typography.Paragraph type="secondary">账号资料首次填写后会自动保存；以后每天只需填写私信次数和内容条数。账号停用或受限时，将状态改为“异常”即可。</Typography.Paragraph>
       <Form form={form} layout="vertical" initialValues={{ accounts: [{ account: '', profileUrl: '', platform: undefined, status: 'NORMAL', privateMessages: 0, contentCount: null }] }}>
         <Form.List name="accounts">
           {(fields, { add, remove }) => <>
-            {fields.map((field, index) => {const savedId=form.getFieldValue(['accounts',field.name,'id']);return <Card key={field.key} size="small" className="daily-account-card" title={`账号 ${index + 1}`} extra={savedId?<Tag color="blue">账号资料已保存</Tag>:fields.length > 1 && <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(field.name)}>删除</Button>}>
+            <div className="daily-account-scroll">{fields.map((field, index) => {const savedId=form.getFieldValue(['accounts',field.name,'id']);return <Card key={field.key} size="small" className="daily-account-card" title={`账号 ${index + 1}`} extra={savedId?<Tag color="blue">账号资料已保存</Tag>:fields.length > 1 && <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(field.name)}>删除</Button>}>
               <Form.Item hidden name={[field.name,'id']}><Input/></Form.Item><Row gutter={12}><Col xs={24} md={4}><Form.Item {...field} label="账号" name={[field.name, 'account']} rules={[{ required: true, message: '请输入账号名称' }]}><Input placeholder="如：帧野小李" /></Form.Item></Col><Col xs={24} md={7}><Form.Item {...field} label="账号主页链接" name={[field.name, 'profileUrl']} rules={[{ required: true, message: '请填写主页链接' }, { type: 'url', message: '请输入有效链接' }]}><Input placeholder="https://..." /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="平台" name={[field.name, 'platform']} rules={[{ required: true, message: '请选择平台' }]}><Select placeholder="选择平台" options={['抖音', '小红书', '闲鱼', '视频号', '其他'].map((item) => ({ label: item, value: item }))} /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="私信次数" name={[field.name, 'privateMessages']} rules={[{ required: true, message: '请输入次数' }]}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item></Col><Col xs={12} md={4}><Form.Item {...field} label="内容条数（可选）" name={[field.name, 'contentCount']}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="账号状态" name={[field.name, 'status']} rules={[{required:true}]}><Select options={[{value:'NORMAL',label:'正常'},{value:'ABNORMAL',label:'异常'}]}/></Form.Item></Col></Row>
-            </Card>})}
+            </Card>})}</div>
             <Button type="dashed" block onClick={() => add({ account: '', profileUrl: '', platform: undefined, status: 'NORMAL', privateMessages: 0, contentCount: null })}>＋ 添加账号</Button>
           </>}
         </Form.List>
         <Flex gap={24} wrap="wrap" className="daily-report-totals"><Statistic title="账号总数" value={accounts.length} suffix="个" /><Statistic title="正常账号" value={normalAccounts} suffix="个" /><Statistic title="今日私信总数" value={totalPrivateMessages} suffix="次" /></Flex>
-        <Form.Item label="私信截图链接（可选）" name="evidenceUrl"><Input placeholder="可粘贴截图在内部存储后的链接" /></Form.Item><Form.Item label="补充说明（可选）" name="evidenceNote"><Input.TextArea rows={3} placeholder="说明账号变化、异常或截图范围" /></Form.Item><Button type="primary" loading={saving} onClick={() => void save()}>{mine ? '更新今日数据' : '提交今日数据'}</Button>
+        <Form.Item label="私信截图链接（可选）" name="evidenceUrl"><Input placeholder="可粘贴截图在内部存储后的链接" /></Form.Item><Form.Item label="补充说明（可选）" name="evidenceNote"><Input.TextArea rows={3} placeholder="说明账号变化、异常或截图范围" /></Form.Item><Button type="primary" loading={saving} onClick={() => void save()}>{mine ? '保存今日修改' : '提交今日数据'}</Button>
       </Form>
     </Card>}
     {manager && <Card className="panel" title="今日团队数据核验"><Table rowKey="id" dataSource={data.dailyReports} pagination={false} scroll={{ x: 1000 }} columns={[{ title: '成员', dataIndex: 'memberName', fixed: 'left' }, { title: '账号数', render: (_:unknown,record:DailyReport)=>`${record.accountCount}（正常 ${record.activeAccounts}）` }, { title: '私信总数', dataIndex: 'privateMessages' }, { title: 'CRM新增客资', dataIndex: 'crmLeads' }, { title: '获客率', dataIndex: 'qualityRate', render: (v: number) => `${v ?? 0}%`, sorter: (a: DailyReport, b: DailyReport) => (a.qualityRate ?? 0) - (b.qualityRate ?? 0) }, { title: '状态', dataIndex: 'status', render: (v: string) => <Tag color={v === 'APPROVED' ? 'green' : v === 'NEEDS补充' ? 'red' : 'orange'}>{v === 'APPROVED' ? '已通过' : v === 'NEEDS补充' ? '需补充' : '待核验'}</Tag> }, { title: '操作', render: (_: unknown, record: DailyReport) => <Button size="small" disabled={record.status === 'APPROVED'} onClick={() => setReviewing(record)}>核验</Button> }]} expandable={{ expandedRowRender: (record) => <Table rowKey="id" size="small" pagination={false} columns={accountColumns} dataSource={record.accountDetails ?? []} locale={{ emptyText: '该员工仍使用旧版汇总填报' }} /> }} /></Card>}
+    <Card className="panel daily-history-card" title={manager?'团队每日填报历史':'我的每日填报历史'} extra={<Button size="small" loading={historyLoading} onClick={()=>void loadHistory()}>刷新记录</Button>}><Typography.Paragraph type="secondary">每一行对应一天，历史记录只读；可以明确核对昨天及更早日期的私信次数和更新时间。</Typography.Paragraph><Table rowKey="id" loading={historyLoading} dataSource={history} pagination={{pageSize:10}} scroll={{x:1000}} columns={[{title:'填报日期',dataIndex:'date',fixed:'left',width:130,render:(value:string)=>dayjs(value).format('YYYY年M月D日')},...(manager?[{title:'成员',dataIndex:'memberName',width:120}]:[]),{title:'账号总数',dataIndex:'accountCount',width:100},{title:'正常账号',dataIndex:'activeAccounts',width:100},{title:'私信次数',dataIndex:'privateMessages',width:110,sorter:(a:DailyReport,b:DailyReport)=>a.privateMessages-b.privateMessages},{title:'内容条数',width:100,render:(_:unknown,record:DailyReport)=>(record.accountDetails??[]).reduce((sum,item)=>sum+Number(item.contentCount??0),0)},{title:'首次提交',dataIndex:'createdAt',width:170,render:(value:string)=>dayjs(value).format('M月D日 HH:mm:ss')},{title:'最后更新',dataIndex:'updatedAt',width:170,render:(value:string)=>dayjs(value).format('M月D日 HH:mm:ss')},{title:'核验状态',dataIndex:'status',width:100,render:(value:string)=><Tag color={value==='APPROVED'?'green':value==='NEEDS补充'?'red':'orange'}>{value==='APPROVED'?'已通过':value==='NEEDS补充'?'需补充':'待核验'}</Tag>}]} expandable={{expandedRowRender:(record)=><Table rowKey="id" size="small" pagination={false} columns={accountColumns} dataSource={record.accountDetails??[]}/>}}/></Card>
     <Modal title={`核验${reviewing?.memberName ?? ''}的今日数据`} open={!!reviewing} onCancel={() => setReviewing(undefined)} footer={<Space><Button onClick={() => void review('NEEDS补充')}>退回补充</Button><Button type="primary" onClick={() => void review('APPROVED')}>通过核验</Button></Space>}><Typography.Paragraph>账号：{reviewing?.accountCount ?? 0} 个　私信：{reviewing?.privateMessages ?? 0} 次　CRM新增：{reviewing?.crmLeads ?? 0}　获客率：{reviewing?.qualityRate ?? 0}%</Typography.Paragraph><Input.TextArea rows={3} value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="填写核验说明或补充要求" /></Modal>
   </div>;
 }

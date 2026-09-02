@@ -283,9 +283,9 @@ class ApiController {
     return accounts.map((account)=>({...account,privateMessages:0,contentCount:null}));
   }
   @Get('daily-reports') async listDailyReports(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
-    const actor=currentUser(id); const scoped=store.dailyReports.filter((report)=>report.date===date&&(actor.role==='SUPER_ADMIN'||report.userId===actor.id||(actor.role==='MANAGER'&&store.members.find((member)=>member.id===report.userId)?.teamId===actor.teamId)));
-    const enriched=await Promise.all(scoped.map(async(report)=>{const member=store.members.find((item)=>item.id===report.userId);const crm=await this.crm.summary({date,crmEmployeeIds:member?.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);const leads=Number(crm.values.total_customers??0);return {...report,memberName:member?.name??'已删除成员',crmLeads:leads,qualityRate:report.privateMessages?Math.round(leads/report.privateMessages*10000)/100:0};}));
-    return enriched.sort((a,b)=>a.status.localeCompare(b.status)||a.memberName.localeCompare(b.memberName));
+    const actor=currentUser(id); const scoped=store.dailyReports.filter((report)=>(date==='all'||report.date===date)&&(actor.role==='SUPER_ADMIN'||report.userId===actor.id||(actor.role==='MANAGER'&&store.members.find((member)=>member.id===report.userId)?.teamId===actor.teamId))).sort((a,b)=>b.date.localeCompare(a.date)||b.updatedAt.localeCompare(a.updatedAt)).slice(0,date==='all'?120:100);
+    const enriched=await Promise.all(scoped.map(async(report)=>{const member=store.members.find((item)=>item.id===report.userId);if(date==='all')return {...report,memberName:member?.name??'已删除成员'};const crm=await this.crm.summary({date:report.date,crmEmployeeIds:member?.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);const leads=Number(crm.values.total_customers??0);return {...report,memberName:member?.name??'已删除成员',crmLeads:leads,qualityRate:report.privateMessages?Math.round(leads/report.privateMessages*10000)/100:0};}));
+    return date==='all'?enriched:enriched.sort((a,b)=>a.status.localeCompare(b.status)||a.memberName.localeCompare(b.memberName));
   }
   @Post('daily-reports') async saveDailyReport(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
     const actor=currentUser(id); if(actor.role==='SUPER_ADMIN'||!actor.teamId)return {error:'FORBIDDEN'}; const date=String(body.date??shanghaiDate()); if(date!==shanghaiDate())return {error:'ONLY_TODAY_ALLOWED'};
