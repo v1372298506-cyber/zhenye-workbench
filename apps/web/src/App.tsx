@@ -99,7 +99,7 @@ const roleLabel = {
   MANAGER: "组长",
   SUPER_ADMIN: "超级管理员",
 };
-const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'目标与任务'},{value:'DAILY_REPORTS',label:'每日数据核验'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'指标设置'},{value:'DATA_CENTER',label:'数据中心'}];
+const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'DAILY_REPORTS',label:'每日数据核验'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
 const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_ACTIONS',label:'今日管理动作'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'}];
 const defaultManagerFeatures=['TASKS','DAILY_REPORTS','TEAM'];
 const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||(user.permissions?.length?user.permissions.includes(feature):defaultManagerFeatures.includes(feature));
@@ -275,9 +275,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [adminPerformance,setAdminPerformance]=useState<TeamPerformance>();
   const [managerDashboard,setManagerDashboard]=useState<ManagerDashboard>();
   const [myFollowUps,setMyFollowUps]=useState<ManagementFollowUp[]>([]);
-  const [submittingFollowUp,setSubmittingFollowUp]=useState<ManagementFollowUp>();
-  const [followUpSubmitSaving,setFollowUpSubmitSaving]=useState(false);
-  const [followUpSubmitForm]=Form.useForm();
   const [followUpOpen,setFollowUpOpen]=useState<{row:ManagerDashboard['rows'][number];alert?:ManagerDashboard['rows'][number]['alerts'][number];followUp?:ManagementFollowUp}>();
   const [followUpSaving,setFollowUpSaving]=useState(false);
   const [followUpForm]=Form.useForm();
@@ -352,7 +349,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   useEffect(()=>{if(data.user?.role!=='MANAGER')return;void api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dayjs().subtract(1,'day').format('YYYY-MM-DD')}`).then(setManagerDashboard);},[data.user?.role,data.user?.teamId,data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
-  const submitFollowUp=async()=>{if(!submittingFollowUp)return;const values=await followUpSubmitForm.validateFields();setFollowUpSubmitSaving(true);try{await api(`/management-follow-ups/${submittingFollowUp.id}/submit`,{method:'POST',body:JSON.stringify(values)});message.success('完成结果已提交，等待组长验收');setSubmittingFollowUp(undefined);followUpSubmitForm.resetFields();setMyFollowUps(await api<ManagementFollowUp[]>('/management-follow-ups'));}finally{setFollowUpSubmitSaving(false);}};
   const activeFollowUpDimension=followUpOpen?.followUp?.dimension??followUpOpen?.alert?.dimension;
   const openFollowUp=(row:ManagerDashboard['rows'][number])=>{const existing=row.followUps.find((item)=>item.status!=='GREEN');const alert=existing?row.alerts.find((item)=>item.dimension===existing.dimension):row.alerts[0];if(!existing&&!alert)return;setFollowUpOpen({row,alert,followUp:existing});followUpForm.setFieldsValue({dimension:existing?.dimension??alert?.dimension,targetValue:existing?.targetValue??alert?.suggestedTarget,dueAt:existing?dayjs(existing.dueAt):dayjs().add(1,'day').hour(18).minute(0).second(0),note:existing?.note??'',evidenceUrl:existing?.evidenceUrl??''});};
   const saveFollowUp=async()=>{if(!followUpOpen)return;const values=await followUpForm.validateFields();setFollowUpSaving(true);try{const path=followUpOpen.followUp?`/management-follow-ups/${followUpOpen.followUp.id}`:'/management-follow-ups';await api(path,{method:followUpOpen.followUp?'PATCH':'POST',body:JSON.stringify({...values,memberId:followUpOpen.row.memberId,dueAt:values.dueAt.toISOString()})});message.success(followUpOpen.followUp?'跟进目标已更新':'跟进记录已建立，当前为黄灯');setFollowUpOpen(undefined);const result=await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dayjs().subtract(1,'day').format('YYYY-MM-DD')}`);setManagerDashboard(result);}finally{setFollowUpSaving(false);}};
@@ -381,8 +377,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Card className="compact-core-card next-action-card"><Typography.Text type="secondary">下一步行动</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日标准动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持当前节奏，及时完成数据填报。'}</Typography.Paragraph>{nextBattleStep&&<Button type="primary" onClick={()=>runBattleAction(nextBattleStep.action)}>立即执行</Button>}</Card>
       <Card className="compact-core-card quick-entry-card"><Typography.Title level={4}>快捷入口</Typography.Title><Space wrap><Button type="primary" onClick={()=>nav('/daily-reports')}>每日数据填报</Button><Button onClick={()=>nav('/tasks')}>我的任务</Button>{data.apps.slice(0,2).map((app)=><Button key={app.id} onClick={()=>app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`)}>{app.name}</Button>)}</Space></Card>
     </div>
-    {!!myFollowUps.length&&<Card className="compact-core-card member-follow-up-card" title="我的管理跟进目标" extra={<Typography.Text type="secondary">组长与你共同确认</Typography.Text>}><div className="member-follow-up-list">{myFollowUps.slice(0,6).map((item)=><div key={item.id} className={`member-follow-up-item ${item.status.toLowerCase()}`}><Tag color={item.status==='GREEN'?'green':item.status==='RED'?'red':'gold'}>{item.status==='GREEN'?'已达成':item.status==='RED'?'已逾期':'跟进中'}</Tag><div><b>{dimensionLabel(item.dimension)}提升目标：{item.targetValue}{item.dimension==='SPEECH_QUALITY'?'%':''}</b><Typography.Text type="secondary">当前起点 {item.baselineValue}{item.dimension==='SPEECH_QUALITY'?'%':''} · 截止 {dayjs(item.dueAt).format('M月D日 HH:mm')}</Typography.Text><p>{item.note}</p>{item.submissionStatus==='PENDING'?<Tag color="blue">已提交，等待组长验收</Tag>:item.submissionStatus==='REJECTED'?<Typography.Text type="danger">已退回：{item.reviewNote}</Typography.Text>:item.status!=='GREEN'?<Button size="small" type="primary" onClick={()=>{setSubmittingFollowUp(item);followUpSubmitForm.setFieldsValue({submissionNote:'',submissionEvidenceUrl:''});}}>我已完成，提交验收</Button>:item.reviewNote?<Typography.Text type="success">{item.reviewNote}</Typography.Text>:null}</div></div>)}</div></Card>}
-    <Modal title={`提交完成 · ${submittingFollowUp?dimensionLabel(submittingFollowUp.dimension):''}`} open={!!submittingFollowUp} onCancel={()=>setSubmittingFollowUp(undefined)} onOk={()=>void submitFollowUp()} okText="提交组长验收" confirmLoading={followUpSubmitSaving}><Typography.Paragraph type="secondary">提交不会直接变绿。系统数据达到目标时会自动通过；否则由组长核对说明和证据后验收。</Typography.Paragraph><Form form={followUpSubmitForm} layout="vertical"><Form.Item label="完成说明" name="submissionNote" rules={[{required:true,message:'请说明你完成了什么'}]}><Input.TextArea rows={4} maxLength={500} showCount placeholder="例如：已完成3个账号的私信任务，并更新今日数据"/></Form.Item><Form.Item label="截图或证明链接（可选）" name="submissionEvidenceUrl"><Input placeholder="粘贴内部保存后的截图链接"/></Form.Item></Form></Modal>
+    {!!myFollowUps.filter((item)=>item.status!=='GREEN').length&&<Card className="compact-core-card member-follow-up-card"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Tag color={myFollowUps.some((item)=>item.status==='RED')?'red':'gold'}>{myFollowUps.filter((item)=>item.status!=='GREEN').length} 项管理提醒</Tag><Typography.Title level={4}>改善目标已拆成具体任务</Typography.Title><Typography.Text type="secondary">请到任务中心完成行动并提交证据；经营数据达到目标后，跟进会自动转绿。</Typography.Text></div><Button type="primary" onClick={()=>nav('/tasks')}>查看我的任务</Button></Flex></Card>}
     <Card className="compact-status-card"><Flex justify="space-between" align="center" wrap="wrap" gap={16}><div><Tag color={personalDiagnosis.level==='状态良好'?'green':'orange'}>{personalDiagnosis.level}</Tag><Typography.Title level={4}>{personalDiagnosis.title}</Typography.Title><Typography.Text type="secondary">{personalDiagnosis.detail}</Typography.Text></div><Space><Statistic title="今日有效客资" value={todayValid}/><Statistic title="今日待办" value={openAssignedTasks}/></Space></Flex></Card>
   </div>;
   if(compactRole==='MANAGER'){
@@ -722,7 +717,8 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     const member=data.members.find((item)=>item.id===assigneeId);
     const issue=searchParams.get('issue')??'今日进度未达标';
     const action=searchParams.get('action')??`完成“${issue}”对应课程和实战动作`;
-    form.setFieldsValue({title:`${issue}专项训练`,description:`系统建议：${action}。请${member?.name??'该成员'}提交执行结果、问题原因及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue});
+    const followUpId=searchParams.get('followUpId');
+    form.setFieldsValue({title:followUpId?`${issue}改善行动`:`${issue}专项训练`,description:`系统建议：${action}。请${member?.name??'该成员'}提交执行结果、问题原因及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue,followUpId});
     setOpen(true);setSearchParams({}, {replace:true});
   },[data.members,data.user?.role,form,searchParams,setSearchParams]);
   const submit = async (id: string) => {
@@ -753,9 +749,9 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {ctx}
       <Flex justify="space-between" align="center">
         <div>
-          <Typography.Title level={2}>目标与任务</Typography.Title>
+          <Typography.Title level={2}>任务中心</Typography.Title>
           <Typography.Paragraph type="secondary">
-            任务可直接完成，也可提交后由管理者验收。
+            这里只处理具体行动和验收；经营目标与异常跟进分别在目标管理、管理跟进中心查看。
           </Typography.Paragraph>
         </div>
         {data.user?.role !== "OPERATOR" && (
@@ -782,6 +778,11 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 </Typography.Text>
               </div>
             ),
+          },
+          {
+            title: "来源",
+            width: 110,
+            render: (_, record) => record.followUpId ? <Tag color="gold">管理跟进</Tag> : <Tag>日常任务</Tag>,
           },
           {
             title: "截止时间",
@@ -817,7 +818,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 {r.status === "SUBMITTED" && data.user?.role !== "OPERATOR" && (
                   <><Button type="primary" onClick={() => approve(r.id)}>验收通过</Button><Button onClick={()=>reject(r.id)}>驳回</Button></>
                 )}
-                {data.user?.role!=='OPERATOR'&&<Button danger type="text" onClick={()=>remove(r)}>删除</Button>}
+                {data.user?.role!=='OPERATOR'&&!r.followUpId&&<Button danger type="text" onClick={()=>remove(r)}>删除</Button>}
               </Space>
             ),
           },
@@ -832,6 +833,7 @@ function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       >
         <Form form={form} layout="vertical">
           <Form.Item name="diagnosisType" hidden><Input /></Form.Item>
+          <Form.Item name="followUpId" hidden><Input /></Form.Item>
           <Form.Item
             label="任务名称"
             name="title"
@@ -1675,6 +1677,7 @@ function OperationsPage() {
   </Spin></div>;
 }
 function FollowUpCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
+  const nav=useNavigate();
   const [teamId,setTeamId]=useState<string|undefined>(data.user?.role==='MANAGER'?data.user.teamId??undefined:undefined);const [memberId,setMemberId]=useState<string>();const [status,setStatus]=useState<string>();const [dimension,setDimension]=useState<string>();const [result,setResult]=useState<FollowUpCenter>();const [loading,setLoading]=useState(false);const [reviewing,setReviewing]=useState<FollowUpCenter['rows'][number]>();const [reviewNote,setReviewNote]=useState('');const [reviewSaving,setReviewSaving]=useState(false);
   const load=async()=>{setLoading(true);try{const query=new URLSearchParams();if(teamId)query.set('teamId',teamId);if(memberId)query.set('memberId',memberId);if(status)query.set('status',status);if(dimension)query.set('dimension',dimension);setResult(await api<FollowUpCenter>(`/management-follow-ups/center?${query}`));}finally{setLoading(false);}};
   useEffect(()=>{void load();},[teamId,memberId,status,dimension,data.lastUpdated]);
@@ -1683,7 +1686,7 @@ function FollowUpCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const metrics=result?.metrics;return <div className="page follow-up-center-page"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>管理跟进中心</Typography.Title><Typography.Paragraph type="secondary">统一追踪黄灯跟进、逾期红灯和达标结果，衡量组长是否及时把异常真正解决。</Typography.Paragraph></div><Button loading={loading} onClick={()=>void load()}>刷新状态</Button></Flex>
     <Row gutter={[14,14]} className="follow-up-metrics"><Col span={6}><Card><Statistic title="跟进总数" value={metrics?.total??0} suffix="条"/><Space><Tag color="gold">黄灯 {metrics?.yellow??0}</Tag><Tag color="red">红灯 {metrics?.red??0}</Tag></Space></Card></Col><Col span={6}><Card><Statistic title="红灯消除率" value={metrics?.redEliminationRate??0} suffix="%"/><Typography.Text type="secondary">曾变红后最终达标</Typography.Text></Card></Col><Col span={6}><Card><Statistic title="按时解决率" value={metrics?.onTimeResolutionRate??0} suffix="%"/><Typography.Text type="secondary">截止时间前完成目标</Typography.Text></Card></Col><Col span={6}><Card><Statistic title="平均解决时长" value={metrics?.averageResolutionHours??0} suffix="小时"/><Typography.Text type="secondary">从建立跟进到达标</Typography.Text></Card></Col></Row>
     <Card className="panel follow-up-filter-card"><Flex gap={12} wrap="wrap">{data.user?.role==='SUPER_ADMIN'&&<Select allowClear placeholder="全部团队" value={teamId} style={{minWidth:160}} options={data.teams.map((team)=>({value:team.id,label:team.name}))} onChange={(value)=>{setTeamId(value);setMemberId(undefined);}}/>}<Select allowClear placeholder="全部成员" value={memberId} style={{minWidth:160}} options={members.map((member)=>({value:member.id,label:member.name}))} onChange={setMemberId}/><Select allowClear placeholder="全部状态" value={status} style={{minWidth:140}} options={[{value:'YELLOW',label:'黄灯跟进中'},{value:'RED',label:'红灯已逾期'},{value:'GREEN',label:'绿灯已达标'}]} onChange={setStatus}/><Select allowClear placeholder="全部维度" value={dimension} style={{minWidth:140}} options={[{value:'ACCOUNT_COUNT',label:'账号数量'},{value:'PRIVATE_MESSAGES',label:'私信数量'},{value:'SPEECH_QUALITY',label:'话术效果'}]} onChange={setDimension}/></Flex></Card>
-    <Card className="panel" title="跟进记录"><Table rowKey="id" loading={loading} dataSource={result?.rows??[]} pagination={{pageSize:12}} scroll={{x:1450}} columns={[...(data.user?.role==='SUPER_ADMIN'?[{title:'团队',dataIndex:'teamName',width:120,fixed:'left' as const}]:[]),{title:'成员',dataIndex:'memberName',width:110,fixed:'left' as const},{title:'状态',dataIndex:'status',width:100,render:(value:string,item)=><Space direction="vertical" size={2}><Tag color={value==='GREEN'?'green':value==='RED'?'red':'gold'}>{value==='GREEN'?'已达标':value==='RED'?'已逾期':'跟进中'}</Tag>{item.submissionStatus==='PENDING'&&<Tag color="blue">待验收</Tag>}{item.submissionStatus==='REJECTED'&&<Tag color="orange">已退回</Tag>}</Space>},{title:'维度',dataIndex:'dimension',width:110,render:label},{title:'起点 → 目标',width:150,render:(_:unknown,item:FollowUpCenter['rows'][number])=>`${item.baselineValue}${unit(item.dimension)} → ${item.targetValue}${unit(item.dimension)}`},{title:'团队基准',dataIndex:'benchmarkValue',width:110,render:(value:number,item)=>`${value}${unit(item.dimension)}`},{title:'跟进说明',dataIndex:'note',width:220,ellipsis:true},{title:'负责人',dataIndex:'managerName',width:110},{title:'建立时间',dataIndex:'createdAt',width:145,render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'截止时间',dataIndex:'dueAt',width:145,render:(value:string,item)=> <Typography.Text type={item.status==='RED'?'danger':undefined}>{dayjs(value).format('M月D日 HH:mm')}</Typography.Text>},{title:'结果',width:150,render:(_:unknown,item)=><span>{item.status==='GREEN'?`用时 ${Math.max(.1,Math.round(dayjs(item.resolvedAt).diff(dayjs(item.createdAt),'minute')/6)/10)} 小时`:item.status==='RED'?`逾期 ${Math.max(1,dayjs().diff(dayjs(item.dueAt),'hour'))} 小时`:'等待数据达标'}</span>},{title:'操作',width:120,fixed:'right',render:(_:unknown,item)=>item.submissionStatus==='PENDING'&&data.user?.role==='MANAGER'?<Button type="primary" size="small" onClick={()=>{setReviewing(item);setReviewNote('');}}>验收结果</Button>:item.submissionStatus==='APPROVED'||item.submissionStatus==='AUTO_APPROVED'?<Tag color="green">已验收</Tag>:'—'}]} expandable={{expandedRowRender:(item)=><div className="follow-up-detail"><Typography.Paragraph><b>跟进动作：</b>{item.note}</Typography.Paragraph>{item.submissionNote&&<Typography.Paragraph><b>组员完成说明：</b>{item.submissionNote} {item.submissionEvidenceUrl&&<a href={item.submissionEvidenceUrl} target="_blank" rel="noreferrer">查看证明</a>}</Typography.Paragraph>}{item.reviewNote&&<Typography.Paragraph><b>验收意见：</b>{item.reviewNote}</Typography.Paragraph>}<Timeline items={[{color:'gold',children:`${dayjs(item.createdAt).format('YYYY年M月D日 HH:mm')} 建立黄灯跟进`},...(item.redAt?[{color:'red',children:`${dayjs(item.redAt).format('YYYY年M月D日 HH:mm')} 超期转为红灯`}]:[]),...(item.submittedAt?[{color:'blue',children:`${dayjs(item.submittedAt).format('YYYY年M月D日 HH:mm')} 组员提交完成结果`}]:[]),...(item.reviewedAt?[{color:item.submissionStatus==='REJECTED'?'orange':'green',children:`${dayjs(item.reviewedAt).format('YYYY年M月D日 HH:mm')} ${item.submissionStatus==='REJECTED'?'组长退回补充':'验收通过'}`}]:[]),...(item.resolvedAt?[{color:'green',children:`${dayjs(item.resolvedAt).format('YYYY年M月D日 HH:mm')} 跟进目标闭环`}]:[])]}/></div>}}/></Card>
+    <Card className="panel" title="跟进记录"><Table rowKey="id" loading={loading} dataSource={result?.rows??[]} pagination={{pageSize:12}} scroll={{x:1450}} columns={[...(data.user?.role==='SUPER_ADMIN'?[{title:'团队',dataIndex:'teamName',width:120,fixed:'left' as const}]:[]),{title:'成员',dataIndex:'memberName',width:110,fixed:'left' as const},{title:'状态',dataIndex:'status',width:100,render:(value:string,item)=><Space direction="vertical" size={2}><Tag color={value==='GREEN'?'green':value==='RED'?'red':'gold'}>{value==='GREEN'?'已达标':value==='RED'?'已逾期':'跟进中'}</Tag>{item.submissionStatus==='PENDING'&&<Tag color="blue">旧流程待验收</Tag>}</Space>},{title:'维度',dataIndex:'dimension',width:110,render:label},{title:'起点 → 目标',width:150,render:(_:unknown,item:FollowUpCenter['rows'][number])=>`${item.baselineValue}${unit(item.dimension)} → ${item.targetValue}${unit(item.dimension)}`},{title:'团队基准',dataIndex:'benchmarkValue',width:110,render:(value:number,item)=>`${value}${unit(item.dimension)}`},{title:'行动任务',width:110,render:(_:unknown,item)=><Tag color={item.tasks.some((task)=>task.status!=='DONE')?'blue':'green'}>{item.tasks.filter((task)=>task.status==='DONE').length}/{item.tasks.length} 完成</Tag>},{title:'跟进说明',dataIndex:'note',width:220,ellipsis:true},{title:'负责人',dataIndex:'managerName',width:110},{title:'建立时间',dataIndex:'createdAt',width:145,render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'截止时间',dataIndex:'dueAt',width:145,render:(value:string,item)=> <Typography.Text type={item.status==='RED'?'danger':undefined}>{dayjs(value).format('M月D日 HH:mm')}</Typography.Text>},{title:'结果',width:150,render:(_:unknown,item)=><span>{item.status==='GREEN'?`用时 ${Math.max(.1,Math.round(dayjs(item.resolvedAt).diff(dayjs(item.createdAt),'minute')/6)/10)} 小时`:item.status==='RED'?`逾期 ${Math.max(1,dayjs().diff(dayjs(item.dueAt),'hour'))} 小时`:'等待经营数据达标'}</span>},{title:'操作',width:150,fixed:'right',render:(_:unknown,item)=>item.submissionStatus==='PENDING'&&data.user?.role==='MANAGER'?<Button type="primary" size="small" onClick={()=>{setReviewing(item);setReviewNote('');}}>处理旧验收</Button>:item.status!=='GREEN'?<Button size="small" onClick={()=>nav(`/tasks?assigneeId=${item.memberId}&followUpId=${item.id}&issue=${encodeURIComponent(label(item.dimension))}&action=${encodeURIComponent(item.note)}`)}>追加任务</Button>:<Tag color="green">已闭环</Tag>}]} expandable={{expandedRowRender:(item)=><div className="follow-up-detail"><Typography.Paragraph><b>改善目标：</b>{item.note}</Typography.Paragraph><Typography.Paragraph type="secondary">行动任务完成只代表动作已执行；经营数据达到目标后，本条跟进才会转绿。</Typography.Paragraph>{item.tasks.length?<Table size="small" rowKey="id" pagination={false} dataSource={item.tasks} columns={[{title:'行动任务',dataIndex:'title'},{title:'截止时间',dataIndex:'dueAt',render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'状态',dataIndex:'status',render:(value:string)=><Tag color={value==='DONE'?'green':value==='SUBMITTED'?'blue':'orange'}>{value==='DONE'?'已完成':value==='SUBMITTED'?'待验收':value==='REJECTED'?'已驳回':'待执行'}</Tag>}]} />:<Typography.Text type="secondary">暂无关联任务</Typography.Text>}<Timeline items={[{color:'gold',children:`${dayjs(item.createdAt).format('YYYY年M月D日 HH:mm')} 建立黄灯跟进并生成行动任务`},...(item.redAt?[{color:'red',children:`${dayjs(item.redAt).format('YYYY年M月D日 HH:mm')} 超期转为红灯`}]:[]),...(item.resolvedAt?[{color:'green',children:`${dayjs(item.resolvedAt).format('YYYY年M月D日 HH:mm')} 经营数据达标，跟进闭环`}]:[])]}/></div>}}/></Card>
     <Modal title={`验收${reviewing?.memberName??''}的完成结果`} open={!!reviewing} onCancel={()=>setReviewing(undefined)} footer={<Space><Button loading={reviewSaving} onClick={()=>void review(false)}>退回补充</Button><Button type="primary" loading={reviewSaving} onClick={()=>void review(true)}>通过并转绿</Button></Space>}><Typography.Paragraph><b>目标：</b>{reviewing&&`${label(reviewing.dimension)} ${reviewing.baselineValue}${unit(reviewing.dimension)} → ${reviewing.targetValue}${unit(reviewing.dimension)}`}</Typography.Paragraph><Typography.Paragraph><b>完成说明：</b>{reviewing?.submissionNote}</Typography.Paragraph>{reviewing?.submissionEvidenceUrl&&<Typography.Paragraph><a href={reviewing.submissionEvidenceUrl} target="_blank" rel="noreferrer">查看组员提交的证明</a></Typography.Paragraph>}<Input.TextArea rows={4} value={reviewNote} onChange={(event)=>setReviewNote(event.target.value)} placeholder="通过时可填写确认说明；退回时必须填写需要补充的内容"/></Modal>
   </div>;
 }
@@ -1727,13 +1730,13 @@ export default function App() {
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: data.user?.role==='SUPER_ADMIN'?"学习内容":"学习地图" }]:[]),
-      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "目标与任务" }]:[]),
+      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
       { key: "/daily-reports", icon: <MessageOutlined />, label: data.user?.role==='OPERATOR'?'每日数据填报':'数据核验' },
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
-            ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "指标设置" }]:[]),
+            ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
             ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
           ]
         : []),

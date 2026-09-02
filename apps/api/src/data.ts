@@ -43,7 +43,7 @@ export const learningModules = [
   { id:'learn-3', stage:'沟通进阶', title:'识别有效需求并推进派单', description:'使用聊天辅助完成需求判断和下一步邀约。', content:'把客户问题和沟通背景输入聊天辅助，选择符合实际情况的话术。确认项目意向后及时在CRM完成记录。', appId:'chat-helper', teamIds:[] as string[], sort:3, enabled:true,assessmentType:'REVIEW',passStandard:'提交一段真实或脱敏案例，能够识别需求并给出下一步推进方案' },
 ];
 export const learningProgress: Array<{id:string;userId:string;moduleId:string;completedAt:string}> = [];
-export const tasks: Array<{id:string;title:string;description:string;assigneeId:string;creatorId:string;teamId:string|null;dueAt:string;requiresApproval:boolean;status:TaskStatus;submittedAt?:string;completedAt?:string;diagnosisType?:string;baselineMetric?:string;baselineValue?:number;baselineAt?:string}> = [
+export const tasks: Array<{id:string;title:string;description:string;assigneeId:string;creatorId:string;teamId:string|null;dueAt:string;requiresApproval:boolean;status:TaskStatus;submittedAt?:string;completedAt?:string;followUpId?:string|null;diagnosisType?:string;baselineMetric?:string;baselineValue?:number;baselineAt?:string}> = [
   { id: 't1', title: '完成今日30个有效触达', description: '完成后填写获客记录', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-25T18:00:00+08:00', requiresApproval: false, status: 'TODO' },
   { id: 't2', title: '复盘本周未成交客户', description: '提交3个典型案例供组长验收', assigneeId: 'u-operator', creatorId: 'u-manager', teamId: 'team-1', dueAt: '2026-08-26T18:00:00+08:00', requiresApproval: true, status: 'TODO' },
 ];
