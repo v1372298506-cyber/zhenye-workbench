@@ -200,14 +200,14 @@ def query(body: Query, authorization: str | None = Header(default=None)):
       SELECT countDistinct(d.customer_id) AS dispatch_customers
       FROM ods.customer_dispatch d
       INNER JOIN ods.customer c ON c.id = d.customer_id
-      WHERE d.del_flag = 0 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
-        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
+        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     ),
     deal_metrics AS (
       SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount,
         countDistinct(d.id) AS deal_orders,
-        uniqExactIf(d.customer_id, c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
-          AND d.customer_id IN (SELECT customer_id FROM ods.customer_dispatch WHERE del_flag=0)) AS dispatch_deal_customers
+        uniqExactIf(d.customer_id, d.customer_id IN (SELECT customer_id FROM ods.customer_dispatch
+          WHERE tenant_id=1 AND del_flag=0 AND create_time >= {start:DateTime} AND create_time <= {end:DateTime})) AS dispatch_deal_customers
       FROM ods.customer_deal d
       INNER JOIN ods.customer c ON c.id = d.customer_id
       WHERE d.tenant_id = 1 AND d.del_flag = 0 AND d.deal_status != 2 AND d.transaction_type != 0
@@ -254,7 +254,6 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       )
     ), scoped_customers AS (
       SELECT c.id AS customer_id FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
-        AND c.create_time >= {{start:DateTime}} AND c.create_time <= {{end:DateTime}}
     ), dispatch_rows AS (
       SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time, di.id AS item_id,
         if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) project_name
@@ -264,6 +263,7 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
       LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
       WHERE d.tenant_id=1 AND d.del_flag=0
+        AND d.create_time >= {{start:DateTime}} AND d.create_time <= {{end:DateTime}}
     ), first_dispatch AS (
       SELECT customer_id, argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
       FROM dispatch_rows GROUP BY customer_id

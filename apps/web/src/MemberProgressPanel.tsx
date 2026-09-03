@@ -51,7 +51,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved}:{month:
     <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>团队合计 · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
     <p className="goal-board-note">{range[0]} 至 {range[1]} · 汇总本组在职、启用的组员及组长，不随搜索筛选变化。录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
     {rates(totalValues)}
-    <p className="goal-board-note">有效率＝有效/录入；派单率＝派单/录入；派单成交率＝所选时段录入且已派单客户中、该时段已成交人数/派单人数；平均每单金额＝该时段成交金额/成交单量。分母为零显示 —。派单目标选填。</p>
+    <p className="goal-board-note">派单人数按所选时段实际派单、客户去重，包含以前录入的客户。有效率＝有效/录入；派单率＝本期派单/本期录入，跨期客户可能使其超过100%；派单成交率＝本期派单且本期成交人数/本期派单人数。平均每单金额＝本期成交金额/成交单量。分母为零显示 —，派单目标选填。</p>
     {error&&<Alert type="error" showIcon message={`数据加载失败：${error}`}/>}
     <Table rowKey="id" loading={busy} dataSource={visible} pagination={{pageSize:10,hideOnSinglePage:true}} scroll={{x:1470}} columns={[
       {title:'组员',width:140,fixed:'left',render:(_,r)=><div className="goal-member"><div><b>{r.name} {r.role==='MANAGER'&&<Tag color="purple">组长</Tag>}</b><small>{r.username}</small></div></div>},
