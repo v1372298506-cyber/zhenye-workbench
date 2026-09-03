@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { canReadGoal } from './goal-access';
+import { canReadGoal, canWriteGoal } from './goal-access';
 import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
@@ -236,13 +236,16 @@ class ApiController {
     Object.assign(metric, { ...body, id: metric.id, code: metric.code }); await store.save(); await this.audit(id,'METRIC_UPDATE','METRIC',metric.id,{code:metric.code,name:metric.name,enabled:metric.enabled}); return metric;
   }
   @Post('admin/goals') async createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
-    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const actor=currentUser(id);
+    if (actor.role === 'OPERATOR') return { error: 'FORBIDDEN' };
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.month))) return {error:'INVALID_MONTH'};
     const scope=body.scope === 'TEAM' ? 'TEAM' : 'USER';
     const targetIds:string[]=Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(scope==='TEAM'?body.teamId:body.userId)].filter(Boolean);
     const metricTargets:Array<{metricCode:string;target:number}>=Array.isArray(body.metricTargets) ? body.metricTargets : [{metricCode:String(body.metricCode),target:Number(body.target)}];
     if (!targetIds.length || !metricTargets.length || metricTargets.some((item)=>!store.metrics.some((metric)=>metric.code===item.metricCode)||!Number.isFinite(Number(item.target))||Number(item.target)<0)) return { error:'INVALID_GOAL_BATCH' };
     const allowedIds=new Set(scope==='TEAM'?store.teams.map((team)=>team.id):store.members.filter((member)=>member.active).map((member)=>member.id));
     if (targetIds.some((targetId)=>!allowedIds.has(targetId))) return { error:'INVALID_GOAL_TARGET' };
+    if(targetIds.some(targetId=>!canWriteGoal(actor,scope,targetId,store.members)))return {error:'OUTSIDE_SCOPE'};
     const results:any[]=[];
     for (const targetId of targetIds) for (const item of metricTargets) {
       const existing=store.goals.find((goal)=>goal.month===String(body.month)&&goal.scope===scope&&goal.metricCode===item.metricCode&&(scope==='TEAM'?goal.teamId===targetId:goal.userId===targetId));
@@ -338,6 +341,20 @@ class ApiController {
     const goals=store.brandGoals.filter((goal)=>goal.month===startDate.slice(0,7)&&goal.brand===brand);
     const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
     return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
+  }
+  @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string) {
+    const actor=currentUser(id);
+    if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
+    if(!teamId||!store.teams.some((team)=>team.id===teamId))return {error:'INVALID_TEAM'};
+    const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value??'')&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
+    if(!validDate(startDate)||!validDate(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
+    const members=store.members.filter((member)=>member.teamId===teamId&&member.role==='OPERATOR'&&member.active&&member.employmentStatus!=='LEFT');
+    const rows=await Promise.all(members.map(async(member)=>{
+      const result=await this.crm.summary({startDate,endDate,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},4);
+      return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,bound:!!member.crmEmployeeId};
+    }));
+    return {teamId,startDate,endDate,rows};
   }
   @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};

@@ -1,0 +1,58 @@
+import { useEffect, useState } from 'react';
+import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message } from 'antd';
+import dayjs from 'dayjs';
+import { api } from './api';
+import type { Goal, Summary, User } from './types';
+import { goalProgress, monthPace, paceLabels } from './goal-progress';
+
+const metrics=[{code:'total_customers',name:'录入客户',unit:'人'},{code:'valid_leads',name:'有效客资',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}];
+type Result={teamId:string;startDate:string;endDate:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];bound:boolean}>};
+const fmt=(value:number|undefined)=>value===undefined?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+const today=()=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
+
+export function MemberProgressPanel({month,teamId,members,goals,onSaved}:{month:string;teamId:string;members:User[];goals:Goal[];onSaved:()=>Promise<unknown>}) {
+  const [range,setRange]=useState<[string,string]>([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]);
+  const [result,setResult]=useState<Result>();const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+  const [query,setQuery]=useState('');const [filter,setFilter]=useState('ALL');const [open,setOpen]=useState(false);const [saving,setSaving]=useState(false);
+  const [form]=Form.useForm();const [msg,context]=message.useMessage();
+  const operators=members.filter(m=>m.teamId===teamId&&m.role==='OPERATOR'&&m.active&&m.employmentStatus!=='LEFT');
+  useEffect(()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]),[month]);
+  useEffect(()=>{let live=true;setBusy(true);setError('');setResult(undefined);
+    api<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}`).then(value=>{if(live)setResult(value);}).catch(e=>{if(live)setError(e.message);}).finally(()=>{if(live)setBusy(false);});
+    return()=>{live=false;};
+  },[teamId,range[0],range[1]]);
+  const goalMonth=range[0].slice(0,7);
+  const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
+  const pace=monthPace(goalMonth);
+  const current=result?.teamId===teamId&&result.startDate===range[0]&&result.endDate===range[1]?result:undefined;
+  const rows=operators.map(member=>{
+    const data=current?.rows.find(r=>r.memberId===member.id);
+    const reliable=!!data?.bound&&data.syncStatus==='SUCCESS';
+    const items=metrics.slice(1).map(metric=>goalProgress(data?.values[metric.code],isMonth?goals.find(g=>g.scope==='USER'&&g.userId===member.id&&g.month===goalMonth&&g.metricCode===metric.code)?.target:undefined,pace.percent,reliable));
+    const state=!reliable?'UNAVAILABLE':!isMonth?'RANGE':items.some(i=>i.state==='BEHIND')?'BEHIND':items.some(i=>i.state==='UNSET')?'UNSET':items.every(i=>i.state==='DONE')?'DONE':'ON_TRACK';
+    return {id:member.id,name:member.name,username:member.username,values:data?.values,items,state,reliable};
+  });
+  const visible=rows.filter(r=>(!query||`${r.name} ${r.username}`.toLowerCase().includes(query.toLowerCase()))&&(filter==='ALL'||r.state===filter));
+  const complete=!!current&&rows.every(r=>r.reliable);
+  const startEdit=(id?:string)=>{const ids=id?[id]:operators.map(m=>m.id);form.setFieldsValue({month:dayjs(`${goalMonth}-01`),targetIds:ids,...Object.fromEntries(metrics.slice(1).map(m=>[m.code,id?goals.find(g=>g.userId===id&&g.month===goalMonth&&g.metricCode===m.code)?.target:undefined]))});setOpen(true);};
+  const save=async()=>{
+    let values;try{values=await form.validateFields();}catch{return;}
+    const metricTargets=metrics.slice(1).filter(m=>values[m.code]!==undefined&&values[m.code]!==null).map(m=>({metricCode:m.code,target:values[m.code]}));
+    if(!metricTargets.length){msg.warning('请至少填写一项目标');return;}
+    setSaving(true);try{await api('/admin/goals',{method:'POST',body:JSON.stringify({scope:'USER',month:values.month.format('YYYY-MM'),targetIds:values.targetIds,metricTargets})});setOpen(false);msg.success('目标已保存');await onSaved();}catch(e){msg.error(e instanceof Error?e.message:'保存失败');}finally{setSaving(false);}
+  };
+  return <Card className="member-goals-panel">{context}
+    <div className="member-goals-heading"><div><span className="goal-section-kicker">MEMBER PROGRESS</span><h3>组员目标与进度 <small>{operators.length} 人</small></h3><p>{isMonth?'整月实际 / 月目标，按北京时间判断进度。':'当前展示所选日期的实际数据，不与整月目标比较。'}</p></div><Button type="primary" onClick={()=>startEdit()} disabled={!operators.length}>设置组员目标</Button></div>
+    <div className="member-period-toolbar"><Space wrap><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>所选月份</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} format="YYYY年MM月DD日" value={[dayjs(range[0]),dayjs(range[1])]} onChange={v=>{if(v?.[0]&&v[1])setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')]);}}/></Space><Space><Input allowClear placeholder="搜索组员 / 账号" value={query} onChange={e=>setQuery(e.target.value)}/><Select style={{width:130}} value={filter} onChange={setFilter} options={[{value:'ALL',label:'全部组员'},{value:'BEHIND',label:'存在落后'},{value:'UNSET',label:'目标未齐'},{value:'DONE',label:'全部达标'},{value:'UNAVAILABLE',label:'数据待核验'}]}/></Space></div>
+    <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>组员合计 · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
+    <p className="goal-board-note">{range[0]} 至 {range[1]} · 汇总本组在职、启用的全部业务专员，不含组长，不随搜索筛选变化。录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
+    {error&&<Alert type="error" showIcon message={`数据加载失败：${error}`}/>}
+    <Table rowKey="id" loading={busy} dataSource={visible} pagination={{pageSize:10,hideOnSinglePage:true}} scroll={{x:1150}} columns={[
+      {title:'组员',width:140,fixed:'left',render:(_,r)=><div className="goal-member"><div><b>{r.name}</b><small>{r.username}</small></div></div>},
+      {title:'录入客户 · 人',width:140,sorter:(a,b)=>(a.values?.total_customers??-1)-(b.values?.total_customers??-1),render:(_,r)=><b>{fmt(r.values?.total_customers)}</b>},
+      ...metrics.slice(1).map((m,i)=>({title:`${m.name} · ${m.unit}`,width:235,sorter:(a:typeof rows[number],b:typeof rows[number])=>isMonth?(a.items[i].percent??-1)-(b.items[i].percent??-1):(a.values?.[m.code]??-1)-(b.values?.[m.code]??-1),render:(_:unknown,r:typeof rows[number])=>{const item=r.items[i];return <div className="goal-member-metric"><div><b>{fmt(item.current)}{isMonth&&<small> / {fmt(item.target)}</small>}</b>{isMonth&&<strong>{item.percent===undefined?'—':`${item.percent.toFixed(1)}%`}</strong>}</div>{isMonth&&<><div className="goal-pace-track"><span style={{width:`${Math.min(100,item.percent??0)}%`,background:item.state==='BEHIND'?'#dd716d':'#7361e8'}}/>{item.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><span className={`goal-cell-status ${item.state.toLowerCase()}`}>{paceLabels[item.state].label}</span></>}</div>;}})),
+      {title:'状态 / 操作',width:150,render:(_,r)=><Space direction="vertical"><Tag color={r.state==='BEHIND'?'red':r.state==='DONE'?'green':'default'}>{r.state==='RANGE'?'所选时段实际':r.state==='UNSET'?'目标未齐':paceLabels[r.state as keyof typeof paceLabels].label}</Tag><Button size="small" onClick={()=>startEdit(r.id)}>设置目标</Button></Space>},
+    ]}/>
+    <Modal title="设置组员月目标" open={open} confirmLoading={saving} onCancel={()=>setOpen(false)} onOk={save} okText="保存目标"><Form form={form} layout="vertical"><Form.Item name="month" label="目标月份" rules={[{required:true}]}><DatePicker picker="month" format="YYYY年MM月"/></Form.Item><Form.Item name="targetIds" label="选择组员（可多选）" rules={[{required:true}]}><Select mode="multiple" options={operators.map(m=>({value:m.id,label:m.name}))}/></Form.Item>{metrics.slice(1).map(m=><Form.Item key={m.code} name={m.code} label={`${m.name}目标（${m.unit}）`}><InputNumber min={0} precision={m.code==='gmv'?2:0} style={{width:'100%'}} placeholder="留空则保留原目标"/></Form.Item>)}<p>批量设置时，每位选中组员使用相同目标值；留空的指标保持不变。</p></Form></Modal>
+  </Card>;
+}
