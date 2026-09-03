@@ -268,35 +268,47 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       SELECT customer_id, argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
       FROM dispatch_rows GROUP BY customer_id
     ), valid_deals AS (
-      SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount
+      SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount,
+        if(linked.dispatch_id=0 OR de.deal_date IS NULL OR toDate(de.deal_date)<toDate(linked.dispatch_time),
+          CAST(NULL AS Nullable(Int64)),dateDiff('day',toDate(linked.dispatch_time),toDate(de.deal_date))) AS cycle_days
       FROM ods.customer_deal de INNER JOIN ods.customer dc ON dc.id=de.customer_id
+      LEFT JOIN (SELECT id AS dispatch_id,min(create_time) AS dispatch_time FROM ods.customer_dispatch
+        WHERE tenant_id=1 AND del_flag=0 GROUP BY id) linked ON linked.dispatch_id=de.dispatch_id
       WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
         AND dc.tenant_id=1 AND dc.del_flag=0 AND dc.customer_type!=6 AND __DEAL_CHANNEL_FILTER__
         AND de.create_time >= {{start:DateTime}} AND de.create_time <= {{end:DateTime}}
     )
     """.replace("__DEAL_CHANNEL_FILTER__", deal_channel_filter)
-    overview = client().query(common + "SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount) FROM valid_deals", parameters=params).first_row or (0,0,0)
+    overview = client().query(common + """SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount),
+      avg(cycle_days),count(cycle_days),countIf(cycle_days<=7),countIf(cycle_days>7 AND cycle_days<=30),countIf(cycle_days>30)
+      FROM valid_deals""", parameters=params).first_row or (0,0,0,None,0,0,0,0)
     project_rows = client().query(common + """
       SELECT fd.dispatch_project,uniqExact(fd.customer_id) dispatch_customers,
-        uniqExactIf(vd.customer_id,vd.deal_id!=0) deal_customers,uniqExactIf(vd.deal_id,vd.deal_id!=0) deal_orders,sum(vd.amount) gmv
+        uniqExactIf(vd.customer_id,vd.deal_id!=0) deal_customers,uniqExactIf(vd.deal_id,vd.deal_id!=0) deal_orders,sum(vd.amount) gmv,
+        avgIf(vd.cycle_days,vd.deal_id!=0),countIf(vd.deal_id!=0 AND vd.cycle_days IS NOT NULL)
       FROM first_dispatch fd LEFT JOIN valid_deals vd ON vd.customer_id=fd.customer_id
       GROUP BY fd.dispatch_project ORDER BY dispatch_customers DESC
     """, parameters=params).result_rows
     total_dispatch = sum(int(row[1] or 0) for row in project_rows)
-    dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0)} for row in project_rows]
+    dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0),"cycle_days":round(float(row[5]),1) if row[6] else None,"cycle_samples":int(row[6])} for row in project_rows]
     deal_rows = client().query(common + """
+      , project_orders AS (
       SELECT if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) deal_project,
-        uniqExact(vd.deal_id) deal_orders,uniqExact(vd.customer_id) deal_customers,sum(toFloat64(di.amount)) gmv
+        vd.deal_id,vd.customer_id,any(vd.cycle_days) cycle_days,sum(toFloat64(di.amount)) gmv
       FROM valid_deals vd
       INNER JOIN ods.customer_deal_item di ON di.deal_id=vd.deal_id AND di.tenant_id=1 AND di.del_flag=0
       LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
       LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
-      GROUP BY deal_project ORDER BY deal_orders DESC
+      GROUP BY deal_project,vd.deal_id,vd.customer_id
+      ) SELECT deal_project,uniqExact(deal_id),uniqExact(customer_id),sum(gmv),avg(cycle_days),count(cycle_days)
+      FROM project_orders GROUP BY deal_project ORDER BY uniqExact(deal_id) DESC
     """, parameters=params).result_rows
     orders, customers, gmv = int(overview[0] or 0), int(overview[1] or 0), float(overview[2] or 0)
     return {"deal_orders":orders,"deal_customers":customers,"gmv":gmv,"average_order_value":round(gmv/orders,2) if orders else 0,
+      "cycle_days":round(float(overview[3]),1) if overview[4] else None,"cycle_samples":int(overview[4]),
+      "cycle_buckets":[int(overview[5]),int(overview[6]),int(overview[7])],
       "dispatch_projects":dispatch_projects,
-      "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0)} for row in deal_rows]}
+      "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0),"cycle_days":round(float(row[4]),1) if row[5] else None,"cycle_samples":int(row[5])} for row in deal_rows]}
 
 
 @app.post("/v1/recent-deals")

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { canReadGoal, canWriteGoal } from './goal-access';
 import { conversionSample, teamConversion, memberLight, followUpAchieved } from './dashboard-status';
+import { salesPeriod } from './sales-period';
 import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
@@ -342,6 +343,37 @@ class ApiController {
     const goals=store.brandGoals.filter((goal)=>goal.month===startDate.slice(0,7)&&goal.brand===brand);
     const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
     return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
+  }
+  @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview') {
+    const actor=currentUser(id);
+    if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
+    if(!teamId||!store.teams.some(team=>team.id===teamId))return {error:'INVALID_TEAM'};
+    if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
+    let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
+    if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
+    const members=store.members.filter(member=>member.teamId===teamId&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN');
+    const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+    if(!ids.length)return {error:'CRM_BINDING_REQUIRED'};
+    const scope={brand:brand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
+    try {
+      if(section!=='members'){
+        const current=await this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids});
+        const previous=await this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids});
+        return {teamId,brand,...period,current,previous,updatedAt:new Date().toISOString()};
+      }
+      const contributions=[];
+      // Member contribution is loaded only when requested; queries are serialized.
+      for(let offset=0;offset<members.length;offset+=1){
+        const batch=await Promise.all(members.slice(offset,offset+1).map(async member=>{
+          if(!member.crmEmployeeId)return {id:member.id,name:member.name,role:member.role,status:'UNBOUND',current:null,previous:null};
+          const now=await this.crm.summary({...scope,startDate,endDate,crmEmployeeIds:[member.crmEmployeeId]},1);
+          const before=await this.crm.summary({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:[member.crmEmployeeId]},1);
+          return {id:member.id,name:member.name,role:member.role,status:now.syncStatus==='SUCCESS'&&!now.warning?'SUCCESS':'UNAVAILABLE',previousStatus:before.syncStatus==='SUCCESS'&&!before.warning?'SUCCESS':'UNAVAILABLE',current:now.values,previous:before.values};
+        }));contributions.push(...batch);
+      }
+      return {members:contributions};
+    }catch{return {error:'CRM_QUERY_FAILED'};}
   }
   @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string) {
     const actor=currentUser(id);

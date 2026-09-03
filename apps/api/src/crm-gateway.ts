@@ -8,7 +8,8 @@ export type MetricSummary = {
   values: Record<string, number>;
   warning?: string;
 };
-export type DeepDive = { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<{name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<{name:string;deal_orders:number;deal_customers:number;gmv:number}> };
+export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
+export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:Array<CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number}>; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}> };
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
