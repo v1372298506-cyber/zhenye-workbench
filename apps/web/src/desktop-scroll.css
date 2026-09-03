@@ -1,0 +1,27 @@
+/* Only repeatable content scrolls. Headers, filters and action buttons stay outside. */
+@media (min-width:1024px) {
+  .bounded-data-table .ant-table-body,
+  .desktop-scroll-list,
+  .daily-account-scroll,
+  .battle-list,
+  .management-standard-list,
+  .ant-modal-body {
+    scrollbar-width:thin;
+    scrollbar-color:#c3bbdf #f6f5fa;
+    overscroll-behavior-y:contain;
+  }
+  .desktop-scroll-list {
+    max-height:min(540px, 60vh);
+    overflow-y:auto;
+    overflow-x:hidden;
+    scrollbar-gutter:stable;
+    align-content:start;
+    padding:4px 8px 12px;
+  }
+  .desktop-scroll-list:focus-visible { outline:2px solid #8674e6; outline-offset:3px; }
+  .battle-list,.management-standard-list { max-height:min(440px, 52vh); overflow-y:auto; padding-right:8px; }
+  .daily-account-scroll { max-height:min(520px, 58vh); }
+  .ant-modal-body { max-height:calc(85vh - 150px); overflow-y:auto; padding-right:6px; }
+  .bounded-data-table .ant-table-body { scrollbar-gutter:stable; }
+  .bounded-data-table .ant-table-pagination { margin-bottom:4px; }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message } from 'antd';
+import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
+import { BoundedTable as Table } from './BoundedTable';
 import dayjs from 'dayjs';
 import { api } from './api';
 import type { Goal, Summary, User } from './types';
