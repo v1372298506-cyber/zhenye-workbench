@@ -294,7 +294,7 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
     deal_rows = client().query(common + """
       , project_orders AS (
       SELECT if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) deal_project,
-        vd.deal_id,vd.customer_id,any(vd.cycle_days) cycle_days,sum(toFloat64(di.amount)) gmv
+        vd.deal_id AS deal_id,vd.customer_id AS customer_id,any(vd.cycle_days) cycle_days,sum(toFloat64(di.amount)) gmv
       FROM valid_deals vd
       INNER JOIN ods.customer_deal_item di ON di.deal_id=vd.deal_id AND di.tenant_id=1 AND di.del_flag=0
       LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
