@@ -172,7 +172,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     if employee_ids and not channel_ids:
         return {"rows": [{
             "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0,
-            "deal_customers": 0, "deal_amount": 0,
+            "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0,
             "warning": "CRM员工ID尚未关联任何渠道",
         }]}
     brand = values.get("brand", "ZHENYAN")
@@ -204,24 +204,29 @@ def query(body: Query, authorization: str | None = Header(default=None)):
         AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
     ),
     deal_metrics AS (
-      SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount
+      SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount,
+        countDistinct(d.id) AS deal_orders,
+        uniqExactIf(d.customer_id, c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+          AND d.customer_id IN (SELECT customer_id FROM ods.customer_dispatch WHERE del_flag=0)) AS dispatch_deal_customers
       FROM ods.customer_deal d
       INNER JOIN ods.customer c ON c.id = d.customer_id
       WHERE d.tenant_id = 1 AND d.del_flag = 0 AND d.deal_status != 2 AND d.transaction_type != 0
         AND c.del_flag = 0 AND c.customer_type != 6 AND __CUSTOMER_CHANNEL_FILTER__
         AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     )
-    SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount
+    SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount, deal_orders, dispatch_deal_customers
     FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN deal_metrics
     """.replace("__CHANNEL_FILTER__", channel_filter).replace("__CUSTOMER_CHANNEL_FILTER__", customer_channel_filter)
     result = client().query(sql, parameters=params)
-    row = result.first_row or (0, 0, 0, 0, 0)
+    row = result.first_row or (0, 0, 0, 0, 0, 0, 0)
     return {"rows": [{
         "total_customers": int(row[0] or 0),
         "valid_customers": int(row[1] or 0),
         "dispatch_customers": int(row[2] or 0),
         "deal_customers": int(row[3] or 0),
         "deal_amount": float(row[4] or 0),
+        "deal_orders": int(row[5] or 0),
+        "dispatch_deal_customers": int(row[6] or 0),
     }]}
 
 

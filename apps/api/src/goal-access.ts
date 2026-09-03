@@ -4,7 +4,7 @@ type GoalRef = { scope: string; userId: string | null; teamId: string | null };
 export function canWriteGoal(actor: Actor, scope:string, targetId:string, members:Array<{id:string;teamId:string|null;role:string;active:boolean;employmentStatus?:string}>) {
   if(actor.role==='SUPER_ADMIN')return true;
   if(actor.role!=='MANAGER'||!actor.teamId)return false;
-  return scope==='TEAM'?targetId===actor.teamId:members.some(member=>member.id===targetId&&member.teamId===actor.teamId&&member.role==='OPERATOR'&&member.active&&member.employmentStatus!=='LEFT');
+  return scope==='TEAM'?targetId===actor.teamId:members.some(member=>member.id===targetId&&member.teamId===actor.teamId&&(member.role==='OPERATOR'||member.id===actor.id)&&member.active&&member.employmentStatus!=='LEFT');
 }
 
 export function canReadGoal(actor: Actor, goal: GoalRef, members: Array<{ id: string; teamId: string | null }>) {

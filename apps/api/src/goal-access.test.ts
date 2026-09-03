@@ -6,7 +6,8 @@ describe('monthly goal access', () => {
     const actor={id:'leader',role:'MANAGER',teamId:'a'};
     const members=[{id:'a1',teamId:'a',role:'OPERATOR',active:true},{id:'b1',teamId:'b',role:'OPERATOR',active:true},{id:'left',teamId:'a',role:'OPERATOR',active:true,employmentStatus:'LEFT'},{id:'leader',teamId:'a',role:'MANAGER',active:true}];
     expect(canWriteGoal(actor,'USER','a1',members)).toBe(true);
-    for(const id of ['b1','left','leader','missing'])expect(canWriteGoal(actor,'USER',id,members)).toBe(false);
+    for(const id of ['b1','left','missing'])expect(canWriteGoal(actor,'USER',id,members)).toBe(false);
+    expect(canWriteGoal(actor,'USER','leader',members)).toBe(true);
     expect(canWriteGoal({...actor,teamId:null},'USER','a1',members)).toBe(false);
     expect(canWriteGoal({...actor,role:'OPERATOR'},'USER','a1',members)).toBe(false);
     expect(canWriteGoal(actor,'TEAM','b',members)).toBe(false);

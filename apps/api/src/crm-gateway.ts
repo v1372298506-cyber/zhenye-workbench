@@ -75,6 +75,8 @@ export class CrmGatewayClient {
           valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
           dispatch_rate: total ? Math.round(dispatched / total * 10_000) / 100 : 0,
           deal_customers: toNumber(row.deal_customers),
+          ...(row.deal_orders !== undefined ? {deal_orders:toNumber(row.deal_orders)} : {}),
+          ...(row.dispatch_deal_customers !== undefined ? {dispatch_deal_customers:toNumber(row.dispatch_deal_customers)} : {}),
           gmv: toNumber(row.deal_amount),
         },
         warning: typeof row.warning === 'string' ? row.warning : undefined,

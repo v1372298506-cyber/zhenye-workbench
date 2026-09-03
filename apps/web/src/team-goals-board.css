@@ -57,3 +57,7 @@
 .team-goals-board .member-range-totals span { color:#88879a; font-size:12px; display:block; margin-bottom:8px; }
 .team-goals-board .member-range-totals b { font-size:25px; font-variant-numeric:tabular-nums; }
 .team-goals-board .member-range-totals small { font-size:12px; font-weight:400; }
+.member-conversion-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:12px 16px; padding:12px 0; }
+.member-conversion-grid span { color:#9290a1; font-size:11px; }
+.member-conversion-grid b { display:block; color:#4d4963; font-size:14px; margin-top:4px; font-variant-numeric:tabular-nums; }
+.member-goals-panel>.ant-card-body>.member-conversion-grid { grid-template-columns:repeat(4,1fr); padding:14px 22px; background:#fafafd; border-radius:12px; }
