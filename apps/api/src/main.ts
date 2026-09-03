@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { canReadGoal, canWriteGoal } from './goal-access';
 import { conversionSample, teamConversion, memberLight, followUpAchieved } from './dashboard-status';
 import { salesPeriod } from './sales-period';
+import { boardMembers } from './board-scope';
 import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
@@ -346,13 +347,13 @@ class ApiController {
   }
   @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview') {
     const actor=currentUser(id);
-    if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
-    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
-    if(!teamId||!store.teams.some(team=>team.id===teamId))return {error:'INVALID_TEAM'};
+    if(actor.role==='OPERATOR'&&section==='members')return {error:'FORBIDDEN'};
+    const teamId=actor.role==='SUPER_ADMIN'?requestedTeamId:actor.teamId;
+    if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some(team=>team.id===teamId)))return {error:'INVALID_TEAM'};
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
-    const members=store.members.filter(member=>member.teamId===teamId&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN');
+    const members=boardMembers(actor,store.members,requestedTeamId);
     const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
     if(!ids.length)return {error:'CRM_BINDING_REQUIRED'};
     const scope={brand:brand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
@@ -377,17 +378,31 @@ class ApiController {
   }
   @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string) {
     const actor=currentUser(id);
-    if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
-    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;
-    if(!teamId||!store.teams.some((team)=>team.id===teamId))return {error:'INVALID_TEAM'};
+    const teamId=actor.role==='SUPER_ADMIN'?requestedTeamId:actor.teamId;
+    if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some((team)=>team.id===teamId)))return {error:'INVALID_TEAM'};
     const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value??'')&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const members=store.members.filter((member)=>member.teamId===teamId&&member.role!=='SUPER_ADMIN'&&member.active&&member.employmentStatus!=='LEFT');
+    const members=boardMembers(actor,store.members,requestedTeamId);
     const rows=await Promise.all(members.map(async(member)=>{
       const result=await this.crm.summary({startDate,endDate,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},4);
       return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,bound:!!member.crmEmployeeId};
     }));
-    return {teamId,startDate,endDate,rows};
+    return {teamId:teamId??'',startDate,endDate,rows};
+  }
+  @Get('metrics/personal-dashboard') async personalDashboard(@Headers('x-demo-user') id:string|undefined,@Query('date') requestedDate?:string){
+    const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
+    const date=requestedDate??shiftDate(shanghaiDate(),-1);
+    try{salesPeriod(date,date,shanghaiDate());}catch{return {error:'INVALID_DATE'};}
+    const accounts=await store.operatingAccounts([actor.id]);
+    const report=store.dailyReports.find(item=>item.userId===actor.id&&item.date===date);
+    const summary=await this.crm.summary({date,crmEmployeeIds:actor.crmEmployeeId?[actor.crmEmployeeId]:[],bindingRequired:true},1);
+    const reliable=!!actor.crmEmployeeId&&summary.syncStatus==='SUCCESS'&&!summary.warning;
+    const messages=report?.privateMessages??null;
+    return {date,accountCount:accounts.filter(a=>a.status==='NORMAL'&&['抖音','小红书'].includes(a.platform)).length,
+      privateMessages:messages,totalCustomers:reliable?Number(summary.values.total_customers??0):null,
+      conversionRate:reliable&&messages?Math.round(Number(summary.values.total_customers??0)/messages*10000)/100:null,
+      reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,
+      warning:summary.warning??(!actor.crmEmployeeId?'尚未绑定 CRM 员工ID':null)};
   }
   @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import { TeamGoalsBoard } from './TeamGoalsBoard';
 import { SalesBoard } from './SalesBoard';
+import { PersonalBoards } from './PersonalBoards';
 import { BoundedTable as Table } from './BoundedTable';
 import './desktop-scroll.css';
 import { monthPace } from './goal-progress';
@@ -378,13 +379,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>早上好，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
-    <div className="compact-grid operator-core-grid">
-      <Card className="compact-core-card compact-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资目标</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人`:'等待组长设置目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={88} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card>
-      <Card className="compact-core-card next-action-card"><Typography.Text type="secondary">下一步行动</Typography.Text><Typography.Title level={3}>{nextBattleStep?.title??'今日标准动作已完成'}</Typography.Title><Typography.Paragraph>{nextBattleStep?.description??'保持当前节奏，及时完成数据填报。'}</Typography.Paragraph>{nextBattleStep&&<Button type="primary" onClick={()=>runBattleAction(nextBattleStep.action)}>立即执行</Button>}</Card>
-      <Card className="compact-core-card quick-entry-card"><Typography.Title level={4}>快捷入口</Typography.Title><Space wrap><Button type="primary" onClick={()=>nav('/daily-reports')}>每日数据填报</Button><Button onClick={()=>nav('/tasks')}>我的任务</Button>{data.apps.slice(0,2).map((app)=><Button key={app.id} onClick={()=>app.openMode==='NEW_TAB'?window.open(app.url,'_blank'):nav(`/apps/${app.id}`)}>{app.name}</Button>)}</Space></Card>
-    </div>
-    {!!myFollowUps.filter((item)=>item.status!=='GREEN').length&&<Card className="compact-core-card member-follow-up-card"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Tag color={myFollowUps.some((item)=>item.status==='RED')?'red':'gold'}>{myFollowUps.filter((item)=>item.status!=='GREEN').length} 项管理提醒</Tag><Typography.Title level={4}>改善目标已拆成具体任务</Typography.Title><Typography.Text type="secondary">请到任务中心完成行动并提交证据；经营数据达到目标后，跟进会自动转绿。</Typography.Text></div><Button type="primary" onClick={()=>nav('/tasks')}>查看我的任务</Button></Flex></Card>}
-    <Card className="compact-status-card"><Flex justify="space-between" align="center" wrap="wrap" gap={16}><div><Tag color={personalDiagnosis.level==='状态良好'?'green':'orange'}>{personalDiagnosis.level}</Tag><Typography.Title level={4}>{personalDiagnosis.title}</Typography.Title><Typography.Text type="secondary">{personalDiagnosis.detail}</Typography.Text></div><Space><Statistic title="今日有效客资" value={todayValid}/><Statistic title="今日待办" value={openAssignedTasks}/></Space></Flex></Card>
+    <PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload}/>
   </div>;
   if(compactRole==='MANAGER'){
     const teamValues=data.today?.team?.values??data.summary?.values??{};

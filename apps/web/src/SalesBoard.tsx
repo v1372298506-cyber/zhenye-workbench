@@ -14,23 +14,23 @@ type SalesData={startDate:string;endDate:string;previousStart:string;previousEnd
 const number=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:2});
 const errors:Record<string,string>={CRM_QUERY_FAILED:'CRM 查询暂时失败，请重试。',CRM_NOT_CONFIGURED:'尚未配置真实 CRM 数据源。',CRM_BINDING_REQUIRED:'本组尚未绑定 CRM 员工，请先完成成员绑定。',INVALID_DATE_RANGE:'请选择有效日期，不能超过今天，范围最多一年。',INVALID_TEAM:'请先选择团队。',FORBIDDEN:'当前账号无权查看团队成交数据。'};
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-export function SalesBoard({teamId,month}:{teamId:string;month:string}){
+export function SalesBoard({teamId,month,personal=false}:{teamId:string;month:string;personal?:boolean}){
   const [range,setRange]=useState(()=>[`${month}-01`,[dayjs(month).endOf('month').format('YYYY-MM-DD'),today()].sort()[0]]);
   const [brand,setBrand]=useState('ALL');const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');
   const [data,setData]=useState<SalesData>();const [error,setError]=useState('');const [loading,setLoading]=useState(false);const [reload,setReload]=useState(0);
   const [memberLoading,setMemberLoading]=useState(false);const [memberError,setMemberError]=useState('');
   useEffect(()=>{const controller=new AbortController();setLoading(true);setData(undefined);setError('');
     api<SalesData>(`/metrics/sales-board?${new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand})}`,{signal:controller.signal})
-      .then(value=>{if(!controller.signal.aborted)setData(value);}).catch(e=>{if(!controller.signal.aborted)setError(errors[e.message]??'成交数据加载失败，请稍后重试。');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+      .then(value=>{if(!controller.signal.aborted)setData(value);}).catch(e=>{if(!controller.signal.aborted)setError(personal&&e.message==='CRM_BINDING_REQUIRED'?'本人尚未绑定 CRM 员工，请联系组长完成绑定。':errors[e.message]??'成交数据加载失败，请稍后重试。');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[teamId,range,brand,reload]);
-  useEffect(()=>{if(tab!=='MEMBER'||!data||data.members)return;const controller=new AbortController();setMemberLoading(true);setMemberError('');
+  },[teamId,range,brand,reload,personal]);
+  useEffect(()=>{if(personal||tab!=='MEMBER'||!data||data.members)return;const controller=new AbortController();setMemberLoading(true);setMemberError('');
     api<{members:Member[]}>(`/metrics/sales-board?${new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand,section:'members'})}`,{signal:controller.signal})
       .then(result=>{if(!controller.signal.aborted){setMemberLoading(false);setData(current=>current?{...current,members:result.members}:current);}})
       .catch(()=>{if(!controller.signal.aborted)setMemberError('成员贡献查询失败，请点击刷新重试。');})
       .finally(()=>{if(!controller.signal.aborted)setMemberLoading(false);});
     return()=>controller.abort();
-  },[tab,data,teamId,range,brand]);
+  },[tab,data,teamId,range,brand,personal]);
   const projects=data?(tab==='DISPATCH'?data.current.dispatch_projects:data.current.deal_projects):[];
   const previousProjects=data?(tab==='DISPATCH'?data.previous.dispatch_projects:data.previous.deal_projects):[];
   const previous=(row:Project)=>previousProjects.find(p=>p.name===row.name);
@@ -50,7 +50,7 @@ export function SalesBoard({teamId,month}:{teamId:string;month:string}){
     {title:'客单价',width:170,render:(_,r)=>r.status==='SUCCESS'?`¥ ${number(r.current?.deal_orders?(r.current.gmv/r.current.deal_orders):0)}`:'—'},
     {title:'团队贡献占比',width:200,render:(_,r)=>r.status==='SUCCESS'?`${ratio(r.current?.gmv??0,data?.current.gmv??0).toFixed(1)}%`:'—'}];
   return <section className="sales-board">
-    <div className="sales-toolbar"><div><div className="sales-eyebrow">SALES INSIGHTS</div><h3>团队成交看板</h3><p>看清项目表现，把精力放在有依据的方向上。</p></div><Space wrap>
+    <div className="sales-toolbar"><div><div className="sales-eyebrow">SALES INSIGHTS</div><h3>{personal?'我的成交看板':'团队成交看板'}</h3><p>看清项目表现，把精力放在有依据的方向上。</p></div><Space wrap>
       <Select aria-label="渠道" value={brand} onChange={setBrand} options={[{label:'全部渠道',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美（含智美星翰）',value:'YEMEI'}]}/>
       <DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/>
       <DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/>
@@ -60,7 +60,7 @@ export function SalesBoard({teamId,month}:{teamId:string;month:string}){
     {data&&<><div className="sales-period">统计 {data.startDate} 至 {data.endDate} <span>对比 {data.previousStart} 至 {data.previousEnd}</span><Tag color="green">CRM 数据</Tag></div>
       <div className="sales-overview">{[{label:'成交金额',key:'gmv',unit:'元'},{label:'成交订单数',key:'deal_orders',unit:'单'},{label:'客单价',key:'average_order_value',unit:'元'},{label:'平均成交周期',key:'cycle_days',unit:'天'}].map(({label,key,unit})=>{const now=data.current[key as keyof Overview] as number|null|undefined;const before=data.previous[key as keyof Overview] as number|null|undefined;return <div className="sales-kpi" key={key}><label>{label}</label><strong>{now==null?'暂无':number(now)} <em>{now==null?'':unit}</em></strong><p>{before==null?'上期暂无有效样本':`上期 ${number(before)} ${unit}`}</p><small>{now==null||before==null?'—':key==='cycle_days'?`较上期${now<before?'缩短':'增加'} ${number(Math.abs(now-before))} 天`:`较上期 ${comparison(now,before)}`}</small></div>})}</div>
       <div className="sales-cycle-note">周期：订单关联派单日期 → 该笔成交日期 · 有效样本 {data.current.cycle_samples??0}/{data.current.deal_orders} 单 · 7 天内 {data.current.cycle_buckets?.[0]??0} 单 / 8–30 天 {data.current.cycle_buckets?.[1]??0} 单 / 30 天以上 {data.current.cycle_buckets?.[2]??0} 单。缺失日期或日期异常不计入周期。</div>
-      <div className="sales-detail"><div className="sales-detail-heading"><Segmented value={tab} onChange={v=>{setTab(String(v));setSearch('');}} options={[{label:'派单项目',value:'DISPATCH'},{label:'成交项目',value:'DEAL'},{label:'成员贡献',value:'MEMBER'}]}/><Input allowClear placeholder={tab==='MEMBER'?'搜索成员':'搜索项目'} value={search} onChange={e=>setSearch(e.target.value)} style={{width:220}}/></div>
+      <div className="sales-detail"><div className="sales-detail-heading"><Segmented value={tab} onChange={v=>{setTab(String(v));setSearch('');}} options={[{label:'派单项目',value:'DISPATCH'},{label:'成交项目',value:'DEAL'},...(!personal?[{label:'成员贡献',value:'MEMBER'}]:[])]}/><Input allowClear placeholder={tab==='MEMBER'?'搜索成员':'搜索项目'} value={search} onChange={e=>setSearch(e.target.value)} style={{width:220}}/></div>
       <p className="sales-definition">{tab==='DISPATCH'?'按本期实际派单时间统计，客户去重并归入本期最早派单项目（含以前录入客户），关联本期有效成交。仅统计这批派单客户的成交，金额不一定等于成交概览。':'DEAL'===tab?'按本期成交记录及项目明细金额统计；金额占比以项目明细合计为分母。同一订单含多个项目时，订单数和人数不可相加。':'包含当前在职、启用的组长和组员，按 CRM 绑定渠道统计。团队数据按渠道去重，贡献占比以团队成交金额为分母。'}</p>
       {tab==='MEMBER'?<>{memberError&&<Alert type="warning" message={memberError}/>}<BoundedTable loading={memberLoading} rowKey="id" pagination={false} columns={memberColumns} dataSource={(data.members??[]).filter(m=>m.name.includes(search))} scroll={{x:950}}/>{data.members&&Math.abs((data.members??[]).filter(m=>m.status==='SUCCESS').reduce((s,m)=>s+(m.current?.gmv??0),0)-data.current.gmv)>.01&&<Alert type="info" message="成员金额合计与团队去重金额不一致，可能存在重复绑定、渠道归属重叠或成员数据缺失；贡献占比不强行归一。"/>}</>:<BoundedTable key={tab} rowKey="name" columns={columns} pagination={false} dataSource={projects.filter(p=>p.name.includes(search))} scroll={{x:1050}} locale={{emptyText:<Empty description="所选周期暂无该类项目数据"/>}}/>}
       </div><div className="sales-footnote">仅列出当前周期有记录的项目；上期无数据标记“新增”。小样本排名不代表稳定效果，建议结合成交率、金额和周期判断。<br/>查询完成：{dayjs(data.updatedAt).format('YYYY-MM-DD HH:mm:ss')} · 使用现有 CRM 接入口径，不额外推算退款或净收入。</div>
