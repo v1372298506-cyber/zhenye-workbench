@@ -191,7 +191,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
       )
     ),
     customer_metrics AS (
-      SELECT count() AS total_customers, countIf(customer_type != 6) AS valid_customers
+      SELECT uniqExact(id) AS total_customers, uniqExactIf(id, customer_type != 6) AS valid_customers
       FROM ods.customer
       WHERE tenant_id = 1 AND del_flag = 0 AND __CHANNEL_FILTER__
         AND create_time >= {start:DateTime} AND create_time <= {end:DateTime}
