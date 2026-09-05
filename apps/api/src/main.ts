@@ -484,7 +484,7 @@ class ApiController {
       const accountCount=accounts.filter((account)=>account.userId===member.id&&account.status==='NORMAL'&&['抖音','小红书'].includes(account.platform)).length;
       const privateMessages=report?.privateMessages??0,totalCustomers=Number(summary.values.total_customers??0),validLeads=Number(summary.values.valid_leads??0);
       const conversionRate=privateMessages?Math.round(totalCustomers/privateMessages*10_000)/100:0;
-      return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,conversionRate,reportUpdatedAt:report?.updatedAt??null,syncStatus:summary.syncStatus};
+      return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,conversionRate,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus};
     }));
     const totalMessages=rows.reduce((sum,row)=>sum+row.privateMessages,0);const conversion=teamConversion(rows),teamAverageConversion=conversion.rate;
     const accountAverage=rows.length?Math.round(rows.reduce((sum,row)=>sum+row.accountCount,0)/rows.length*100)/100:0,privateMessageAverage=rows.length?Math.round(totalMessages/rows.length*100)/100:0;
