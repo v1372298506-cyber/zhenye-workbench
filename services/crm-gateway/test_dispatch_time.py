@@ -22,8 +22,8 @@ class DispatchTimeTest(unittest.TestCase):
           CREATE TABLE ods.dispatch_item(id,dispatch_id,data_type,data_id,tenant_id,del_flag);
           CREATE TABLE ods.project(id,project_name,tenant_id,del_flag);
           CREATE TABLE ods.project_type(id,type_name,tenant_id,del_flag);
-          INSERT INTO ods.customer VALUES(1,10,'2026-08-01',1,0),(2,10,'2026-09-01',1,0),
-            (3,10,'2026-08-01',1,0),(4,20,'2026-08-01',1,0),(5,10,'2026-08-01',1,0);
+          INSERT INTO ods.customer VALUES(1,10,'2026-08-01 00:00:00',1,0),(2,10,'2026-09-01 00:00:00',1,0),
+            (3,10,'2026-08-01 00:00:00',1,0),(4,20,'2026-08-01 00:00:00',1,0),(5,10,'2026-08-01 00:00:00',1,0);
           INSERT INTO ods.project VALUES(1,'眼部',1,0),(2,'鼻部',1,0);
           INSERT INTO ods.customer_dispatch VALUES
             (10,1,'2026-08-10 00:00:00',1,0),
@@ -40,11 +40,11 @@ class DispatchTimeTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_summary_uses_dispatch_date_and_customer_deduplication(self):
+    def test_summary_uses_customer_cohort_and_customer_deduplication(self):
         query=SOURCE.split('dispatch_metrics AS (',1)[1].split('),',1)[0]
         query=sql_parameters(query).replace('countDistinct(d.customer_id)','count(DISTINCT d.customer_id)')
-        self.assertEqual(self.db.execute(query,self.period).fetchone()[0],2)
-        self.assertNotIn('c.create_time',query)
+        self.assertEqual(self.db.execute(query,self.period).fetchone()[0],1)
+        self.assertIn('c.create_time',query)
 
     def test_projects_use_same_scope_and_first_project_in_period(self):
         scoped=SOURCE.split('), scoped_customers AS (',1)[1].split('), dispatch_rows AS (',1)[0]

@@ -165,12 +165,13 @@ body {
   position: relative;
   overflow: hidden;
 }
-.welcome h1 {
+.welcome h1,
+.welcome .ant-typography {
   color: #fff !important;
   margin: 7px 0 !important;
 }
 .welcome p {
-  color: #f0f1f7 !important;
+  color: #fff !important;
   margin: 0 !important;
   text-shadow:0 1px 2px rgba(0,0,0,.25);
 }
