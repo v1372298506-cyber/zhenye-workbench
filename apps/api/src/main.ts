@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { company, DailyAccount, Role } from './data';
 import { CrmGatewayClient } from './crm-gateway';
 import { WorkbenchStore } from './store';
+import { calculateDailyGuidance } from './daily-guidance';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -326,6 +327,15 @@ class ApiController {
   }
   @Delete('daily-goals/:id') async deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
     const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const goal=store.dailyGoals[index];const member=store.members.find((item)=>item.id===goal.userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};store.dailyGoals.splice(index,1);await store.save();await this.audit(id,'DAILY_GOAL_DELETE','DAILY_GOAL',goalId,{date:goal.date,userId:goal.userId,target:goal.target});return {success:true};
+  }
+  @Get('metrics/daily-guidance') async dailyGuidance(@Headers('x-demo-user') id?:string) {
+    const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
+    const date=shanghaiDate(),month=date.slice(0,7);const monthGoal=store.goals.find((goal)=>goal.scope==='USER'&&goal.userId===actor.id&&goal.month===month&&goal.metricCode==='valid_leads');
+    const target=Math.max(0,Number(monthGoal?.target??0));const crmEmployeeIds=actor.crmEmployeeId?[actor.crmEmployeeId]:[];
+    const [monthResult,todayResult]=await Promise.all([this.crm.summary({month,crmEmployeeIds,bindingRequired:true},1),this.crm.summary({date,crmEmployeeIds,bindingRequired:true},1)]);
+    const monthActual=Math.max(0,Number(monthResult.values.valid_leads??0)),todayActual=Math.max(0,Number(todayResult.values.valid_leads??0));
+    const guidance=calculateDailyGuidance(target,monthActual,todayActual,date);
+    return {date,month,target,monthActual,todayActual,...guidance,basis:'CALENDAR_DAYS',syncStatus:monthResult.syncStatus==='SUCCESS'&&todayResult.syncStatus==='SUCCESS'?'SUCCESS':'UNAVAILABLE'};
   }
   @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
     const user = currentUser(id);
