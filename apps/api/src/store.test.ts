@@ -9,7 +9,7 @@ describe('workbench persistence', () => {
   it('restores app, organization and goal changes after restart', async () => {
     process.env.DATA_FILE = file;
     const first = new WorkbenchStore();
-    first.teams.push({ id:'team-test', companyId:'company-1', name:'测试团队' });
+    first.teams.push({ id:'team-test', companyId:'company-1', name:'测试团队',brand:'ZHENYAN' });
     first.goals.push({ id:'goal-test', month:'2026-09', scope:'TEAM', teamId:'team-test', userId:null, metricCode:'gmv', target:1000 });
     await first.save();
     const second = new WorkbenchStore();

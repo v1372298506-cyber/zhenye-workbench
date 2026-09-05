@@ -2,9 +2,9 @@ export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN';
 export type TaskStatus = 'TODO' | 'SUBMITTED' | 'DONE' | 'REJECTED';
 
 export const company = { id: 'company-1', name: '帧颜' };
-export const teams = [
-  { id: 'team-1', companyId: company.id, name: '增长一组' },
-  { id: 'team-2', companyId: company.id, name: '增长二组' },
+export const teams:Array<{id:string;companyId:string;name:string;brand:'ZHENYAN'|'YEMEI'}> = [
+  { id: 'team-1', companyId: company.id, name: '增长一组', brand:'ZHENYAN' },
+  { id: 'team-2', companyId: company.id, name: '增长二组', brand:'ZHENYAN' },
 ];
 export const members = [
   { id: 'u-admin', name: '超级管理员', username: 'admin', authSubject: null, crmEmployeeId:null, passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], joinedAt:'2026-08-01T00:00:00.000Z',joinedAtSource:'MANUAL',employmentStatus:'IN_SERVICE' as const,leftAt:null, role: 'SUPER_ADMIN' as Role, teamId: null, active: true },

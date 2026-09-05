@@ -143,6 +143,7 @@ body {
 .daily-report-form{max-width:1180px;border:1px solid rgba(109,93,252,.12)!important;background:linear-gradient(135deg,#fff,#fbfaff)}
 .daily-account-card{margin-bottom:14px;border-color:#eceafc!important;background:#fff}.daily-account-card .ant-card-head{min-height:42px}.daily-report-totals{margin:18px 0;padding:14px 16px;border-radius:12px;background:#f7f5ff}.daily-report-totals .ant-statistic{min-width:150px}
 .daily-guidance-grid,.daily-status-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.daily-guidance-grid>div,.daily-status-grid>div{display:flex;flex-direction:column;gap:6px}.daily-status-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.daily-status-card{margin-bottom:18px}
+.benchmark-comparison{margin:0 0 18px}.benchmark-comparison-grid{display:grid;gap:0;margin-bottom:12px}.benchmark-comparison-grid>div{display:grid;grid-template-columns:1.2fr 1fr 1fr;padding:10px 12px;border-bottom:1px solid #efedf7}.benchmark-comparison-grid>div:first-child{background:#f7f5ff;border-radius:10px 10px 0 0;color:#7162d8}
 .daily-account-scroll{max-height:520px;overflow-y:auto;overscroll-behavior:contain;padding-right:8px;margin-bottom:12px;scrollbar-gutter:stable}.daily-account-scroll::-webkit-scrollbar{width:8px}.daily-account-scroll::-webkit-scrollbar-thumb{background:#d8d2ff;border-radius:999px}.daily-submit-time{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin-bottom:14px;padding:11px 14px;border-radius:10px;background:#f3f0ff;color:#666}.daily-submit-time b{color:#6254d8}.daily-history-card{margin-top:18px}
 .daily-reports-page .ant-table-wrapper{overflow:auto}.daily-reports-page .ant-table-thead>tr>th{white-space:nowrap}.daily-reports-page .ant-tag{border-radius:999px}
 .manager-dimension-summary{margin-bottom:14px}.manager-dimension-summary .ant-card{height:100%;border:1px solid #ebe8ff;background:linear-gradient(145deg,#fff,#faf9ff)}.manager-dimension-summary .ant-statistic-content{font-weight:750}.manager-traffic-card{margin-bottom:18px}.traffic-light-tag{display:inline-flex;align-items:center;gap:6px}.traffic-light-tag i{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 15%,transparent)}
@@ -169,8 +170,9 @@ body {
   margin: 7px 0 !important;
 }
 .welcome p {
-  color: #cfd2dc !important;
+  color: #f0f1f7 !important;
   margin: 0 !important;
+  text-shadow:0 1px 2px rgba(0,0,0,.25);
 }
 .eyebrow {
   color: #bfb7ff !important;

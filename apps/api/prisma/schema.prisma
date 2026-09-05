@@ -34,6 +34,7 @@ model Team {
   id        String @id
   companyId String
   name      String
+  brand     String @default("ZHENYAN")
 }
 
 model Member {
