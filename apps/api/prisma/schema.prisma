@@ -181,7 +181,9 @@ model ManagementFollowUp {
 
 model ManagementAlertRule {
   id              String   @id
-  dimension       String   @unique
+  dimension       String
+  scopeType       String   @default("GLOBAL")
+  scopeId         String   @default("GLOBAL")
   benchmarkType   String   @default("TEAM_AVERAGE")
   fixedValue      Float?
   yellowRatio     Float    @default(1)
@@ -192,6 +194,34 @@ model ManagementAlertRule {
   updatedBy       String
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+  @@unique([scopeId, dimension])
+  @@index([scopeType])
+}
+
+model ManagementAlertState {
+  id                  String   @id
+  teamId              String
+  memberId            String
+  dimension           String
+  status              String   @default("OBSERVING")
+  disposition         String   @default("ACTIVE")
+  consecutiveAbnormal Int      @default(0)
+  consecutiveRecovery Int      @default(0)
+  currentValue        Float
+  benchmarkValue      Float
+  reason              String
+  sourceDate          String
+  source              String
+  ruleVersion         Int
+  snoozedUntil        String?
+  actionReason        String?
+  actionBy            String?
+  actionAt            DateTime?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  @@unique([memberId, dimension])
+  @@index([teamId])
+  @@index([status])
 }
 
 model BattleStep {
