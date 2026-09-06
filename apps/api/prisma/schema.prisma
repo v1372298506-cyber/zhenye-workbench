@@ -55,6 +55,7 @@ model Member {
   joinedAtSource String @default("MANUAL")
   employmentStatus String @default("IN_SERVICE")
   leftAt DateTime?
+  managerAssignedAt DateTime?
   @@index([teamId])
   @@index([crmEmployeeId])
   @@index([employmentStatus])
@@ -232,6 +233,48 @@ model ManagementAlertState {
   @@unique([memberId, dimension])
   @@index([teamId])
   @@index([status])
+}
+
+model ManagementAlertEvent {
+  id             String   @id
+  teamId         String
+  memberId       String
+  dimension      String
+  sourceDate     String
+  level          String
+  managerId      String?
+  alertStateId   String
+  followUpId     String?
+  detectedAt     DateTime @default(now())
+  handledAt      DateTime?
+  redAt          DateTime?
+  resolvedAt     DateTime?
+  @@unique([memberId, dimension, sourceDate])
+  @@index([teamId, sourceDate])
+  @@index([managerId, sourceDate])
+}
+
+model ManagementInspectionRun {
+  id          String   @id
+  sourceDate  String   @unique
+  status      String
+  teamCount   Int      @default(0)
+  error       String?
+  startedAt   DateTime @default(now())
+  completedAt DateTime?
+}
+
+model EvidenceFile {
+  id           String   @id
+  ownerId      String
+  teamId       String?
+  originalName String
+  storedName   String   @unique
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+  @@index([ownerId])
+  @@index([teamId])
 }
 
 model BattleStep {
