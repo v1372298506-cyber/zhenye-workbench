@@ -405,7 +405,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     const checklistRows=managerChecklistDashboard?.rows??[];
     const missingYesterday=checklistRows.filter(row=>!row.reportUpdatedAt);
     const reviewYesterday=checklistRows.filter(row=>row.reportStatus&&row.reportStatus!=='APPROVED');
-    const attentionRows=[...checklistRows].filter(row=>row.light!=='GREEN').sort((a,b)=>(a.light==='RED'?0:1)-(b.light==='RED'?0:1));
+    const attentionRows=[...checklistRows].filter(row=>row.light==='RED'||row.light==='YELLOW').sort((a,b)=>(a.light==='RED'?0:1)-(b.light==='RED'?0:1));
     const names=(rows:Array<{name:string}>)=>rows.slice(0,3).map(row=>row.name).join('、')+(rows.length>3?`等${rows.length}人`:'');
     const checklistItems:ManagerChecklistItem[]=[
       {key:'reports',title:'核对昨日经营填报',detail:missingYesterday.length?`${names(missingYesterday)}尚未提交`:reviewYesterday.length?`${names(reviewYesterday)}等待核验`:'昨日填报已提交并完成核验',done:missingYesterday.length===0&&reviewYesterday.length===0,priority:missingYesterday.length?'URGENT':'NORMAL',actionLabel:'进入核验',onAction:()=>nav('/daily-reports')},
