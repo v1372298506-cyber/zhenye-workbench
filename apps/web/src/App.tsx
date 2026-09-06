@@ -288,8 +288,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [adminPerformance,setAdminPerformance]=useState<TeamPerformance>();
   const [managerDashboard,setManagerDashboard]=useState<ManagerDashboard>();
   const [managerChecklistDashboard,setManagerChecklistDashboard]=useState<ManagerDashboard>();
-  const [dashboardDate,setDashboardDate]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000)));
-  const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'|'SALES'>('MEMBERS');
+  const [dashboardDate,setDashboardDate]=useState(()=>localStorage.getItem('zhenye:manager-dashboard-date')??new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000)));
+  const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'|'SALES'>(()=>(localStorage.getItem('zhenye:manager-board') as 'MEMBERS'|'TEAM'|'SALES')??'MEMBERS');
   const [myFollowUps,setMyFollowUps]=useState<ManagementFollowUp[]>([]);
   const [followUpOpen,setFollowUpOpen]=useState<{row:ManagerDashboard['rows'][number];alert?:ManagerDashboard['rows'][number]['alerts'][number];followUp?:ManagementFollowUp}>();
   const [followUpSaving,setFollowUpSaving]=useState(false);
@@ -366,6 +366,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);},[data.user?.role,data.selectedMonth]);
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const [start,end]=brandRange;setBrandLoading(true);void api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`).then(setBrandSummary).finally(()=>setBrandLoading(false));},[data.user?.role,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;const checklistDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000));setManagerDashboard(undefined);const selected=api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`);const checklist=dashboardDate===checklistDate?selected:api<ManagerDashboard>(`/metrics/manager-dashboard?date=${checklistDate}`);void Promise.all([selected,checklist]).then(([view,result])=>{if(active){setManagerDashboard(view);setManagerChecklistDashboard(result);}}).catch(()=>{if(active)message.error('管理数据加载失败');});return()=>{active=false;};},[data.user?.role,data.user?.teamId,data.lastUpdated,dashboardDate]);
+  useEffect(()=>{if(data.user?.role==='MANAGER'){localStorage.setItem('zhenye:manager-board',managerBoardView);localStorage.setItem('zhenye:manager-dashboard-date',dashboardDate);}},[data.user?.role,managerBoardView,dashboardDate]);
   useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
   const activeFollowUpDimension=followUpOpen?.followUp?.dimension??followUpOpen?.alert?.dimension;

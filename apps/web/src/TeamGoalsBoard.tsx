@@ -37,7 +37,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
 
   return <section className="team-goals-board">
     <div className="goal-month-strip">
-      <div><span className="goal-section-kicker">TEAM PERFORMANCE</span><h3>{teamName} · 月度目标</h3><p>团队实际、成员明细和目标合计均包含本组在职、启用的组长与组员。</p></div>
+      <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>团队实际、成员明细和目标合计均包含本组在职、启用的组长与组员。</p></div>
       <div className="goal-calendar-pace"><span>本月时间进度 <b>{percent(pace.percent)}</b></span><div className="goal-calendar-track"><span style={{ width: `${pace.percent}%` }} /></div><small>已过 {pace.elapsed} / {pace.days} 天 · 剩余 {pace.remaining} 天（北京时间）</small></div>
     </div>
     <div className="team-goal-cards">

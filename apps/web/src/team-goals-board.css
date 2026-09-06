@@ -61,3 +61,4 @@
 .member-conversion-grid span { color:#9290a1; font-size:11px; }
 .member-conversion-grid b { display:block; color:#4d4963; font-size:14px; margin-top:4px; font-variant-numeric:tabular-nums; }
 .member-goals-panel>.ant-card-body>.member-conversion-grid { grid-template-columns:repeat(4,1fr); padding:14px 22px; background:#fafafd; border-radius:12px; }
+.team-goals-board .team-month-goal{border-radius:16px;box-shadow:none}.team-goals-board .member-goals-panel{border-radius:18px}.team-goals-board .goal-month-strip{padding-top:2px}
