@@ -323,6 +323,13 @@ body {
 .management-alert { display:flex; gap:10px; padding:10px 0; border-bottom:1px solid #f0f0f3; }
 .management-alert:last-child { border-bottom:0; }
 .management-alert > div { display:flex; flex-direction:column; gap:3px; }
+.manager-support-details { margin-top:18px; border:1px solid #e9e7f1; border-radius:18px; background:#fff; overflow:hidden; }
+.manager-support-details > summary { display:flex; align-items:center; gap:10px; padding:17px 20px; cursor:pointer; font-weight:700; list-style:none; }
+.manager-support-details > summary::-webkit-details-marker { display:none; }
+.manager-support-details > summary::after { content:'展开'; margin-left:auto; color:#7564df; font-size:13px; }
+.manager-support-details[open] > summary::after { content:'收起'; }
+.manager-support-details[open] > summary { border-bottom:1px solid #f0eef6; }
+.manager-support-details > .ant-row,.manager-support-details > .ant-card { margin:16px; }
 .all-good { color:#389e0d; padding:18px 4px; display:flex; gap:9px; align-items:center; }
 .service-card { height:100%; }
 .service-card h3 { margin:8px 0 2px !important; }
