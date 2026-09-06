@@ -17,6 +17,8 @@ import {
   DashboardOutlined,
   LogoutOutlined,
   MessageOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   PictureOutlined,
   SettingOutlined,
   SafetyCertificateOutlined,
@@ -1862,27 +1864,30 @@ export default function App() {
       <Layout>
         <Sider
           breakpoint="lg"
-          collapsedWidth="0"
+          width={228}
+          collapsedWidth="72"
           collapsible
           collapsed={collapsed}
           onCollapse={setCollapsed}
           onBreakpoint={setMobile}
+          trigger={null}
           className="sidebar"
         >
+          <button className="sidebar-collapse" type="button" aria-label={collapsed?'展开导航':'收起导航'} title={collapsed?'展开导航':'收起导航'} onClick={()=>setCollapsed(value=>!value)}>{collapsed?<MenuUnfoldOutlined/>:<><MenuFoldOutlined/><span>收起导航</span></>}</button>
           <Menu
             mode="inline"
             selectedKeys={[loc.pathname]}
             items={menu}
             onClick={({ key }) => nav(key)}
           />
-          <div className="sidebar-note">
+          {!collapsed&&<div className="sidebar-note">
             <ThunderboltOutlined />
             <span>
               首个可运行版本
               <br />
               <small>CRM 真实数据</small>
             </span>
-          </div>
+          </div>}
         </Sider>
         <Content className="content">
           <Routes>

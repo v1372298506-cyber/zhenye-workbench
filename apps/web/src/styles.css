@@ -111,11 +111,16 @@ body {
 .sidebar {
   background: #fff !important;
   border-right: 1px solid #e9eaee;
+  position:sticky!important;
+  top:68px;
+  height:calc(100vh - 68px);
+  overflow:hidden;
 }
 .sidebar .ant-menu {
   border: 0;
-  padding: 18px 10px;
+  padding: 8px 10px 18px;
 }
+.sidebar .ant-menu-item{height:44px;margin-block:4px;border-radius:11px}.sidebar .ant-menu-item-selected{background:#f1effa!important;color:#5d50ba!important;font-weight:650}.sidebar-collapse{display:flex;align-items:center;justify-content:center;gap:9px;width:calc(100% - 20px);height:38px;margin:12px 10px 4px;border:1px solid #ece9f1;border-radius:10px;background:#faf9fc;color:#77717f;cursor:pointer}.sidebar-collapse:hover{border-color:#d3cdec;background:#f6f4fc;color:#5f50bd}.sidebar.ant-layout-sider-collapsed .sidebar-collapse{width:42px;margin-inline:15px}.sidebar.ant-layout-sider-collapsed .ant-menu-item{padding-inline:15px!important}
 .sidebar-note {
   position: absolute;
   bottom: 24px;
@@ -431,9 +436,7 @@ body {
   margin: 0 auto 22px;
   color: #fff;
 }
-.ant-layout-sider-zero-width-trigger {
-  top: 8px !important;
-}
+.manager-focus-home .team-goals-board,.manager-focus-home .sales-board{--board-border:#e7e5ec;--board-radius:16px}.manager-focus-home .team-goals-board .team-month-goal,.manager-focus-home .team-goals-board .member-goals-panel,.manager-focus-home .sales-detail,.manager-focus-home .sales-kpi{border-color:var(--board-border)!important;border-radius:var(--board-radius)!important;box-shadow:none!important}.manager-focus-home .sales-toolbar,.manager-focus-home .team-goals-board .goal-month-strip{min-height:78px;margin:0 0 14px;padding:14px 2px}.manager-focus-home .sales-toolbar h3,.manager-focus-home .team-goals-board h3{font-size:21px;margin:5px 0 7px}.manager-focus-home .sales-detail{padding:18px}.manager-focus-home .sales-definition,.manager-focus-home .sales-footnote,.manager-focus-home .goal-board-note{font-size:12px;color:#7e7a87}.manager-focus-home .ant-table-thead>tr>th{font-size:12px;color:#696572;background:#f7f6f9}.manager-focus-home .ant-table-tbody>tr>td{font-size:13px}
 .ant-table-wrapper {
   background: #fff;
   border-radius: 18px;
