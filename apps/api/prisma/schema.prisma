@@ -179,6 +179,21 @@ model ManagementFollowUp {
   @@index([status])
 }
 
+model ManagementAlertRule {
+  id              String   @id
+  dimension       String   @unique
+  benchmarkType   String   @default("TEAM_AVERAGE")
+  fixedValue      Float?
+  yellowRatio     Float    @default(1)
+  redRatio        Float    @default(0.6)
+  minimumSample   Float    @default(0)
+  enabled         Boolean  @default(true)
+  version         Int      @default(1)
+  updatedBy       String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
 model BattleStep {
   id             String @id
   title          String
