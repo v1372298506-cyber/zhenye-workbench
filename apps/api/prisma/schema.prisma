@@ -162,6 +162,7 @@ model ManagementFollowUp {
   dueAt          DateTime
   note           String
   evidenceUrl    String?
+  sourceAlertStateId String? @unique
   status         String   @default("YELLOW")
   submissionStatus String?
   submittedAt    DateTime?
@@ -217,6 +218,8 @@ model ManagementAlertState {
   actionReason        String?
   actionBy            String?
   actionAt            DateTime?
+  followUpId          String?
+  firstHandledAt      DateTime?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   @@unique([memberId, dimension])
