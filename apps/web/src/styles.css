@@ -330,6 +330,7 @@ body {
 .manager-support-details[open] > summary::after { content:'收起'; }
 .manager-support-details[open] > summary { border-bottom:1px solid #f0eef6; }
 .manager-support-details > .ant-row,.manager-support-details > .ant-card { margin:16px; }
+.follow-up-detail .ant-typography { white-space:pre-line; }
 .all-good { color:#389e0d; padding:18px 4px; display:flex; gap:9px; align-items:center; }
 .service-card { height:100%; }
 .service-card h3 { margin:8px 0 2px !important; }
