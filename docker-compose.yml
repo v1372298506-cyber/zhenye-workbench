@@ -62,6 +62,8 @@ services:
     restart: unless-stopped
     environment:
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN}
+      CRM_REPORT_URL: ${CRM_REPORT_URL:-https://api.taoxiplan.com/api/report/v1/report/CHANNEL_CUSTOMER_DATA/summary}
+      CRM_REPORT_TOKEN: ${CRM_REPORT_TOKEN:-}
     volumes:
       - ./secrets/crm_settings.py:/run/secrets/crm_settings.py:ro
     healthcheck:

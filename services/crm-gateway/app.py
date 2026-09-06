@@ -1,8 +1,10 @@
 import hmac
+import json
 import runpy
 from calendar import monthrange
 from datetime import datetime, timedelta
 from os import environ
+from urllib.request import Request, urlopen
 
 import clickhouse_connect
 import pymysql
@@ -120,6 +122,43 @@ def employee_channel_ids(employee_ids: list[int]):
         connection.close()
 
 
+def brand_channel_ids(brand: str):
+    conditions = {
+        "ZHENYAN": "channel_name LIKE '%帧颜%'",
+        "YEMEI": "(channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
+        "ALL": "(channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
+    }
+    rows = client().query(
+        f"SELECT DISTINCT id FROM ods.channel WHERE del_flag = 0 AND {conditions[brand]}"
+    ).result_rows
+    return [int(row[0]) for row in rows]
+
+
+def official_channel_summary(start: datetime, end: datetime, channel_ids: list[int]):
+    token = environ.get("CRM_REPORT_TOKEN", "")
+    url = environ.get("CRM_REPORT_URL", "")
+    if not token or not url:
+        return None
+    local_start, local_end = start + timedelta(hours=8), end + timedelta(hours=8)
+    payload = json.dumps({
+        "channelIdList": [str(value) for value in channel_ids],
+        "startLocalDateTime": local_start.strftime("%Y-%m-%d %H:%M:%S"),
+        "endLocalDateTime": local_end.strftime("%Y-%m-%d %H:%M:%S"),
+    }).encode()
+    request = Request(url, data=payload, method="POST", headers={
+        "Authorization": token,
+        "Tenantid": "1",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-Frontend-Version": '{"webOaVersion":"web_taoxi_1.4.31.6"}',
+    })
+    with urlopen(request, timeout=20) as response:
+        result = json.load(response)
+    if result.get("code") != 200 or not isinstance(result.get("data"), dict):
+        raise RuntimeError(f"CRM official summary failed: {result.get('code')}")
+    return result["data"]
+
+
 @app.post("/v1/employees")
 def employees(body: EmployeeQuery, authorization: str | None = Header(default=None)):
     authorize(authorization)
@@ -178,6 +217,14 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     brand = values.get("brand", "ZHENYAN")
     if brand not in {"ALL", "ZHENYAN", "YEMEI"}:
         raise HTTPException(400, "invalid brand")
+    brand_ids = brand_channel_ids(brand)
+    scoped_channel_ids = sorted(set(channel_ids).intersection(brand_ids)) if employee_ids else brand_ids
+    if not scoped_channel_ids:
+        return {"rows": [{
+            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0,
+            "deal_customers": 0, "deal_amount": 0,
+        }]}
+    official = official_channel_summary(start, end, scoped_channel_ids)
     params = {"start": start, "end": end, "channel_ids": channel_ids, "brand": brand}
     channel_filter = "channel_id IN {channel_ids:Array(UInt64)} AND channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "channel_id IN (SELECT id FROM brand_channels)"
     customer_channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
@@ -220,11 +267,11 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     result = client().query(sql, parameters=params)
     row = result.first_row or (0, 0, 0, 0, 0, 0, 0)
     return {"rows": [{
-        "total_customers": int(row[0] or 0),
-        "valid_customers": int(row[1] or 0),
-        "dispatch_customers": int(row[2] or 0),
+        "total_customers": int(official.get("numberOfCustomers") or 0) if official else int(row[0] or 0),
+        "valid_customers": int(official.get("numberOfValidCustomers") or 0) if official else int(row[1] or 0),
+        "dispatch_customers": int(official.get("numberOfCustomersDispatched") or 0) if official else int(row[2] or 0),
         "deal_customers": int(row[3] or 0),
-        "deal_amount": float(row[4] or 0),
+        "deal_amount": float(official.get("amountOfOrdersCreated") or 0) if official else float(row[4] or 0),
         "deal_orders": int(row[5] or 0),
         "dispatch_deal_customers": int(row[6] or 0),
     }]}
