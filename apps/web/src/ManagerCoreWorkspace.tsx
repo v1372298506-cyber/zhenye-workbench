@@ -1,0 +1,39 @@
+import {useEffect,useState} from 'react';
+import {Button,Card,DatePicker,Drawer,Empty,Progress,Segmented,Space,Tag,Typography} from 'antd';
+import dayjs from 'dayjs';
+import type {ManagerDashboard,ManagementFollowUp} from './types';
+import './manager-core-workspace.css';
+
+type View='MEMBERS'|'TEAM'|'SALES';
+type Row=ManagerDashboard['rows'][number];
+type Alert=Row['alerts'][number];
+
+const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}:row.light==='RED'?{label:'立即处理',className:'red'}:row.light==='YELLOW'?{label:'待跟进',className:'yellow'}:{label:row.dataStatus==='MISSING_REPORT'?'未提交':'待判断',className:'gray'};
+const followUpLabel=(item:ManagementFollowUp)=>item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中';
+const currentValue=(row:Row,item:ManagementFollowUp)=>item.dimension==='ACCOUNT_COUNT'?row.accountCount:item.dimension==='PRIVATE_MESSAGES'?row.privateMessages:row.conversionRate;
+
+export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,onFollowUp,onAlert,onOpenReports}:{view:View;onView:(view:View)=>void;date:string;onDateChange:(date:string)=>void;dashboard?:ManagerDashboard;onFollowUp:(row:Row)=>void;onAlert:(row:Row,alert:Alert)=>void;onOpenReports:()=>void}){
+  const [selected,setSelected]=useState<Row>();
+  useEffect(()=>setSelected(undefined),[date]);
+  const rows=dashboard?.rows??[];
+  const totals={accounts:rows.reduce((sum,row)=>sum+row.accountCount,0),messages:rows.reduce((sum,row)=>sum+row.privateMessages,0),customers:rows.reduce((sum,row)=>sum+row.totalCustomers,0)};
+  return <section className="manager-core-workspace">
+    <div className="manager-core-toolbar"><div><Segmented value={view} onChange={value=>onView(value as View)} options={[{label:'组员经营',value:'MEMBERS'},{label:'团队目标',value:'TEAM'},{label:'成交分析',value:'SALES'}]}/><Typography.Text type="secondary">{view==='MEMBERS'?'先找异常，再看原因，最后完成跟进':view==='TEAM'?'目标、进度与成员差距':'项目表现、成交贡献与成交周期'}</Typography.Text></div>{view==='MEMBERS'&&<Space wrap><DatePicker allowClear={false} value={dayjs(date)} format="YYYY年MM月DD日" disabledDate={value=>value.isAfter(dayjs(),'day')} onChange={value=>value&&onDateChange(value.format('YYYY-MM-DD'))}/><Tag>团队转化 {dashboard?.teamAverageConversion??0}%</Tag><Tag>{dashboard?.brandBenchmarks?.brand==='YEMEI'?'野美':'帧颜'}大盘 {dashboard?.brandBenchmarks?.conversionRate??0}%</Tag></Space>}</div>
+    {view==='MEMBERS'&&<>
+      <div className="manager-core-summary"><div><span>正常运营账号</span><b>{totals.accounts}<small>个</small></b></div><div><span>所选日私信</span><b>{totals.messages}<small>次</small></b></div><div><span>CRM获客</span><b>{totals.customers}<small>人</small></b></div><button onClick={onOpenReports}><span>日报核验</span><b>{rows.filter(row=>row.reportStatus!=='APPROVED').length}<small>人待处理 →</small></b></button></div>
+      <div className="manager-member-list" role="list" tabIndex={0}>{rows.length?rows.map(row=>{const status=light(row),active=row.followUps.find(item=>item.status!=='GREEN'),primaryAlert=row.alerts[0];return <Card role="listitem" key={row.memberId} className={`manager-member-card is-${status.className}`} onClick={()=>setSelected(row)}>
+        <div className="member-card-heading"><div className={`member-light ${status.className}`}><i/>{status.label}</div><div><b>{row.name}</b><span>在职 {row.daysInRole} 天 · {row.tenureStage}</span></div><span>{row.reportUpdatedAt?`填报 ${dayjs(row.reportUpdatedAt).format('M月D日 HH:mm')}`:'所选日未提交'}</span></div>
+        <div className="member-card-metrics"><div><span>账号</span><b>{row.accountCount}</b><small>同阶段 {row.tenureBenchmark?.accountAverage??0}</small></div><div><span>私信</span><b>{row.privateMessages}</b><small>同阶段 {row.tenureBenchmark?.privateMessageAverage??0}</small></div><div><span>获客</span><b>{row.totalCustomers}</b><small>同阶段 {row.tenureBenchmark?.customerAverage??0}</small></div><div><span>转化率</span><b>{row.privateMessages?`${row.conversionRate}%`:'—'}</b><small>同阶段 {row.tenureBenchmark?.conversionRate??0}%</small></div></div>
+        <div className="member-card-result"><div>{primaryAlert?<><Tag color={primaryAlert.level==='RED'?'red':'gold'}>{primaryAlert.label}</Tag><span>{primaryAlert.reason}</span></>:<><Tag color="green">达标</Tag><span>核心数据达到当前标准</span></>}</div><Button type={row.light==='RED'?'primary':'default'} disabled={!active&&!row.alerts.length} onClick={event=>{event.stopPropagation();onFollowUp(row);}}>{active?'更新跟进':'建立跟进'}</Button></div>
+      </Card>}):<Empty description="所选日期暂无组员数据"/>}</div>
+      <Drawer width={560} title={selected?`${selected.name} · 经营详情`:''} open={!!selected} onClose={()=>setSelected(undefined)} extra={selected&&<Space><Button onClick={onOpenReports}>查看日报</Button><Button type="primary" disabled={!selected.followUps.some(item=>item.status!=='GREEN')&&!selected.alerts.length} onClick={()=>onFollowUp(selected)}>管理跟进</Button></Space>}>
+        {selected&&<div className="manager-member-drawer"><div className={`drawer-status ${light(selected).className}`}><i/><div><b>{light(selected).label}</b><span>{selected.reportUpdatedAt?`最后填报 ${dayjs(selected.reportUpdatedAt).format('YYYY年M月D日 HH:mm')}`:'所选日期没有日报，部分指标无法判断'}</span></div></div>
+          <div className="drawer-metrics">{[['运营账号',selected.accountCount,'个'],['私信次数',selected.privateMessages,'次'],['CRM获客',selected.totalCustomers,'人'],['私信转化',selected.privateMessages?selected.conversionRate:'—','%']].map(([label,value,unit])=><div key={String(label)}><span>{label}</span><b>{value}<small>{value==='—'?'':unit}</small></b></div>)}</div>
+          <section><h4>参考基准</h4><div className="drawer-benchmarks"><div><span>本组转化平均</span><b>{dashboard?.teamAverageConversion??0}%</b></div><div><span>{dashboard?.brandBenchmarks?.brand==='YEMEI'?'野美':'帧颜'}大盘平均</span><b>{dashboard?.brandBenchmarks?.conversionRate??0}%</b></div><div><span>{selected.tenureStage}同阶段</span><b>{selected.tenureBenchmark?.conversionRate??0}%</b></div></div></section>
+          <section><h4>异常与建议动作</h4>{selected.alerts.length?<div className="drawer-alerts">{selected.alerts.map(alert=><button key={alert.dimension} onClick={()=>onAlert(selected,alert)}><Tag color={alert.level==='RED'?'red':'gold'}>{alert.label}</Tag><div><b>{alert.currentValue} / 标准 {alert.benchmarkValue}</b><span>{alert.reason}</span></div><em>处理 →</em></button>)}</div>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有需要处理的异常"/>}</section>
+          <section><h4>跟进记录</h4>{selected.followUps.length?selected.followUps.map(item=>{const current=currentValue(selected,item),percent=Math.min(100,Math.round(current/Math.max(1,item.targetValue)*100));return <div className="drawer-follow-up" key={item.id}><div><Tag color={item.status==='GREEN'?'green':item.status==='RED'?'red':'gold'}>{followUpLabel(item)}</Tag><b>{current} / {item.targetValue}</b></div><span>{item.note}</span><Progress percent={percent} showInfo={false} strokeColor={item.status==='GREEN'?'#2ca66f':item.status==='RED'?'#dc625f':'#d6a11c'}/><small>截止 {dayjs(item.dueAt).format('M月D日 HH:mm')}</small></div>}):<Typography.Text type="secondary">尚未建立跟进记录</Typography.Text>}</section>
+        </div>}
+      </Drawer>
+    </>}
+  </section>;
+}
