@@ -1794,7 +1794,12 @@ export default function App() {
   const install=async()=>{if(installPrompt){await installPrompt.prompt();setInstallPrompt(undefined);}else setInstallHelp(true);};
   const isAdmin = data.user?.role !== "OPERATOR";
   const menu = useMemo(
-    () => [
+    () => data.user?.role==='MANAGER' ? [
+      { key: "/", icon: <DashboardOutlined />, label: "工作台" },
+      { key: "/daily-reports", icon: <MessageOutlined />, label: "每日核验" },
+      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" },{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
+      ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
+    ] : [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: data.user?.role==='SUPER_ADMIN'?"学习内容":"学习地图" }]:[]),
@@ -1812,7 +1817,7 @@ export default function App() {
         ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
-    [isAdmin, data.user?.role],
+    [isAdmin, data.user?.role, data.user?.permissions],
   );
   if (data.loading)
     return (
@@ -1880,7 +1885,7 @@ export default function App() {
             items={menu}
             onClick={({ key }) => nav(key)}
           />
-          {!collapsed&&<div className="sidebar-note">
+          {!collapsed&&data.user.role!=='MANAGER'&&<div className="sidebar-note">
             <ThunderboltOutlined />
             <span>
               首个可运行版本
