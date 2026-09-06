@@ -220,6 +220,13 @@ model ManagementAlertState {
   actionAt            DateTime?
   followUpId          String?
   firstHandledAt      DateTime?
+  firstAlertedAt      DateTime?
+  redAt               DateTime?
+  resolvedAt          DateTime?
+  alertCount          Int      @default(0)
+  handledCount        Int      @default(0)
+  redCount            Int      @default(0)
+  redResolvedCount    Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   @@unique([memberId, dimension])
