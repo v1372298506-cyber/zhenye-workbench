@@ -437,6 +437,7 @@ body {
   color: #fff;
 }
 .manager-focus-home .team-goals-board,.manager-focus-home .sales-board{--board-border:#e7e5ec;--board-radius:16px}.manager-focus-home .team-goals-board .team-month-goal,.manager-focus-home .team-goals-board .member-goals-panel,.manager-focus-home .sales-detail,.manager-focus-home .sales-kpi{border-color:var(--board-border)!important;border-radius:var(--board-radius)!important;box-shadow:none!important}.manager-focus-home .sales-toolbar,.manager-focus-home .team-goals-board .goal-month-strip{min-height:78px;margin:0 0 14px;padding:14px 2px}.manager-focus-home .sales-toolbar h3,.manager-focus-home .team-goals-board h3{font-size:21px;margin:5px 0 7px}.manager-focus-home .sales-detail{padding:18px}.manager-focus-home .sales-definition,.manager-focus-home .sales-footnote,.manager-focus-home .goal-board-note{font-size:12px;color:#7e7a87}.manager-focus-home .ant-table-thead>tr>th{font-size:12px;color:#696572;background:#f7f6f9}.manager-focus-home .ant-table-tbody>tr>td{font-size:13px}
+.manager-focus-home.board-members .compact-section-title,.manager-focus-home.board-members .manager-dimension-summary,.manager-focus-home.board-members .manager-traffic-card{display:none}.manager-focus-home.board-team .manager-core-workspace,.manager-focus-home.board-sales .manager-core-workspace{display:none}
 .ant-table-wrapper {
   background: #fff;
   border-radius: 18px;

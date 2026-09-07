@@ -3,6 +3,7 @@ import type { Effectiveness, Goal, Summary, User } from './types';
 import { goalProgress, monthPace, paceLabels, type PaceState } from './goal-progress';
 import './team-goals-board.css';
 import { MemberProgressPanel } from './MemberProgressPanel';
+import { FeedbackState } from './FeedbackState';
 
 const metrics = [
   { code: 'valid_leads', field: 'validLeads', name: '有效客资', unit: '人', color: '#7361e8', caption: '获客质量' },
@@ -34,6 +35,9 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
     const memberTargets = periodGoals.filter((goal) => goal.scope === 'USER' && goal.metricCode === metric.code && operators.some((member) => member.id === goal.userId));
     return { ...metric, progress, memberTarget: memberTargets.reduce((sum, goal) => sum + goal.target, 0), configured: memberTargets.filter((goal) => goal.target > 0).length };
   });
+
+  if (loading && !periodSummary) return <section className="team-goals-board"><FeedbackState kind="loading" title="正在读取团队目标" detail="正在同步 CRM 实际值与成员进度"/></section>;
+  if (!loading && !periodSummary) return <section className="team-goals-board"><FeedbackState kind="empty" title="所选月份暂无团队数据" detail="可切换月份，或在目标管理中先配置团队目标"/></section>;
 
   return <section className="team-goals-board">
     <div className="goal-month-strip">

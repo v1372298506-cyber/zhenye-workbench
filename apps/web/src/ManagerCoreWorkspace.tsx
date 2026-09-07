@@ -3,6 +3,7 @@ import {RightOutlined} from '@ant-design/icons';
 import {Button,DatePicker,Drawer,Empty,Progress,Segmented,Skeleton,Space,Tag,Typography} from 'antd';
 import dayjs from 'dayjs';
 import type {ManagerDashboard,ManagementFollowUp} from './types';
+import {FeedbackState} from './FeedbackState';
 import './manager-core-workspace.css';
 
 type View='MEMBERS'|'TEAM'|'SALES';
@@ -13,7 +14,7 @@ const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}
 const followUpLabel=(item:ManagementFollowUp)=>item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中';
 const currentValue=(row:Row,item:ManagementFollowUp)=>item.dimension==='ACCOUNT_COUNT'?row.accountCount:item.dimension==='PRIVATE_MESSAGES'?row.privateMessages:row.conversionRate;
 
-export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,onFollowUp,onAlert,onOpenReports}:{view:View;onView:(view:View)=>void;date:string;onDateChange:(date:string)=>void;dashboard?:ManagerDashboard;onFollowUp:(row:Row)=>void;onAlert:(row:Row,alert:Alert)=>void;onOpenReports:()=>void}){
+export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,error,onRetry,onFollowUp,onAlert,onOpenReports}:{view:View;onView:(view:View)=>void;date:string;onDateChange:(date:string)=>void;dashboard?:ManagerDashboard;error?:string;onRetry?:()=>void;onFollowUp:(row:Row)=>void;onAlert:(row:Row,alert:Alert)=>void;onOpenReports:()=>void}){
   const [selected,setSelected]=useState<Row>();
   useEffect(()=>setSelected(undefined),[date]);
   const rows=dashboard?.rows??[];
@@ -24,7 +25,7 @@ export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,on
     {view==='MEMBERS'&&<>
       <div className="manager-core-summary"><div><span>正常运营账号</span><b>{totals.accounts}<small>个</small></b></div><div><span>所选日私信</span><b>{totals.messages}<small>次</small></b></div><div><span>CRM获客</span><b>{totals.customers}<small>人</small></b></div><button onClick={onOpenReports}><span>日报核验</span><b>{rows.filter(row=>row.reportStatus!=='APPROVED').length}<small>人待处理 →</small></b></button></div>
       <div className="manager-list-heading"><div><b>组员经营状态</b><span>共 {rows.length} 名组员，红灯和黄灯优先</span></div><span>点击任意一行查看详情</span></div>
-      <div className="manager-member-list" role="list" tabIndex={0}>{loading?<div className="manager-list-loading"><Skeleton active paragraph={{rows:5}}/></div>:rows.length?rows.map(row=>{const status=light(row),active=row.followUps.find(item=>item.status!=='GREEN'),primaryAlert=row.alerts[0];return <div role="button" tabIndex={0} aria-label={`查看${row.name}的经营详情`} key={row.memberId} className={`manager-member-card is-${status.className}`} onClick={()=>setSelected(row)} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelected(row);}}}>
+      <div className="manager-member-list" role="list" tabIndex={0}>{error?<FeedbackState kind="error" title="组员经营数据暂时无法读取" detail={error} onRetry={onRetry}/>:loading?<div className="manager-list-loading"><Skeleton active paragraph={{rows:5}}/></div>:rows.length?rows.map(row=>{const status=light(row),active=row.followUps.find(item=>item.status!=='GREEN'),primaryAlert=row.alerts[0];return <div role="button" tabIndex={0} aria-label={`查看${row.name}的经营详情`} key={row.memberId} className={`manager-member-card is-${status.className}`} onClick={()=>setSelected(row)} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelected(row);}}}>
         <div className="member-card-heading"><div className={`member-light ${status.className}`}><i/>{status.label}</div><div><b>{row.name}</b><span>在职 {row.daysInRole} 天 · {row.tenureStage}</span></div><span>{row.reportUpdatedAt?`填报 ${dayjs(row.reportUpdatedAt).format('M月D日 HH:mm')}`:'所选日未提交'}</span></div>
         <div className="member-card-metrics"><div><span>账号</span><b>{row.accountCount}</b><small>同阶段 {row.tenureBenchmark?.accountAverage??0}</small></div><div><span>私信</span><b>{row.privateMessages}</b><small>同阶段 {row.tenureBenchmark?.privateMessageAverage??0}</small></div><div><span>获客</span><b>{row.totalCustomers}</b><small>同阶段 {row.tenureBenchmark?.customerAverage??0}</small></div><div><span>转化率</span><b>{row.privateMessages?`${row.conversionRate}%`:'—'}</b><small>同阶段 {row.tenureBenchmark?.conversionRate??0}%</small></div></div>
         <div className="member-card-result"><div>{primaryAlert?<><Tag color={primaryAlert.level==='RED'?'red':'gold'}>{primaryAlert.label}</Tag><span>{primaryAlert.reason}</span></>:<><Tag color="green">达标</Tag><span>核心数据达到当前标准</span></>}</div><div className="member-card-actions"><Button type={row.light==='RED'?'primary':'default'} disabled={!active&&!row.alerts.length} onClick={event=>{event.stopPropagation();onFollowUp(row);}}>{active?'更新跟进':'建立跟进'}</Button><span>查看详情 <RightOutlined/></span></div></div>
