@@ -86,8 +86,14 @@ class ApiController {
   private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
+  private forecastModel(){return this.runtimeFile(resolve(__dirname,'forecast-model.json'));}
   private async syncJoinedAt(members:typeof store.members){const bound=members.filter((member)=>member.crmEmployeeId);if(!bound.length)return 0;try{const profiles=await this.crm.employees(bound.map((member)=>member.crmEmployeeId!));const byId=new Map(profiles.map((item)=>[item.crmEmployeeId,item.createdAt]));let changed=0;for(const member of bound){const date=byId.get(member.crmEmployeeId!);if(!date)continue;const joinedAt=new Date(`${date}T00:00:00+08:00`).toISOString();if(member.joinedAt!==joinedAt||member.joinedAtSource!=='CRM'){member.joinedAt=joinedAt;member.joinedAtSource='CRM';changed++;}}if(changed)await store.save();return changed;}catch(error){console.error('CRM employee joined-at sync failed',error);return 0;}}
   @Get('health') health() { return { status: 'ok', time: new Date().toISOString() }; }
+  @Get('sales-forecast/model') salesForecastModel(@Headers('x-demo-user') id?:string) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const payload=this.forecastModel();
+    return payload??{error:'FORECAST_MODEL_UNAVAILABLE'};
+  }
   async runAutomaticInspection(){const sourceDate=shiftDate(shanghaiDate(),-1),existing=await store.inspectionRun(sourceDate);if(existing?.status==='COMPLETED')return existing;await store.startInspection(sourceDate);const admin=store.members.find(member=>member.active&&member.role==='SUPER_ADMIN');let completed=0;try{for(const team of store.teams){await this.managerDashboard(admin?.id,sourceDate,team.id);completed++;}return await store.finishInspection(sourceDate,'COMPLETED',completed);}catch(error){await store.finishInspection(sourceDate,'FAILED',completed,error instanceof Error?error.message:'UNKNOWN_ERROR');throw error;}}
   @Post('evidence-files')
   @UseInterceptors(FileInterceptor('file',{storage:diskStorage({destination:(_req,_file,done)=>{const dir=evidenceDirectory();mkdirSync(dir,{recursive:true});done(null,dir);},filename:(_req,file,done)=>done(null,`${randomUUID()}${extname(file.originalname).toLowerCase()}`)}),limits:{fileSize:12*1024*1024},fileFilter:(_req,file,done)=>done(null,/^(image\/(jpeg|png|webp)|audio\/(mpeg|mp4|wav|x-m4a)|application\/pdf)$/.test(file.mimetype))}))

@@ -5,6 +5,7 @@ import { SalesBoard } from './SalesBoard';
 import { PersonalBoards } from './PersonalBoards';
 import { ManagerTodayChecklist, type ManagerChecklistItem } from './ManagerTodayChecklist';
 import { ManagerCoreWorkspace } from './ManagerCoreWorkspace';
+import { SalesForecastPage } from './SalesForecastPage';
 import { BoundedTable as Table } from './BoundedTable';
 import './desktop-scroll.css';
 import { monthPace } from './goal-progress';
@@ -1814,7 +1815,7 @@ export default function App() {
           ]
         : []),
       ...(data.user?.role === "SUPER_ADMIN"
-        ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
+        ? [{key:'/sales-forecast',icon:<BarChartOutlined/>,label:'成交预估'},{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
     [isAdmin, data.user?.role, data.user?.permissions],
@@ -1910,6 +1911,7 @@ export default function App() {
             <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'TEAM')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
+            <Route path="/sales-forecast" element={data.user?.role==='SUPER_ADMIN'?<SalesForecastPage/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
               element={
