@@ -1300,10 +1300,13 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
 function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [kind, setKind] = useState<"metric" | "goal">();
   const [deletingGoal,setDeletingGoal]=useState<Goal>();
+  const [editingGoal,setEditingGoal]=useState<Goal>();
   const [goalDeleteLoading,setGoalDeleteLoading]=useState(false);
   const [dailyOpen,setDailyOpen]=useState(false);
+  const [editingDailyGoal,setEditingDailyGoal]=useState<DailyGoal>();
   const [dailyMode,setDailyMode]=useState<'DATE'|'LONG_TERM'>('DATE');
   const [dailyForm]=Form.useForm();
+  const [goalEditForm]=Form.useForm();
   const [goalView,setGoalView]=useState<'ALL'|'USER'|'TEAM'>('ALL');
   const [goalMonth,setGoalMonth]=useState<string>('all');
   const [goalMetric,setGoalMetric]=useState<string>('all');
@@ -1337,7 +1340,10 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     catch{msg.error('目标删除失败，请稍后重试');}
     finally{setGoalDeleteLoading(false);}
   };
-  const saveDailyGoals=async()=>{const values=await dailyForm.validateFields();await api('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':values.date.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日客资目标已保存':'当日客资目标已保存');setDailyOpen(false);dailyForm.resetFields();await data.reload();};
+  const openGoalEdit=(goal:Goal)=>{setEditingGoal(goal);goalEditForm.setFieldsValue({target:goal.target});};
+  const saveGoalEdit=async()=>{if(!editingGoal)return;try{const {target}=await goalEditForm.validateFields();await api('/admin/goals',{method:'POST',body:JSON.stringify({month:editingGoal.month,scope:editingGoal.scope,targetIds:[editingGoal.scope==='TEAM'?editingGoal.teamId:editingGoal.userId],metricTargets:[{metricCode:editingGoal.metricCode,target}]})});msg.success('目标已更新');setEditingGoal(undefined);goalEditForm.resetFields();await data.reload();}catch{msg.error('目标更新失败，请检查目标值后重试');}};
+  const openDailyGoalEdit=(goal:DailyGoal)=>{setEditingDailyGoal(goal);setDailyMode(goal.date==='LONG_TERM'?'LONG_TERM':'DATE');dailyForm.setFieldsValue({date:goal.date==='LONG_TERM'?undefined:dayjs(goal.date),targetIds:[goal.userId],target:goal.target});setDailyOpen(true);};
+  const saveDailyGoals=async()=>{try{const values=await dailyForm.validateFields();await api('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':values.date.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日客资目标已更新':'当日客资目标已更新');setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();await data.reload();}catch{msg.error('每日目标保存失败，请检查填写内容后重试');}};
   const dailyMembers=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(data.user?.role==='SUPER_ADMIN'||member.teamId===data.user?.teamId));
   return (
     <div className="page">
@@ -1351,12 +1357,10 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </div>
         {data.user?.role !== "OPERATOR" && (
           <Space wrap>
-            <Button onClick={()=>{setDailyMode('DATE');dailyForm.setFieldsValue({date:dayjs(),targetIds:dailyMembers.map((member)=>member.id)});setDailyOpen(true);}}>设置每日目标</Button>
+            <Button onClick={()=>{setEditingDailyGoal(undefined);setDailyMode('DATE');dailyForm.setFieldsValue({date:dayjs(),targetIds:dailyMembers.map((member)=>member.id),target:undefined});setDailyOpen(true);}}>设置每日目标</Button>
+            <Button type="primary" onClick={() => {form.resetFields();setKind("goal");}}>创建月目标</Button>
             {data.user?.role === "SUPER_ADMIN"&&<>
             <Button onClick={() => setKind("metric")}>新增指标</Button>
-            <Button type="primary" onClick={() => setKind("goal")}>
-              创建目标
-            </Button>
             </>}
           </Space>
         )}
@@ -1373,7 +1377,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         ]}
       />
       <Typography.Title level={4} style={{marginTop:28}}>今日客资目标</Typography.Title>
-      <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`}]}/>
+      <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
       <Typography.Title level={4} style={{ marginTop: 28 }}>
         目标管理
       </Typography.Title>
@@ -1397,7 +1401,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           { title: "指标", dataIndex: "metricCode", render: metricName, sorter:(a,b)=>metricName(a.metricCode).localeCompare(metricName(b.metricCode),'zh-CN') },
           { title: "目标值", dataIndex: "target", render:(v:number)=>v.toLocaleString(), sorter:(a,b)=>a.target-b.target },
           { title: "月份", dataIndex: "month", render: (v:string) => `${v.slice(0,4)}年${Number(v.slice(5))}月`, sorter:(a,b)=>a.month.localeCompare(b.month), defaultSortOrder:'descend' as const },
-          ...(data.user?.role==='SUPER_ADMIN'?[{title:'操作',width:90,render:(_:unknown,goal:Goal)=><Button danger type="link" onClick={()=>setDeletingGoal(goal)}>删除</Button>}]:[]),
+          ...(data.user?.role!=='OPERATOR'?[{title:'操作',width:150,render:(_:unknown,goal:Goal)=><Space size={4}><Button type="link" onClick={()=>openGoalEdit(goal)}>修改</Button>{data.user?.role==='SUPER_ADMIN'&&<Button danger type="link" onClick={()=>setDeletingGoal(goal)}>删除</Button>}</Space>}]:[]),
         ]}
       />
       <Modal
@@ -1454,7 +1458,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                       rules={[{ required: true }]}
                     >
                       <Select mode="multiple" maxTagCount="responsive" placeholder="选择一个或多个已注册账号"
-                        options={data.members.filter((m)=>m.active).map((m) => ({
+                      options={data.members.filter((m)=>m.active&&(data.user?.role==='SUPER_ADMIN'||m.teamId===data.user?.teamId)).map((m) => ({
                           label: `${m.name}（${m.username}）`,
                           value: m.id,
                         }))}
@@ -1467,7 +1471,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                       rules={[{ required: true }]}
                     >
                       <Select mode="multiple" maxTagCount="responsive"
-                        options={data.teams.map((t) => ({
+                        options={data.teams.filter((t)=>data.user?.role==='SUPER_ADMIN'||t.id===data.user?.teamId).map((t) => ({
                           label: t.name,
                           value: t.id,
                         }))}
@@ -1483,9 +1487,10 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           )}
         </Form>
       </Modal>
-      <Modal title="批量设置每日客资目标" open={dailyOpen} onCancel={()=>setDailyOpen(false)} onOk={saveDailyGoals} okText="保存目标">
-        <Form form={dailyForm} layout="vertical"><Form.Item label="生效方式"><Segmented block value={dailyMode} onChange={(value)=>setDailyMode(value as typeof dailyMode)} options={[{label:'指定日期',value:'DATE'},{label:'长期每日',value:'LONG_TERM'}]}/></Form.Item>{dailyMode==='DATE'&&<Form.Item label="日期" name="date" rules={[{required:true}]}><DatePicker format="YYYY年MM月DD日" style={{width:'100%'}}/></Form.Item>}<Form.Item label="选择成员（可多选）" name="targetIds" rules={[{required:true,message:'请选择成员'}]}><Select mode="multiple" maxTagCount="responsive" options={dailyMembers.map((member)=>({label:`${member.name}（${member.username}）`,value:member.id}))}/></Form.Item><Form.Item label="每人每日有效客资目标" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item></Form>
+      <Modal title={editingDailyGoal?'修改每日客资目标':'批量设置每日客资目标'} open={dailyOpen} onCancel={()=>{setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();}} onOk={saveDailyGoals} okText={editingDailyGoal?'保存修改':'保存目标'}>
+        <Form form={dailyForm} layout="vertical"><Form.Item label="生效方式"><Segmented disabled={!!editingDailyGoal} block value={dailyMode} onChange={(value)=>setDailyMode(value as typeof dailyMode)} options={[{label:'指定日期',value:'DATE'},{label:'长期每日',value:'LONG_TERM'}]}/></Form.Item>{dailyMode==='DATE'&&<Form.Item label="日期" name="date" rules={[{required:true}]}><DatePicker disabled={!!editingDailyGoal} format="YYYY年MM月DD日" style={{width:'100%'}}/></Form.Item>}<Form.Item label="选择成员（可多选）" name="targetIds" rules={[{required:true,message:'请选择成员'}]}><Select disabled={!!editingDailyGoal} mode="multiple" maxTagCount="responsive" options={dailyMembers.map((member)=>({label:`${member.name}（${member.username}）`,value:member.id}))}/></Form.Item><Form.Item label="每人每日有效客资目标" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item></Form>
       </Modal>
+      <Modal title={`修改${editingGoal?`${targetName(editingGoal)}的${metricName(editingGoal.metricCode)}目标`:''}`} open={!!editingGoal} onCancel={()=>{setEditingGoal(undefined);goalEditForm.resetFields();}} onOk={()=>void saveGoalEdit()} okText="保存修改"><Typography.Paragraph type="secondary">{editingGoal&&`${editingGoal.month.slice(0,4)}年${Number(editingGoal.month.slice(5))}月 · ${editingGoal.scope==='TEAM'?'团队目标':'个人目标'}`}</Typography.Paragraph><Form form={goalEditForm} layout="vertical"><Form.Item label="目标值" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter={editingGoal?data.metrics.find(metric=>metric.code===editingGoal.metricCode)?.unit:''}/></Form.Item></Form></Modal>
       <Modal title="确认删除这条目标？" open={!!deletingGoal} okText="确认删除" okButtonProps={{danger:true,loading:goalDeleteLoading}} cancelText="取消" onCancel={()=>!goalDeleteLoading&&setDeletingGoal(undefined)} onOk={confirmDeleteGoal}>
         {deletingGoal&&`${targetName(deletingGoal)} · ${metricName(deletingGoal.metricCode)} · ${deletingGoal.target.toLocaleString()}`}<br/><Typography.Text type="secondary">删除后无法恢复。</Typography.Text>
       </Modal>
