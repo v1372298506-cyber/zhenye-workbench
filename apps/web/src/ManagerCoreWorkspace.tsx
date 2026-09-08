@@ -1,14 +1,41 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {RightOutlined} from '@ant-design/icons';
-import {Button,DatePicker,Drawer,Empty,Progress,Segmented,Skeleton,Space,Tag,Typography} from 'antd';
+import {Button,DatePicker,Drawer,Empty,Progress,Skeleton,Space,Tag,Typography} from 'antd';
 import dayjs from 'dayjs';
 import type {ManagerDashboard,ManagementFollowUp,Summary} from './types';
 import {FeedbackState} from './FeedbackState';
 import './manager-core-workspace.css';
 
-type View='MEMBERS'|'TEAM'|'SALES';
+export type ManagerBoardView='MEMBERS'|'TEAM'|'SALES';
+type View=ManagerBoardView;
 type Row=ManagerDashboard['rows'][number];
 type Alert=Row['alerts'][number];
+
+const viewTabs:Array<{value:View;label:string}>=[{label:'组员经营',value:'MEMBERS'},{label:'团队目标',value:'TEAM'},{label:'成交分析',value:'SALES'}];
+
+/** Shared-layout tabs without introducing another UI runtime to the workbench. */
+export function ManagerBoardTabs({value,onChange,labels='short'}:{value:View;onChange:(value:View)=>void;labels?:'short'|'full'}){
+  const activeIndex=viewTabs.findIndex(item=>item.value===value);
+  return <div className="manager-board-tabs" style={{'--active-tab':Math.max(0,activeIndex)} as CSSProperties} role="tablist" aria-label="组长看板切换">
+    {viewTabs.map(item=><button key={item.value} type="button" role="tab" aria-selected={item.value===value} className={item.value===value?'is-active':''} onClick={()=>onChange(item.value)}>{labels==='full'?item.value==='MEMBERS'?'组员三维看板':item.value==='TEAM'?'团队目标看板':'成交看板':item.label}</button>)}
+  </div>;
+}
+
+function AnimatedMetricNumber({value}:{value:number}){
+  const [shown,setShown]=useState(value);
+  const previous=useRef<number|undefined>(undefined);
+  useEffect(()=>{
+    const startValue=previous.current;
+    previous.current=value;
+    if(startValue===undefined||startValue===value){setShown(value);return;}
+    const start=performance.now(),duration=420;
+    let frame=0;
+    const tick=(now:number)=>{const progress=Math.min(1,(now-start)/duration);const eased=1-Math.pow(1-progress,3);setShown(Math.round(startValue+(value-startValue)*eased));if(progress<1)frame=requestAnimationFrame(tick);};
+    frame=requestAnimationFrame(tick);
+    return()=>cancelAnimationFrame(frame);
+  },[value]);
+  return <span className="animated-metric-number">{shown.toLocaleString()}</span>;
+}
 
 const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}:row.light==='RED'?{label:'立即处理',className:'red'}:row.light==='YELLOW'?{label:'待跟进',className:'yellow'}:{label:row.dataStatus==='MISSING_REPORT'?'未提交':'待判断',className:'gray'};
 const followUpLabel=(item:ManagementFollowUp)=>item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中';
@@ -29,10 +56,10 @@ export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,er
   return <section className="manager-core-workspace">
     <div className="manager-core-toolbar">
       <div className="manager-core-heading"><span>TEAM COMMAND</span><b>团队经营看板</b><Typography.Text type="secondary">{viewCopy}</Typography.Text></div>
-      <div className="manager-core-controls"><Segmented value={view} onChange={value=>onView(value as View)} options={[{label:'组员经营',value:'MEMBERS'},{label:'团队目标',value:'TEAM'},{label:'成交分析',value:'SALES'}]}/>{view==='MEMBERS'&&<Space wrap className="manager-core-filters"><DatePicker allowClear={false} value={dayjs(date)} format="YYYY年MM月DD日" disabledDate={value=>value.isAfter(dayjs(),'day')} onChange={value=>value&&onDateChange(value.format('YYYY-MM-DD'))}/><Tag>团队转化 {dashboard?.teamAverageConversion??0}%</Tag><Tag>{dashboard?.brandBenchmarks?.brand==='YEMEI'?'野美':'帧颜'}大盘 {dashboard?.brandBenchmarks?.conversionRate??0}%</Tag><Tag color={crmHealthy?'green':'gold'}>{crmHealthy?'CRM 已同步':'CRM 数据待确认'}{crmSummary?.syncedAt?` · ${dayjs(crmSummary.syncedAt).format('HH:mm')}`:''}</Tag></Space>}</div>
+      <div className="manager-core-controls"><ManagerBoardTabs value={view} onChange={onView}/>{view==='MEMBERS'&&<Space wrap className="manager-core-filters"><DatePicker allowClear={false} value={dayjs(date)} format="YYYY年MM月DD日" disabledDate={value=>value.isAfter(dayjs(),'day')} onChange={value=>value&&onDateChange(value.format('YYYY-MM-DD'))}/><Tag>团队转化 {dashboard?.teamAverageConversion??0}%</Tag><Tag>{dashboard?.brandBenchmarks?.brand==='YEMEI'?'野美':'帧颜'}大盘 {dashboard?.brandBenchmarks?.conversionRate??0}%</Tag><Tag color={crmHealthy?'green':'gold'}>{crmHealthy?'CRM 已同步':'CRM 数据待确认'}{crmSummary?.syncedAt?` · ${dayjs(crmSummary.syncedAt).format('HH:mm')}`:''}</Tag></Space>}</div>
     </div>
     {view==='MEMBERS'&&<>
-      <div className="manager-core-summary"><div><span>正常运营账号</span><b>{totals.accounts}<small>个</small></b><em>账号档案实时汇总</em></div><div><span>所选日私信</span><b>{totals.messages}<small>次</small></b><em>来自组员每日填报</em></div><div><span>CRM 获客</span><b>{totals.customers}<small>人</small></b><em>CRM 实时回流数据</em></div><button onClick={()=>onOpenReports()}><span>日报核验</span><b>{rows.filter(row=>row.reportStatus!=='APPROVED').length}<small>人待处理</small></b><em>进入核验队列 <RightOutlined/></em></button></div>
+      <div className="manager-core-summary"><div><span>正常运营账号</span><b><AnimatedMetricNumber value={totals.accounts}/><small>个</small></b><em>账号档案实时汇总</em></div><div><span>所选日私信</span><b><AnimatedMetricNumber value={totals.messages}/><small>次</small></b><em>来自组员每日填报</em></div><div><span>CRM 获客</span><b><AnimatedMetricNumber value={totals.customers}/><small>人</small></b><em>CRM 实时回流数据</em></div><button onClick={()=>onOpenReports()}><span>日报核验</span><b><AnimatedMetricNumber value={rows.filter(row=>row.reportStatus!=='APPROVED').length}/><small>人待处理</small></b><em>进入核验队列 <RightOutlined/></em></button></div>
       {!loading&&priorityRows.length>0&&<div className="manager-priority-strip"><div><span>优先队列</span><b>先完成这 {priorityRows.length} 位成员的闭环</b><small>每处理一项，今日管理清单会自动更新</small></div><div className="manager-priority-actions">{priorityRows.map(row=>{const needsReport=row.reportStatus!=='APPROVED';const active=row.followUps.find(item=>item.status!=='GREEN');return <button key={row.memberId} onClick={()=>needsReport?onOpenReports(row):onFollowUp(row)}><i className={light(row).className}/><span>{row.name}</span><em>{needsReport?'核验日报':active?'更新跟进':'处理异常'}</em><RightOutlined/></button>;})}</div></div>}
       <div className="manager-list-heading"><div><b>组员经营状态</b><span>共 {rows.length} 名组员，红灯和黄灯优先</span></div><span>点击任意一行查看详情</span></div>
       <div className="manager-member-list" role="list" tabIndex={0}>{error?<FeedbackState kind="error" title="组员经营数据暂时无法读取" detail={error} onRetry={onRetry}/>:loading?<div className="manager-list-loading"><Skeleton active paragraph={{rows:5}}/></div>:rows.length?rows.map(row=>{const status=light(row),active=row.followUps.find(item=>item.status!=='GREEN'),primaryAlert=row.alerts[0];return <div role="button" tabIndex={0} aria-label={`查看${row.name}的经营详情`} key={row.memberId} className={`manager-member-card is-${status.className}`} onClick={()=>setSelected(row)} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelected(row);}}}>
