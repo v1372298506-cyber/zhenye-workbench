@@ -1130,6 +1130,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const teamName = (id: string | null) =>
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
+  const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
+  const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
   return (
     <div className="page">
       {ctx}
@@ -1150,13 +1152,13 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         )}
       </Flex>
       <Row gutter={[16, 16]} className="team-summary desktop-scroll-list" tabIndex={0} aria-label="团队列表">
-        {data.teams.map((t) => (
+        {scopedTeams.map((t) => (
           <Col xs={24} md={8} key={t.id}>
             <Card extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});msg.success('团队品牌归属已更新');await data.reload();}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
               <Statistic
-                title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{data.members.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
+                title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
                 value={
-                  data.members.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT')
+                  scopedMembers.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT')
                     .length
                 }
                 suffix="人"
@@ -1167,7 +1169,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </Row>
       <Table
         rowKey="id"
-        dataSource={data.members}
+        dataSource={scopedMembers}
         pagination={false}
         scroll={{x:1350}}
         columns={[
@@ -1253,7 +1255,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Form.Item label="所属团队" name="teamId">
                 <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
-                  options={data.teams.map((t) => ({
+                  options={scopedTeams.map((t) => ({
                     label: t.name,
                     value: t.id,
                   }))}

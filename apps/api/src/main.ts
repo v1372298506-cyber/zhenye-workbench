@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { canReadGoal, canWriteGoal } from './goal-access';
 import { conversionSample, teamConversion, memberLight, followUpAchieved } from './dashboard-status';
 import { salesPeriod } from './sales-period';
-import { boardMembers } from './board-scope';
+import { boardMembers, visibleTeams } from './board-scope';
 import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -114,7 +114,7 @@ class ApiController {
   }
   @Get('me') me(@Headers('x-demo-user') id?: string) { return publicMember(currentUser(id)); }
   @Get('companies') companies() { return [company]; }
-  @Get('teams') listTeams() { return store.teams; }
+  @Get('teams') listTeams(@Headers('x-demo-user') id?: string) { return visibleTeams(currentUser(id),store.teams); }
   @Get('members') listMembers(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
     return (user.role === 'SUPER_ADMIN' ? store.members : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
