@@ -159,40 +159,42 @@ function useWorkspace() {
   const [dailyReports,setDailyReports]=useState<DailyReport[]>([]);
   const [operatingAccounts,setOperatingAccounts]=useState<DailyAccount[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
-  const refreshLive=async()=>{
+  const refreshLive=async(role=user?.role)=>{
     setRefreshing(true);
     try {
-      const [s,td,dg,t,tr,tp,rd,ie,ef,mr]=await Promise.all([
+      const [s,td,dg,t,tr,tp,rd,ie,ef,mr,dr]=await Promise.all([
         api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
         api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
         api<Task[]>("/tasks"),
-        user?.role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
-        user?.role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
+        role==='MANAGER'?api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve(undefined),
+        role==='MANAGER'?api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`):Promise.resolve(undefined),
         api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
-        user?.role==='MANAGER'?api<InterventionEffect[]>('/metrics/intervention-effects'):Promise.resolve(undefined),
+        role==='MANAGER'?api<InterventionEffect[]>('/metrics/intervention-effects'):Promise.resolve(undefined),
         api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`),
-        user?.role&&user.role!=='OPERATOR'?api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve([]),
+        role&&role!=='OPERATOR'?api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`):Promise.resolve([]),
+        api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`),
       ]);
-      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setDailyReports(await api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`));setLastUpdated(new Date().toISOString());
+      setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setDailyReports(dr);setLastUpdated(new Date().toISOString());
     } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
   };
+  const refreshDirectory=async()=>{
+    const [nextMembers,nextTeams]=await Promise.all([api<User[]>('/members'),api<Team[]>('/teams')]);
+    setMembers(nextMembers);setTeams(nextTeams);
+  };
   const reload = async () => {
-    setLoading(true);
+    const isInitialLoad=!user;
+    if(isInitialLoad)setLoading(true);
     setError("");
     try {
-      const [u, a, g, m, s, t, ms, ts, dg, td, rd, bs, oa] = await Promise.all([
+      const [u, a, g, m, t, ms, ts, bs, oa] = await Promise.all([
         api<User>("/me"),
         api<WorkApp[]>("/apps"),
         api<Goal[]>("/goals?month=all"),
         api<Metric[]>("/metric-definitions"),
-        api<Summary>(`/metrics/summary?month=${selectedMonth}`),
         api<Task[]>("/tasks"),
         api<User[]>("/members"),
         api<Team[]>("/teams"),
-        api<DailyGoal[]>(`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`),
-        api<TodayData>(`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`),
-        api<{deals:RecentDeal[]}>(`/metrics/recent-deals?month=${selectedMonth}`),
         api<BattleStep[]>("/battle-steps"),
         api<DailyAccount[]>("/operating-accounts"),
       ]);
@@ -200,33 +202,26 @@ function useWorkspace() {
       setApps(a);
       setGoals(g);
       setMetrics(m);
-      setSummary(s);
       setTasks(t);
       setMembers(ms);
       setTeams(ts);
-      setDailyGoals(dg);
-      setToday(td);
-      setRecentDeals(rd.deals);
       setBattleSteps(bs);
       setOperatingAccounts(oa);
-      setDailyReports(await api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`));
-      setEffectiveness(await api<Effectiveness>(`/metrics/effectiveness?month=${selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`));
-      if(u.role!=='OPERATOR')setManagementReviews(await api<ManagementReview[]>(`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`));
-      if(u.role==='MANAGER'){const [ranking,performance,effects]=await Promise.all([api<TeamRanking>(`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`),api<TeamPerformance>(`/metrics/team-performance?month=${selectedMonth}`),api<InterventionEffect[]>('/metrics/intervention-effects')]);setTeamRanking(ranking);setTeamPerformance(performance);setInterventionEffects(effects);}
-      setLastUpdated(new Date().toISOString());
+      if(!isInitialLoad)void refreshLive(u.role);
     } catch {
-      setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
+      if(isInitialLoad)setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
     } finally {
-      setLoading(false);
+      if(isInitialLoad)setLoading(false);
     }
   };
   useEffect(() => {
     reload();
   }, []);
   useEffect(()=>{
-    void refreshLive();
-    const timer=window.setInterval(()=>void refreshLive(),5*60_000);
-    const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive();};
+    if(!user)return;
+    void refreshLive(user.role);
+    const timer=window.setInterval(()=>void refreshLive(user.role),5*60_000);
+    const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive(user.role);};
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);};
   },[selectedMonth,user?.role]);
@@ -257,6 +252,7 @@ function useWorkspace() {
     selectedMonth,
     setSelectedMonth,
     refreshLive,
+    refreshDirectory,
     reload,
   };
 }
@@ -1040,6 +1036,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deletingMember, setDeletingMember] = useState<User>();
   const [deletingTeam, setDeletingTeam] = useState<Team>();
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [usernameAutoFill,setUsernameAutoFill]=useState(true);
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
@@ -1048,6 +1045,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
   const create = async () => {
+    setSaving(true);
     try {
       const v = await form.validateFields();
       if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
@@ -1057,15 +1055,15 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         method: "POST",
         body: JSON.stringify(v),
       });
+      await data.refreshDirectory();
       msg.success(open === "team" ? "团队已创建" : "成员已创建");
       setOpen(undefined);
       setUsernameAutoFill(true);
       form.resetFields();
-      data.reload();
     } catch (error) {
       const code=error instanceof Error ? error.message : '';
       msg.error(code.includes('DUPLICATE_CRM_EMPLOYEE_ID') ? 'CRM员工ID已被其他正常账号绑定' : code.includes('INVALID_OR_DUPLICATE_USERNAME') ? '登录账号已存在' : '保存失败，请检查填写内容');
-    }
+    } finally { setSaving(false); }
   };
   const toggle = async (m: User) => {
     await api(`/admin/members/${m.id}`, {
@@ -1073,7 +1071,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       body: JSON.stringify({ active: !m.active }),
     });
     msg.success(m.active ? "成员已停用" : "成员已启用");
-    data.reload();
+    await data.refreshDirectory();
   };
   const resetPassword = async () => {
     const values = await resetForm.validateFields();
@@ -1095,9 +1093,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       if(values.role==='MANAGER')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
       delete values.pagePermissions;delete values.homeModules;
       await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(values) });
+      await data.refreshDirectory();
       msg.success("成员资料已更新");
       setEditing(undefined);
-      await data.reload();
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       msg.error(code.includes("TEAM_MANAGER_EXISTS") ? "该团队已经有组长，每个团队只能设置一名组长" : code.includes("MANAGER_TEAM_REQUIRED") ? "组长必须选择所属团队" : code.includes("DUPLICATE_CRM_EMPLOYEE_ID") ? "CRM员工ID已被其他正常账号绑定" : code.includes("DUPLICATE_USERNAME") ? "登录账号已存在" : "资料修改失败，请检查填写内容");
@@ -1108,9 +1106,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     setDeleteLoading(true);
     try {
       await api(`/admin/members/${deletingMember.id}`, { method: "DELETE" });
+      await data.refreshDirectory();
       msg.success(`成员“${deletingMember.name}”已删除`);
       setDeletingMember(undefined);
-      await data.reload();
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       msg.error(code.includes("CANNOT_DELETE") ? "超级管理员账号不能删除" : "成员删除失败，请稍后重试");
@@ -1121,9 +1119,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     setDeleteLoading(true);
     try {
       await api(`/admin/teams/${deletingTeam.id}`, { method: "DELETE" });
+      await data.refreshDirectory();
       msg.success(`团队“${deletingTeam.name}”已删除`);
       setDeletingTeam(undefined);
-      await data.reload();
     } catch (error) {
       msg.error(error instanceof Error && error.message.includes("TEAM_NOT_EMPTY") ? "团队内还有成员，请先转移或删除成员" : "团队删除失败，请稍后重试");
     } finally { setDeleteLoading(false); }
@@ -1162,7 +1160,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Row gutter={[16, 16]} className="team-summary desktop-scroll-list" tabIndex={0} aria-label="团队列表">
         {scopedTeams.map((t) => (
           <Col xs={24} md={8} key={t.id}>
-            <Card className="team-overview-card" extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});msg.success('团队品牌归属已更新');await data.reload();}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
+            <Card className="team-overview-card" extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});await data.refreshDirectory();msg.success('团队品牌归属已更新');}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
               <Statistic
                 title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
                 value={
@@ -1227,6 +1225,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         onCancel={() => {setOpen(undefined);setUsernameAutoFill(true);}}
         onOk={create}
         okText="保存"
+        confirmLoading={saving}
+        cancelButtonProps={{disabled:saving}}
       >
         <Form form={form} layout="vertical">
           <Form.Item
