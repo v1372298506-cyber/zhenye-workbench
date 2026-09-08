@@ -1238,7 +1238,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               </Form.Item>
               <Form.Item label="备用入职日期" name="joinedAt" initialValue={dayjs()} rules={[{required:true,message:'请选择入职日期'}]} extra="仅在CRM员工ID不存在或暂时无法读取时使用；CRM时间优先"><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
               <Form.Item name="employmentStatus" initialValue="IN_SERVICE" hidden><Input/></Form.Item>
-              <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工首次登录后必须修改">
+              <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工可直接使用此密码登录">
                 <Input.Password />
               </Form.Item>
               <Form.Item label="身份" name="role" initialValue="OPERATOR">
