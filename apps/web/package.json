@@ -11,6 +11,7 @@
     "antd": "^5.27.2",
     "dayjs": "^1.11.18",
     "oidc-client-ts": "^3.3.0",
+    "pinyin-pro": "^3.29.3",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-router-dom": "^7.8.2"

@@ -106,6 +106,7 @@ import type {
 
 const structuredFollowUpNote=(problem:string,action:string,commitment:string)=>`【发现的问题】${problem.trim()}\n【约定动作】${action.trim()}\n【组员承诺】${commitment.trim()}`;
 const parseFollowUpNote=(note='')=>{const match=note.match(/^【发现的问题】([\s\S]*?)\n【约定动作】([\s\S]*?)\n【组员承诺】([\s\S]*)$/);return match?{problemSummary:match[1],agreedAction:match[2],memberCommitment:match[3]}:{problemSummary:note,agreedAction:'',memberCommitment:''};};
+const usernameFromName=async(name:string)=>{const source=name.trim();if(!source)return '';const {pinyin}=await import('pinyin-pro');return pinyin(source,{toneType:'none',type:'array',nonZh:'consecutive'}).join('').toLowerCase().replace(/[^a-z0-9_-]/g,'').slice(0,32);};
 
 const { Header, Sider, Content } = Layout;
 const { RangePicker } = DatePicker;
@@ -1039,6 +1040,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deletingMember, setDeletingMember] = useState<User>();
   const [deletingTeam, setDeletingTeam] = useState<Team>();
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [usernameAutoFill,setUsernameAutoFill]=useState(true);
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
@@ -1057,6 +1059,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       });
       msg.success(open === "team" ? "团队已创建" : "成员已创建");
       setOpen(undefined);
+      setUsernameAutoFill(true);
       form.resetFields();
       data.reload();
     } catch (error) {
@@ -1140,7 +1143,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         {data.user?.role !== "OPERATOR" && (
           <Space>
             {data.user?.role==='SUPER_ADMIN'&&<Button onClick={() => setOpen("team")}>新增团队</Button>}
-            <Button type="primary" onClick={() => {form.setFieldsValue({role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen("member");}}>
+            <Button type="primary" onClick={() => {setUsernameAutoFill(true);form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen("member");}}>
               新增成员
             </Button>
           </Space>
@@ -1207,7 +1210,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Modal
         title={open === "team" ? "新增团队" : "新增成员"}
         open={!!open}
-        onCancel={() => setOpen(undefined)}
+        onCancel={() => {setOpen(undefined);setUsernameAutoFill(true);}}
         onOk={create}
         okText="保存"
       >
@@ -1217,7 +1220,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             name="name"
             rules={[{ required: true }]}
           >
-            <Input />
+            <Input onChange={event=>{const name=event.target.value;if(open==='member'&&usernameAutoFill)void usernameFromName(name).then(username=>{if(usernameAutoFill&&form.getFieldValue('name')===name)form.setFieldValue('username',username);});}} />
           </Form.Item>
           {open==='team'&&<Form.Item label="所属品牌父类" name="brand" initialValue="ZHENYAN" rules={[{required:true,message:'请选择品牌'}]} extra="团队及组长、组员将自动归入该品牌，并使用对应品牌大盘作为对标。"><Select options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/></Form.Item>}
           {open === "member" && (
@@ -1225,10 +1228,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Form.Item
                 label="登录账号"
                 name="username"
-                extra="员工使用该账号登录工作台"
+                extra={usernameAutoFill?'按成员姓名自动生成；可直接修改登录账号':'已手动修改；修改姓名不会覆盖登录账号'}
                 rules={[{ required: true, message: "请输入登录账号" }]}
               >
-                <Input placeholder="例如 zhangsan" />
+                <Input placeholder="例如 lifei" onChange={()=>setUsernameAutoFill(false)} />
               </Form.Item>
               <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="绑定后自动读取CRM员工账号创建时间作为入职日期">
                 <Input placeholder="例如 1836329200961851392" />
