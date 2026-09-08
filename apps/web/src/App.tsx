@@ -1132,6 +1132,14 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
   const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
   const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
+  const currentMonth=beijingDay().format('YYYY-MM');
+  const teamStaffMovement=(teamId:string)=>{
+    const members=scopedMembers.filter(member=>member.teamId===teamId);
+    return {
+      joined:members.filter(member=>beijingDay(member.joinedAt).format('YYYY-MM')===currentMonth).length,
+      left:members.filter(member=>member.leftAt&&beijingDay(member.leftAt).format('YYYY-MM')===currentMonth).length,
+    };
+  };
   return (
     <div className="page">
       {ctx}
@@ -1154,7 +1162,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Row gutter={[16, 16]} className="team-summary desktop-scroll-list" tabIndex={0} aria-label="团队列表">
         {scopedTeams.map((t) => (
           <Col xs={24} md={8} key={t.id}>
-            <Card extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});msg.success('团队品牌归属已更新');await data.reload();}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
+            <Card className="team-overview-card" extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});msg.success('团队品牌归属已更新');await data.reload();}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
               <Statistic
                 title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
                 value={
@@ -1163,6 +1171,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                 }
                 suffix="人"
               />
+              <div className="team-staff-movement" aria-label={`${t.name}本月人员流动`}>
+                <span>本月入职 <b>{teamStaffMovement(t.id).joined}</b> 人</span>
+                <span>本月离职 <b>{teamStaffMovement(t.id).left}</b> 人</span>
+              </div>
             </Card>
           </Col>
         ))}
