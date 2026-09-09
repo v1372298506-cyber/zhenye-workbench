@@ -20,7 +20,7 @@ import { calculateDailyGuidance } from './daily-guidance';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
-import { groupWeeklyDispatchProjects, weeklyRate } from './weekly-report';
+import { groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, weeklyRate } from './weekly-report';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -404,8 +404,10 @@ class ApiController {
     const scope={brand:brand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
     try {
       if(section!=='members'){
-        const current=await this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids});
-        const previous=await this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids});
+        const currentRaw=await this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids});
+        const previousRaw=await this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids});
+        const current={...currentRaw,dispatch_projects:groupDeepDiveDispatchProjects(currentRaw.dispatch_projects)};
+        const previous={...previousRaw,dispatch_projects:groupDeepDiveDispatchProjects(previousRaw.dispatch_projects)};
         return {teamId,brand,...period,current,previous,updatedAt:new Date().toISOString()};
       }
       const contributions=[];
@@ -489,7 +491,8 @@ class ApiController {
     const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ZHENYAN';if((startDate&&!endDate)||(!startDate&&endDate))return {error:'INVALID_DATE_RANGE'};
     const selected=user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):[];
     const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    return this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
+    const result=await this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
+    return {...result,dispatch_projects:groupDeepDiveDispatchProjects(result.dispatch_projects)};
   }
   @Get('metrics/effectiveness') async effectiveness(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date=shanghaiDate()) {
     const actor=currentUser(id),cacheKey=`${actor.role}:${actor.teamId??'ALL'}:${month}:${date}`,cached=this.effectivenessCache.get(cacheKey);if(cached&&cached.expiresAt>Date.now())return cached.value;

@@ -1,31 +1,69 @@
-export type DispatchProject={name:string;dispatch_customers?:number;deal_customers?:number;deal_orders?:number;gmv?:number};
-export type WeeklyProject={name:string;dispatchCustomers:number;dealCustomers:number;dealOrders:number;gmv:number;share:number};
+export type DispatchProject={name:string;dispatch_customers?:number;deal_customers?:number;deal_orders?:number;gmv?:number;cycle_days?:number|null;cycle_samples?:number};
+export type WeeklyProject={id:string;name:string;dispatchCustomers:number;dealCustomers:number;dealOrders:number;gmv:number;share:number;cycleDays?:number|null;cycleSamples?:number;focus?:'MAJOR'|'REGENERATIVE';children?:WeeklyProject[]};
+
+type ProjectCategory='胸部整形'|'面部轮廓整形'|'吸脂整形'|'微整注射'|'再生/胶原'|'毛发种植'|'口腔治疗'|'私密整形'|'看脸'|'冷门项目'|'眼部整形'|'鼻部整形'|'其他';
+type ProjectParent='三大项'|Exclude<ProjectCategory,'胸部整形'|'面部轮廓整形'|'吸脂整形'|'再生/胶原'>;
+
+const categoryOrder:ProjectParent[]=['三大项','微整注射','毛发种植','口腔治疗','私密整形','看脸','冷门项目','眼部整形','鼻部整形','其他'];
+const majorCategories:ProjectCategory[]=['胸部整形','面部轮廓整形','吸脂整形'];
+const idPart=(value:string)=>value.replace(/\s/g,'').replace(/[^\w\u4e00-\u9fa5/-]/g,'-');
+const numeric=(value:number|undefined|null)=>Number(value??0);
 
 export const weeklyRate=(numerator:number,denominator:number)=>denominator?Math.round(numerator/denominator*10_000)/100:0;
 
-export function weeklyProjectCategory(name:string){
+/** Maps CRM project names to the agreed operating taxonomy without changing CRM values. */
+export function weeklyProjectCategory(name:string):ProjectCategory{
   const value=name.replace(/\s/g,'');
   if(/再生|胶原/.test(value))return '再生/胶原';
-  if(/胸|隆胸|假体/.test(value))return '胸部整形';
-  if(/轮廓|下颌|颧|面部/.test(value))return '面部轮廓整形';
-  if(/吸脂|体雕/.test(value))return '吸脂整形';
-  if(/眼|双眼皮|开眼/.test(value))return '眼部整形';
-  if(/鼻/.test(value))return '鼻部整形';
+  if(/胸|隆胸|丰胸|乳房|假体/.test(value))return '胸部整形';
+  if(/轮廓|下颌|颧|面部|磨骨|改脸/.test(value))return '面部轮廓整形';
+  if(/吸脂|体雕|腰腹塑形/.test(value))return '吸脂整形';
+  if(/眼|双眼皮|开眼|眼袋|提眉/.test(value))return '眼部整形';
+  if(/鼻|隆鼻/.test(value))return '鼻部整形';
   if(/私密|阴|处女/.test(value))return '私密整形';
-  if(/微整|注射|玻尿酸|肉毒|水光/.test(value))return '微整注射';
+  if(/毛发|植发|发际线|脱发/.test(value))return '毛发种植';
+  if(/口腔|牙|正畸|种植牙/.test(value))return '口腔治疗';
+  if(/看脸|面诊/.test(value))return '看脸';
+  if(/冷门/.test(value))return '冷门项目';
+  if(/微整|注射|玻尿酸|肉毒|水光|填充/.test(value))return '微整注射';
   return '其他';
 }
 
+const parentFor=(category:ProjectCategory):ProjectParent=>majorCategories.includes(category)?'三大项':category==='再生/胶原'?'微整注射':category as Exclude<ProjectCategory,'胸部整形'|'面部轮廓整形'|'吸脂整形'|'再生/胶原'>;
+const sumRows=(id:string,name:string,rows:DispatchProject[],total:number,focus?:WeeklyProject['focus']):WeeklyProject=>{
+  const dispatchCustomers=rows.reduce((sum,row)=>sum+numeric(row.dispatch_customers),0);
+  const cycleSamples=rows.reduce((sum,row)=>sum+numeric(row.cycle_samples),0),cycleWeighted=rows.reduce((sum,row)=>sum+numeric(row.cycle_days)*numeric(row.cycle_samples),0);
+  return {id,name,dispatchCustomers,dealCustomers:rows.reduce((sum,row)=>sum+numeric(row.deal_customers),0),dealOrders:rows.reduce((sum,row)=>sum+numeric(row.deal_orders),0),gmv:rows.reduce((sum,row)=>sum+numeric(row.gmv),0),share:weeklyRate(dispatchCustomers,total),cycleDays:cycleSamples?Math.round(cycleWeighted/cycleSamples*100)/100:null,cycleSamples,...(focus?{focus}:{})};
+};
+const rawRows=(rows:DispatchProject[],total:number,parentId:string):WeeklyProject[]=>rows.map((row,index)=>sumRows(`${parentId}/crm-${idPart(row.name)}-${index}`,row.name,[row],total)).sort((a,b)=>b.dispatchCustomers-a.dispatchCustomers||a.name.localeCompare(b.name,'zh-CN'));
+
+/** Parent rows are sums of CRM rows; expanding rows exposes the exact CRM project names. */
 export function groupWeeklyDispatchProjects(projects:DispatchProject[]):WeeklyProject[]{
-  const grouped=new Map<string,Omit<WeeklyProject,'share'>>();
-  for(const project of projects){
-    const name=weeklyProjectCategory(project.name),current=grouped.get(name)??{name,dispatchCustomers:0,dealCustomers:0,dealOrders:0,gmv:0};
-    current.dispatchCustomers+=Number(project.dispatch_customers??0);
-    current.dealCustomers+=Number(project.deal_customers??0);
-    current.dealOrders+=Number(project.deal_orders??0);
-    current.gmv+=Number(project.gmv??0);
-    grouped.set(name,current);
+  const total=projects.reduce((sum,row)=>sum+numeric(row.dispatch_customers),0);
+  const categories=new Map<ProjectCategory,DispatchProject[]>();
+  for(const row of projects){const category=weeklyProjectCategory(row.name);categories.set(category,[...(categories.get(category)??[]),row]);}
+  const result:WeeklyProject[]=[];
+  for(const parent of categoryOrder){
+    const childCategories=parent==='三大项'?majorCategories:[...categories.keys()].filter(category=>parentFor(category)===parent);
+    const parentRows=childCategories.flatMap(category=>categories.get(category)??[]);
+    if(!parentRows.length)continue;
+    const item=sumRows(`parent-${idPart(parent)}`,parent,parentRows,total,parent==='三大项'?'MAJOR':undefined);
+    if(parent==='三大项')item.children=childCategories.filter(category=>(categories.get(category)?.length??0)>0).map(category=>{
+      const rows=categories.get(category)??[],child=sumRows(`${item.id}/${idPart(category)}`,category,rows,total,'MAJOR'),children=rawRows(rows,total,child.id);
+      if(!(children.length===1&&children[0].name===category))child.children=children;
+      return child;
+    });
+    else if(parent==='微整注射')item.children=childCategories.map(category=>{
+      const rows=categories.get(category)??[],child=sumRows(`${item.id}/${idPart(category)}`,category,rows,total,category==='再生/胶原'?'REGENERATIVE':undefined),children=rawRows(rows,total,child.id);
+      if(!(children.length===1&&children[0].name===category))child.children=children;
+      return child;
+    }).sort((a,b)=>(b.focus==='REGENERATIVE'?1:0)-(a.focus==='REGENERATIVE'?1:0)||b.dispatchCustomers-a.dispatchCustomers);
+    else {const children=rawRows(parentRows,total,item.id);if(!(children.length===1&&children[0].name===parent))item.children=children;}
+    result.push(item);
   }
-  const total=[...grouped.values()].reduce((sum,item)=>sum+item.dispatchCustomers,0);
-  return [...grouped.values()].map(item=>({...item,share:weeklyRate(item.dispatchCustomers,total)})).sort((a,b)=>b.dispatchCustomers-a.dispatchCustomers||a.name.localeCompare(b.name,'zh-CN'));
+  return result;
 }
+
+export type DeepDiveProject={id:string;name:string;dispatch_customers:number;deal_customers:number;deal_orders:number;gmv:number;share:number;cycle_days?:number|null;cycle_samples?:number;focus?:WeeklyProject['focus'];children?:DeepDiveProject[]};
+const deepProject=(project:WeeklyProject):DeepDiveProject=>({id:project.id,name:project.name,dispatch_customers:project.dispatchCustomers,deal_customers:project.dealCustomers,deal_orders:project.dealOrders,gmv:project.gmv,share:project.share,cycle_days:project.cycleDays,cycle_samples:project.cycleSamples,focus:project.focus,children:project.children?.map(deepProject)});
+export const groupDeepDiveDispatchProjects=(projects:DispatchProject[]):DeepDiveProject[]=>groupWeeklyDispatchProjects(projects).map(deepProject);
