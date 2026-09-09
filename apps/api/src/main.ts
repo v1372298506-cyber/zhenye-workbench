@@ -85,6 +85,7 @@ class AuthMiddleware implements NestMiddleware {
 class ApiController {
   private readonly crm = new CrmGatewayClient();
   private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
+  private readonly effectivenessCache = new Map<string,{expiresAt:number;value:any}>();
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
   private forecastModel(){return this.runtimeFile(resolve(__dirname,'forecast-model.json'));}
@@ -491,7 +492,8 @@ class ApiController {
     return this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
   }
   @Get('metrics/effectiveness') async effectiveness(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date=shanghaiDate()) {
-    const actor=currentUser(id);const scopedTeams=actor.role==='SUPER_ADMIN'?store.teams:store.teams.filter((team)=>team.id===actor.teamId);await this.syncJoinedAt(store.members.filter((member)=>member.active&&scopedTeams.some((team)=>team.id===member.teamId)));
+    const actor=currentUser(id),cacheKey=`${actor.role}:${actor.teamId??'ALL'}:${month}:${date}`,cached=this.effectivenessCache.get(cacheKey);if(cached&&cached.expiresAt>Date.now())return cached.value;
+    const scopedTeams=actor.role==='SUPER_ADMIN'?store.teams:store.teams.filter((team)=>team.id===actor.teamId);await this.syncJoinedAt(store.members.filter((member)=>member.active&&scopedTeams.some((team)=>team.id===member.teamId)));
     const monthStart=new Date(`${month}-01T00:00:00+08:00`).getTime();const monthEnd=new Date(`${shiftMonth(month,1)}-01T00:00:00+08:00`).getTime();
     const teams=await Promise.all(scopedTeams.map(async(team)=>{
       const members=store.members.filter((member)=>member.active&&member.teamId===team.id&&member.role!=='SUPER_ADMIN');const operators=members.filter((member)=>member.role==='OPERATOR');const manager=members.find((member)=>member.role==='MANAGER');
@@ -505,7 +507,7 @@ class ApiController {
     const memberIds=teams.flatMap((team)=>team.members.map((member)=>member.memberId));const joinedDates=teams.flatMap((team)=>team.members.map((member)=>member.joinedAt.slice(0,10)));const history=await store.effectivenessHistory({teamIds:teams.map((team)=>team.teamId),memberIds,startDate:joinedDates.sort()[0]??shiftDate(date,-29),endDate:date});
     const consecutiveBelow=(items:any[])=>{let count=0,expected=date;for(const item of [...items].sort((a,b)=>b.date.localeCompare(a.date))){if(item.date!==expected||item.status!=='BELOW_AVERAGE')break;count++;expected=shiftDate(expected,-1);}return count;};
     for(const team of teams){const teamHistory=history.filter((item)=>item.kind==='TEAM'&&item.teamId===team.teamId);Object.assign(team,{trend:teamHistory.filter((item)=>item.date>=shiftDate(date,-29)).map((item)=>({date:item.date,managementScore:item.managementScore??0,goalCoverage:item.goalCoverage??0,interventionCoverage:item.interventionCoverage??0,taskClosure:item.taskClosure??0}))});for(const member of team.members){const memberHistory=history.filter((item)=>item.kind==='MEMBER'&&item.memberId===member.memberId);const firstReached=memberHistory.find((item)=>item.status==='AVERAGE_REACHED');Object.assign(member,{firstReachedAt:firstReached?.date??null,daysToAverage:firstReached?Math.max(1,Math.floor((new Date(`${firstReached.date}T23:59:59+08:00`).getTime()-new Date(member.joinedAt).getTime())/86_400_000)+1):null,consecutiveBelowDays:consecutiveBelow(memberHistory),trend:memberHistory.filter((item)=>item.date>=shiftDate(date,-29)).map((item)=>({date:item.date,averageScore:item.averageScore,status:item.status,validLeads:item.validLeads,dispatchCustomers:item.dispatchCustomers,gmv:item.gmv}))});}}
-    teams.sort((a,b)=>b.management.score-a.management.score||b.reachedCount-a.reachedCount);if(actor.role==='OPERATOR')for(const team of teams)team.members=team.members.filter((member)=>member.memberId===actor.id);return {month,date,snapshotSaved:canSnapshot,teams};
+    teams.sort((a,b)=>b.management.score-a.management.score||b.reachedCount-a.reachedCount);if(actor.role==='OPERATOR')for(const team of teams)team.members=team.members.filter((member)=>member.memberId===actor.id);const result={month,date,snapshotSaved:canSnapshot,teams};this.effectivenessCache.set(cacheKey,{value:result,expiresAt:Date.now()+86_400_000});return result;
   }
   @Post('internal/effectiveness-snapshot') async effectivenessSnapshot(@Headers('x-internal-token') token?:string) {if(!token||token!==process.env.SESSION_SECRET)return {error:'FORBIDDEN'};const admin=store.members.find((member)=>member.active&&member.role==='SUPER_ADMIN');if(!admin)return {error:'SUPER_ADMIN_REQUIRED'};return this.effectiveness(admin.id,shanghaiMonth(),shanghaiDate());}
   @Get('metrics/recent-deals') async recentDeals(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {

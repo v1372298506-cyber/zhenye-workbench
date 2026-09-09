@@ -131,7 +131,7 @@ const iconMap: Record<string, React.ReactNode> = {
 
 function PwaUpdatePrompt() {
   const {needRefresh:[needRefresh,setNeedRefresh],offlineReady:[offlineReady,setOfflineReady],updateServiceWorker}=useRegisterSW();
-  return <>{needRefresh&&<Modal open title="帧野工作台有新版本" okText="立即更新" cancelText="稍后" onOk={()=>void updateServiceWorker(true)} onCancel={()=>setNeedRefresh(false)}>更新后会自动重新打开，账号和业务数据不会丢失。</Modal>}{offlineReady&&<Modal open title="工作台已准备完成" footer={<Button type="primary" onClick={()=>setOfflineReady(false)}>知道了</Button>} closable={false}>基础页面已缓存；网络短暂波动时仍可打开工作台，CRM 实时数据需要联网。</Modal>}</>;
+  return <>{needRefresh&&<Modal open title="全站运营工作台有新版本" okText="立即更新" cancelText="稍后" onOk={()=>void updateServiceWorker(true)} onCancel={()=>setNeedRefresh(false)}>更新后会自动重新打开，账号和业务数据不会丢失。</Modal>}{offlineReady&&<Modal open title="工作台已准备完成" footer={<Button type="primary" onClick={()=>setOfflineReady(false)}>知道了</Button>} closable={false}>基础页面已缓存；网络短暂波动时仍可打开工作台，CRM 实时数据需要联网。</Modal>}</>;
 }
 
 function useWorkspace() {
@@ -159,7 +159,13 @@ function useWorkspace() {
   const [dailyReports,setDailyReports]=useState<DailyReport[]>([]);
   const [operatingAccounts,setOperatingAccounts]=useState<DailyAccount[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
+  const liveRefreshRef=useRef<{key:string;at:number;requestId?:symbol;pending?:Promise<void>}>({key:'',at:0});
   const refreshLive=async(role=user?.role)=>{
+    const key=`${role??'UNKNOWN'}:${selectedMonth}`,now=Date.now(),previous=liveRefreshRef.current;
+    if(previous.key===key&&previous.pending)return previous.pending;
+    if(previous.key===key&&now-previous.at<5*60_000)return;
+    const requestId=Symbol('live-refresh');
+    const request=(async()=>{
     setRefreshing(true);
     try {
       const [s,td,dg,t,tr,tp,rd,ie,ef,mr,dr]=await Promise.all([
@@ -176,7 +182,10 @@ function useWorkspace() {
         api<DailyReport[]>(`/daily-reports?date=${dayjs().format('YYYY-MM-DD')}`),
       ]);
       setSummary(s);setToday(td);setDailyGoals(dg);setTasks(t);if(tr)setTeamRanking(tr);if(tp)setTeamPerformance(tp);if(ie)setInterventionEffects(ie);setEffectiveness(ef);setManagementReviews(mr);setRecentDeals(rd.deals);setDailyReports(dr);setLastUpdated(new Date().toISOString());
-    } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {setRefreshing(false);}
+    } catch { /* Keep the last successful values; gateway status remains visible. */ } finally {if(liveRefreshRef.current.requestId===requestId)liveRefreshRef.current={key,at:Date.now()};setRefreshing(false);}
+    })();
+    liveRefreshRef.current={key,at:now,requestId,pending:request};
+    return request;
   };
   const refreshDirectory=async()=>{
     const [nextMembers,nextTeams]=await Promise.all([api<User[]>('/members'),api<Team[]>('/teams')]);
@@ -1886,7 +1895,7 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">帧</div>
           <div>
-            <b>帧野工作台</b>
+            <b>全站运营工作台</b>
             <small>让工具创造结果</small>
           </div>
         </div>
@@ -1974,6 +1983,6 @@ export default function App() {
       {mobile&&<nav className="mobile-nav" aria-label="手机导航">{menu.map((item)=><button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{String(item.label).replace('工作台','')}</span></button>)}</nav>}
     </Layout><Modal title="首次登录，请修改密码" open={!!data.user.mustChangePassword} closable={false} maskClosable={false} cancelButtonProps={{style:{display:'none'}}} okText="保存新密码" onOk={async()=>{const values=await passwordForm.validateFields();if(values.newPassword!==values.confirmPassword){passwordMessage.error('两次输入的新密码不一致');return;}try{const result=await api<{token:string}>('/auth/change-password',{method:'POST',body:JSON.stringify(values)});setAccessToken(result.token);passwordMessage.success('密码已更新');await data.reload();}catch{passwordMessage.error('当前密码不正确');}}}>
       <Form form={passwordForm} layout="vertical"><Form.Item label="当前初始密码" name="currentPassword" rules={[{required:true}]}><Input.Password/></Form.Item><Form.Item label="新密码" name="newPassword" rules={[{required:true,min:8,message:'新密码至少 8 位'}]}><Input.Password/></Form.Item><Form.Item label="再次输入新密码" name="confirmPassword" rules={[{required:true}]}><Input.Password/></Form.Item></Form>
-    </Modal><Modal title="安装帧野工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
+    </Modal><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
   );
 }

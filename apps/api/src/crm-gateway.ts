@@ -30,6 +30,18 @@ const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(val
 
 export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
+  private cache = new Map<string,{expiresAt:number;value:unknown}>();
+  private inFlight = new Map<string,Promise<unknown>>();
+  private readonly metricCacheMs = Math.max(30_000,Number(process.env.CRM_GATEWAY_CACHE_TTL_MS??300_000));
+  private readonly employeeCacheMs = Math.max(60_000,Number(process.env.CRM_EMPLOYEE_CACHE_TTL_MS??86_400_000));
+
+  private async cached<T>(key:string,ttlMs:number,load:()=>Promise<T>):Promise<T>{
+    const now=Date.now(),cached=this.cache.get(key);
+    if(cached&&cached.expiresAt>now)return cached.value as T;
+    const ongoing=this.inFlight.get(key);if(ongoing)return ongoing as Promise<T>;
+    const request=load().then((value)=>{this.cache.set(key,{value,expiresAt:Date.now()+ttlMs});return value;}).finally(()=>this.inFlight.delete(key));
+    this.inFlight.set(key,request);return request;
+  }
 
   async health() {
     const started=Date.now();const url=process.env.CRM_GATEWAY_URL;
@@ -52,6 +64,7 @@ export class CrmGatewayClient {
     if (!url || !token) return this.staleOrMock(key, period, mockSeed, '数据网关尚未配置');
 
     try {
+      return await this.cached(`summary:${key}`,this.metricCacheMs,async()=>{
       const response = await fetch(`${url.replace(/\/$/, '')}/v1/query`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -84,6 +97,7 @@ export class CrmGatewayClient {
       };
       this.lastGood.set(key, result);
       return result;
+      });
     } catch (error) {
       return this.staleOrMock(key, period, mockSeed, `数据网关暂不可用：${error instanceof Error ? error.message : 'unknown error'}`);
     }
@@ -93,20 +107,18 @@ export class CrmGatewayClient {
     const empty={deal_orders:0,deal_customers:0,gmv:0,average_order_value:0,dispatch_projects:[],deal_projects:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
-    const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});
-    if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;
+    const key=`deep-dive:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;});
   }
 
   async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return [];
-    const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});
-    if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];
+    const key=`recent-deals:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];});
   }
 
   async employees(crmEmployeeIds:string[]):Promise<CrmEmployee[]> {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;if(!crmEmployeeIds.length||!url||!token||(process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return [];
-    const response=await fetch(`${url.replace(/\/$/,'')}/v1/employees`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({crm_employee_ids:crmEmployeeIds}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {employees?:Array<{crm_employee_id:string;created_at:string}>};return (payload.employees??[]).map((item)=>({crmEmployeeId:item.crm_employee_id,createdAt:item.created_at}));
+    const ids=[...new Set(crmEmployeeIds)].sort();return this.cached(`employees:${ids.join(',')}`,this.employeeCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/employees`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({crm_employee_ids:ids}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {employees?:Array<{crm_employee_id:string;created_at:string}>};return (payload.employees??[]).map((item)=>({crmEmployeeId:item.crm_employee_id,createdAt:item.created_at}));});
   }
 
   private staleOrMock(key: string, month: string, seed: number, warning: string): MetricSummary {
