@@ -1050,6 +1050,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [memberQuery,setMemberQuery]=useState('');
   const [memberRoleFilter,setMemberRoleFilter]=useState<'ALL'|'MANAGER'|'OPERATOR'>('ALL');
   const [memberEmploymentFilter,setMemberEmploymentFilter]=useState<'IN_SERVICE'|'LEFT'|'ALL'>('IN_SERVICE');
+  const [memberBrandFilter,setMemberBrandFilter]=useState<BrandKey>('ALL');
+  const [memberTeamFilter,setMemberTeamFilter]=useState('ALL');
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
@@ -1150,7 +1152,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
   const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
   const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
-  const visibleMembers=useMemo(()=>{const keyword=memberQuery.trim().toLowerCase();return scopedMembers.filter(member=>(memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)&&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)&&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword)));},[scopedMembers,memberEmploymentFilter,memberQuery,memberRoleFilter]);
+  const visibleTeamOptions=scopedTeams.filter(team=>memberBrandFilter==='ALL'||(team.brand??'ZHENYAN')===memberBrandFilter);
+  const visibleMembers=useMemo(()=>{const keyword=memberQuery.trim().toLowerCase();return scopedMembers.filter(member=>{const team=scopedTeams.find(item=>item.id===member.teamId);return (memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)&&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)&&(memberBrandFilter==='ALL'||(team?.brand??'ZHENYAN')===memberBrandFilter)&&(memberTeamFilter==='ALL'||member.teamId===memberTeamFilter)&&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));});},[scopedMembers,scopedTeams,memberEmploymentFilter,memberQuery,memberRoleFilter,memberBrandFilter,memberTeamFilter]);
   const roleCounts={MANAGER:scopedMembers.filter(member=>member.role==='MANAGER'&&member.employmentStatus==='IN_SERVICE').length,OPERATOR:scopedMembers.filter(member=>member.role==='OPERATOR'&&member.employmentStatus==='IN_SERVICE').length};
   const canEditMember=(member:User)=>data.user?.role==='SUPER_ADMIN'||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
   const currentMonth=beijingDay().format('YYYY-MM');
@@ -1203,9 +1206,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>}>
       <div className="team-member-toolbar">
         <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${roleCounts.MANAGER+roleCounts.OPERATOR})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
-        <Space wrap><Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/><Select value={memberEmploymentFilter} onChange={value=>setMemberEmploymentFilter(value)} options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/></Space>
+        <Space wrap><Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/><Select value={memberBrandFilter} onChange={value=>{setMemberBrandFilter(value);if(memberTeamFilter!=='ALL'&&!scopedTeams.some(team=>team.id===memberTeamFilter&&(value==='ALL'||(team.brand??'ZHENYAN')===value)))setMemberTeamFilter('ALL');}} options={[{label:'全部品牌',value:'ALL'},...([...new Set(scopedTeams.map(team=>team.brand??'ZHENYAN'))]).map(brand=>({label:brand==='YEMEI'?'野美':'帧颜',value:brand}))]}/><Select value={memberTeamFilter} onChange={setMemberTeamFilter} options={[{label:'全部小组',value:'ALL'},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/><Select value={memberEmploymentFilter} onChange={value=>setMemberEmploymentFilter(value)} options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/></Space>
       </div>
-      <Typography.Paragraph className="team-member-toolbar-note" type="secondary">默认展示在职成员；可按身份和状态筛选，搜索会同时匹配姓名、登录账号和 CRM 员工 ID。</Typography.Paragraph>
+      <Typography.Paragraph className="team-member-toolbar-note" type="secondary">默认展示在职成员；可按品牌、小组、身份和状态筛选，搜索会同时匹配姓名、登录账号和 CRM 员工 ID。</Typography.Paragraph>
       <Table
         rowKey="id"
         dataSource={visibleMembers}
