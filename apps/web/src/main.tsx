@@ -8,6 +8,7 @@ import 'dayjs/locale/zh-cn';
 import App from './App';
 import { AuthGate } from './auth';
 import './styles.css';
+import './mobile.css';
 
 dayjs.locale('zh-cn');
 
