@@ -25,6 +25,7 @@ import { groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, weeklyRate 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
 const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
+const canManagerEditMember = (actor:any, member:any) => actor.role==='MANAGER'&&!!actor.teamId&&member.teamId===actor.teamId&&member.role==='OPERATOR';
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
@@ -237,8 +238,21 @@ class ApiController {
     setPassword(member,initialPassword,false); store.members.push(member);await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
-    if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
+    const actor=currentUser(id);
     const member = store.members.find((item) => item.id === memberId); if (!member) return { error: 'NOT_FOUND' };
+    if(actor.role==='MANAGER'){
+      if(!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};
+      if(Object.keys(body).some((key)=>!['name','username','crmEmployeeId'].includes(key)))return {error:'MANAGER_MEMBER_FIELD_FORBIDDEN'};
+      const username=body.username===undefined?member.username:String(body.username).trim();
+      const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
+      if(!String(body.name??member.name).trim()||!username||store.members.some((item)=>item.id!==memberId&&item.username===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
+      if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
+      const securityChanged=username!==member.username;
+      Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId});
+      if(securityChanged)member.tokenVersion++;
+      await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]);await this.audit(id,'MEMBER_PROFILE_UPDATE','MEMBER',member.id,{name:member.name,username:member.username,crmEmployeeId:member.crmEmployeeId,editorRole:'MANAGER'});return publicMember(member);
+    }
+    if (actor.role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     if(member.role==='SUPER_ADMIN'&&(body.role&&body.role!=='SUPER_ADMIN'))return {error:'CANNOT_CHANGE_SUPER_ADMIN'};
     const username=body.username===undefined?member.username:String(body.username).trim();
     const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
@@ -260,8 +274,8 @@ class ApiController {
     const memberName=store.members[index].name;store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();await this.audit(id,'MEMBER_DELETE','MEMBER',memberId,{name:memberName});return {success:true};
   }
   @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
-    if (currentUser(id).role !== 'SUPER_ADMIN') return { error:'FORBIDDEN' }; const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
-    if (!member) return { error:'NOT_FOUND' }; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name}); return { success:true };
+    const actor=currentUser(id);const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
+    if (!member) return { error:'NOT_FOUND' };if(actor.role!=='SUPER_ADMIN'&&!canManagerEditMember(actor,member))return {error:'FORBIDDEN'}; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name,editorRole:actor.role}); return { success:true };
   }
   @Post('admin/metric-definitions') async createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };

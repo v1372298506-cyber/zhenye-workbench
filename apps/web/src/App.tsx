@@ -1083,10 +1083,14 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     await data.refreshDirectory();
   };
   const resetPassword = async () => {
-    const values = await resetForm.validateFields();
-    await api(`/admin/members/${resetting!.id}/reset-password`, { method: "POST", body: JSON.stringify(values) });
-    msg.success("密码已重置，成员下次登录后需修改密码");
-    setResetting(undefined); resetForm.resetFields();
+    try {
+      const values = await resetForm.validateFields();
+      await api(`/admin/members/${resetting!.id}/reset-password`, { method: "POST", body: JSON.stringify(values) });
+      msg.success("密码已重置，成员下次登录后需修改密码");
+      setResetting(undefined); resetForm.resetFields();
+    } catch (error) {
+      msg.error(error instanceof Error&&error.message.includes('FORBIDDEN')?'只能重置本组业务专员的密码':'密码重置失败，请检查密码后重试');
+    }
   };
   const openEdit = (member: User) => {
     setEditing(member);
@@ -1098,16 +1102,20 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     if (!editing) return;
     try {
       const values = await editForm.validateFields();
-      if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
-      if(values.role==='MANAGER')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
-      delete values.pagePermissions;delete values.homeModules;
-      await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(values) });
+      const isManager=data.user?.role==='MANAGER';
+      if(!isManager){
+        if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
+        if(values.role==='MANAGER')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
+        delete values.pagePermissions;delete values.homeModules;
+      }
+      const payload=isManager?{name:values.name,username:values.username,crmEmployeeId:values.crmEmployeeId||null}:values;
+      await api(`/admin/members/${editing.id}`, { method: "PATCH", body: JSON.stringify(payload) });
       await data.refreshDirectory();
       msg.success("成员资料已更新");
       setEditing(undefined);
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      msg.error(code.includes("TEAM_MANAGER_EXISTS") ? "该团队已经有组长，每个团队只能设置一名组长" : code.includes("MANAGER_TEAM_REQUIRED") ? "组长必须选择所属团队" : code.includes("DUPLICATE_CRM_EMPLOYEE_ID") ? "CRM员工ID已被其他正常账号绑定" : code.includes("DUPLICATE_USERNAME") ? "登录账号已存在" : "资料修改失败，请检查填写内容");
+      msg.error(code.includes("TEAM_MANAGER_EXISTS") ? "该团队已经有组长，每个团队只能设置一名组长" : code.includes("MANAGER_TEAM_REQUIRED") ? "组长必须选择所属团队" : code.includes("DUPLICATE_CRM_EMPLOYEE_ID") ? "CRM员工ID已被其他正常账号绑定" : code.includes("DUPLICATE_USERNAME") ? "登录账号已存在" : code.includes('FORBIDDEN') ? '只能修改本组业务专员的资料' : "资料修改失败，请检查填写内容");
     }
   };
   const confirmDeleteMember = async () => {
@@ -1139,6 +1147,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
   const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
   const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
+  const canEditMember=(member:User)=>data.user?.role==='SUPER_ADMIN'||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
   const currentMonth=beijingDay().format('YYYY-MM');
   const teamStaffMovement=(teamId:string)=>{
     const members=scopedMembers.filter(member=>member.teamId===teamId);
@@ -1210,18 +1219,18 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Tag color={v ? "green" : "red"}>{v ? "正常" : "停用"}</Tag>
             ),
           },
-          ...(data.user?.role === "SUPER_ADMIN"
+          ...(data.user?.role !== "OPERATOR"
             ? [
                 {
                   title: "操作",
                   render: (_: unknown, m: User) => (
-                    <Space><Button disabled={m.role==='SUPER_ADMIN'} onClick={() => openEdit(m)}>编辑资料</Button><Button onClick={() => setResetting(m)}>重置密码</Button><Button
+                    <Space>{canEditMember(m)&&<><Button onClick={() => openEdit(m)}>编辑资料</Button><Button onClick={() => setResetting(m)}>重置密码</Button></>}{data.user?.role==='SUPER_ADMIN'&&<><Button
                       danger={m.active}
                       disabled={m.id === "u-admin"||m.employmentStatus==='LEFT'}
                       onClick={() => toggle(m)}
                     >
                       {m.employmentStatus==='LEFT'?'已离职':m.active ? "停用" : "启用"}
-                    </Button>{m.id===data.user?.id||m.role==='SUPER_ADMIN'?<Typography.Text type="secondary">当前超管不可删除</Typography.Text>:<Button danger type="link" onClick={()=>setDeletingMember(m)}>删除</Button>}</Space>
+                    </Button>{m.id===data.user?.id||m.role==='SUPER_ADMIN'?<Typography.Text type="secondary">当前超管不可删除</Typography.Text>:<Button danger type="link" onClick={()=>setDeletingMember(m)}>删除</Button>}</>}</Space>
                   ),
                 },
               ]
@@ -1296,19 +1305,19 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </Form>
       </Modal>
       <Modal title={`重置密码·${resetting?.name ?? ""}`} open={!!resetting} onCancel={() => setResetting(undefined)} onOk={resetPassword} okText="确认重置">
-        <Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
+        <Typography.Paragraph type="secondary">{data.user?.role==='MANAGER'?'仅可重置本组业务专员的密码。':'重置后成员下次登录需要修改密码。'}</Typography.Paragraph><Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
       </Modal>
       <Modal title={`编辑成员·${editing?.name ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={saveEdit} okText="保存修改">
         <Form form={editForm} layout="vertical">
           <Form.Item label="成员姓名" name="name" rules={[{required:true,message:"请输入成员姓名"}]}><Input /></Form.Item>
           <Form.Item label="登录账号" name="username" rules={[{required:true,message:"请输入登录账号"}]}><Input /></Form.Item>
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
-          <Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+          {data.user?.role==='MANAGER'?<Typography.Text type="secondary">组长仅可修改本组业务专员的姓名、登录账号与 CRM 员工 ID；入职日期、在职状态、身份和团队由超管统一维护。</Typography.Text>:<><Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="在职状态" name="employmentStatus" rules={[{required:true,message:'请选择在职状态'}]} extra="设为离职后将立即禁止登录，并退出组长经营统计；历史成长和业务记录继续保留。"><Select options={[{label:'在职',value:'IN_SERVICE'},{label:'离职',value:'LEFT'}]}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="超管可为每位组长单独设置首页内容；未勾选模块将在组长首页隐藏。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>
-          <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text>
+          <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text></>}
         </Form>
       </Modal>
       <Modal title={`删除成员“${deletingMember?.name ?? ""}”？`} open={!!deletingMember} okText="确认删除" okButtonProps={{ danger: true, loading: deleteLoading }} cancelText="取消" onCancel={() => !deleteLoading && setDeletingMember(undefined)} onOk={confirmDeleteMember}>
