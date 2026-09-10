@@ -397,12 +397,20 @@ class ApiController {
   @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
     const endDate=shiftDate(`${month}-01`,-1);
-    const members=boardMembers(actor,store.members);const crmEmployeeIds=[...new Set(members.map(member=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const startDate=members.map(member=>member.joinedAt.slice(0,10)).sort()[0]??'2000-01-01';if(endDate<startDate)return {month,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
-    if(!crmEmployeeIds.length)return {month,startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
     const team=store.teams.find(item=>item.id===actor.teamId);const brand=team?.brand??'ZHENYAN';
-    try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds,bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {month,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
-    catch{return {month,startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
+    const readValue=async(members:any[])=>{
+      const crmEmployeeIds=[...new Set(members.map(member=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+      const startDate=members.map(member=>member.joinedAt.slice(0,10)).sort()[0]??'2000-01-01';if(endDate<startDate)return {startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
+      if(!crmEmployeeIds.length)return {startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
+      try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds,bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
+      catch{return {startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
+    };
+    const members=boardMembers(actor,store.members);
+    const teamMembers=actor.teamId?store.members.filter(member=>member.teamId===actor.teamId&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'):members;
+    const brandTeamIds=new Set(store.teams.filter(item=>(item.brand??'ZHENYAN')===brand).map(item=>item.id));
+    const brandMembers=store.members.filter(member=>!!member.teamId&&brandTeamIds.has(member.teamId)&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN');
+    const [personal,teamAverage,brandAverage]=await Promise.all([readValue(members),readValue(teamMembers),readValue(brandMembers)]);
+    return {month,...personal,benchmarks:{team:teamAverage,brand:brandAverage,brandName:brand==='YEMEI'?'野美':'帧颜'}};
   }
   @Get('metrics/historical-dispatch-values') async historicalDispatchValues(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('memberIds') requestedIds='') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
