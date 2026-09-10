@@ -1052,6 +1052,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [memberEmploymentFilter,setMemberEmploymentFilter]=useState<'IN_SERVICE'|'LEFT'|'ALL'>('IN_SERVICE');
   const [memberBrandFilter,setMemberBrandFilter]=useState<BrandKey>('ALL');
   const [memberTeamFilter,setMemberTeamFilter]=useState('ALL');
+  const [staffMovementOpenTeamId,setStaffMovementOpenTeamId]=useState<string>();
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
@@ -1160,8 +1161,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const teamStaffMovement=(teamId:string)=>{
     const members=scopedMembers.filter(member=>member.teamId===teamId);
     return {
-      joined:members.filter(member=>beijingDay(member.joinedAt).format('YYYY-MM')===currentMonth).length,
-      left:members.filter(member=>member.leftAt&&beijingDay(member.leftAt).format('YYYY-MM')===currentMonth).length,
+      joined:members.filter(member=>beijingDay(member.joinedAt).format('YYYY-MM')===currentMonth),
+      left:members.filter(member=>member.leftAt&&beijingDay(member.leftAt).format('YYYY-MM')===currentMonth),
     };
   };
   return (
@@ -1184,24 +1185,34 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         )}
       </Flex>
       <Row gutter={[16, 16]} className="team-summary desktop-scroll-list" tabIndex={0} aria-label="团队列表">
-        {scopedTeams.map((t) => (
-          <Col xs={24} md={8} key={t.id}>
+        {scopedTeams.map((t) => {
+          const movement=teamStaffMovement(t.id), movementOpen=staffMovementOpenTeamId===t.id;
+          return <Col xs={24} md={8} key={t.id}>
             <Card className="team-overview-card" extra={data.user?.role==='SUPER_ADMIN'?<Space><Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});await data.refreshDirectory();msg.success('团队品牌归属已更新');}}/><Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}>
               <Statistic
                 title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
-                value={
-                  scopedMembers.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT')
-                    .length
-                }
+                value={scopedMembers.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT').length}
                 suffix="人"
               />
               <div className="team-staff-movement" aria-label={`${t.name}本月人员流动`}>
-                <span>本月入职 <b>{teamStaffMovement(t.id).joined}</b> 人</span>
-                <span>本月离职 <b>{teamStaffMovement(t.id).left}</b> 人</span>
+                <button type="button" onClick={()=>setStaffMovementOpenTeamId(movementOpen?undefined:t.id)} aria-expanded={movementOpen}>
+                  本月入职 <b>{movement.joined.length}</b> 人
+                </button>
+                <button type="button" onClick={()=>setStaffMovementOpenTeamId(movementOpen?undefined:t.id)} aria-expanded={movementOpen}>
+                  本月离职 <b>{movement.left.length}</b> 人
+                </button>
               </div>
+              {movementOpen&&<div className="team-staff-movement-detail" aria-label={`${t.name}本月人员明细`}>
+                <div className="team-staff-movement-detail-head"><span>本月人员变动</span><button type="button" onClick={()=>setStaffMovementOpenTeamId(undefined)}>收起</button></div>
+                <div className="team-staff-movement-detail-list">
+                  {movement.joined.map(member=><div className="team-staff-movement-item joined" key={`joined-${member.id}`}><Tag color="green">入职</Tag><b>{member.name}</b><span>{dayjs(member.joinedAt).format('YYYY年M月D日')}</span><Typography.Text type="secondary">{member.username}</Typography.Text></div>)}
+                  {movement.left.map(member=><div className="team-staff-movement-item left" key={`left-${member.id}`}><Tag>离职</Tag><b>{member.name}</b><span>{dayjs(member.leftAt).format('YYYY年M月D日')}</span><Typography.Text type="secondary">{member.username}</Typography.Text></div>)}
+                  {!movement.joined.length&&!movement.left.length&&<Typography.Text type="secondary">本月暂无人员入离职记录</Typography.Text>}
+                </div>
+              </div>}
             </Card>
-          </Col>
-        ))}
+          </Col>;
+        })}
       </Row>
       <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>}>
       <div className="team-member-toolbar">
