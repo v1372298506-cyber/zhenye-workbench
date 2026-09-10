@@ -1356,6 +1356,17 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const visibleGoals=data.goals.filter((goal)=>(goalView==='ALL'||goal.scope===goalView)&&(goalMonth==='all'||goal.month===goalMonth)&&(goalMetric==='all'||goal.metricCode===goalMetric));
   const totalValid=visibleGoals.filter((goal)=>goal.metricCode==='valid_leads').reduce((sum,goal)=>sum+goal.target,0);
   const totalGmv=visibleGoals.filter((goal)=>goal.metricCode==='gmv').reduce((sum,goal)=>sum+goal.target,0);
+  const goalGroupsMap=new Map<string,Goal[]>();
+  visibleGoals.forEach((goal)=>{
+    const ownerId=goal.scope==='TEAM'?goal.teamId:goal.userId;
+    const key=`${goal.scope}:${ownerId??'unassigned'}:${goal.month}`;
+    goalGroupsMap.set(key,[...(goalGroupsMap.get(key)??[]),goal]);
+  });
+  const groupedGoals=Array.from(goalGroupsMap.values()).map((goals)=>({id:goals.map((goal)=>goal.id).join('-'),goal:goals[0],goals}));
+  const goalValue=(goal:Goal)=>{
+    const unit=data.metrics.find((metric)=>metric.code===goal.metricCode)?.unit;
+    return `${goal.target.toLocaleString()}${unit?` ${unit}`:''}`;
+  };
   const confirmDeleteGoal=async()=>{
     if(!deletingGoal)return;
     setGoalDeleteLoading(true);
@@ -1371,62 +1382,51 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   return (
     <div className="page">
       {ctx}
-      <Flex justify="space-between" align="center">
+      <Flex className="goal-page-header" justify="space-between" align="center" wrap="wrap" gap={16}>
         <div>
-          <Typography.Title level={2}>指标与目标</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            指标绑定CRM字段，目标按月配置到团队或个人。
-          </Typography.Paragraph>
+          <Typography.Title level={2}>目标管理</Typography.Title>
+          <Typography.Paragraph type="secondary">按月份统筹团队与个人目标；同一对象的多项目标集中展示，随时可修改。</Typography.Paragraph>
         </div>
         {data.user?.role !== "OPERATOR" && (
-          <Space wrap>
+          <Space className="goal-page-actions" wrap>
             <Button onClick={()=>{setEditingDailyGoal(undefined);setDailyMode('DATE');dailyForm.setFieldsValue({date:dayjs(),targetIds:dailyMembers.map((member)=>member.id),target:undefined});setDailyOpen(true);}}>设置每日目标</Button>
             <Button type="primary" onClick={() => {form.resetFields();setKind("goal");}}>创建月目标</Button>
-            {data.user?.role === "SUPER_ADMIN"&&<>
-            <Button onClick={() => setKind("metric")}>新增指标</Button>
-            </>}
+            {data.user?.role === "SUPER_ADMIN"&&<Button type="text" onClick={() => setKind("metric")}>新增指标</Button>}
           </Space>
         )}
       </Flex>
-      <Typography.Title level={4}>指标库</Typography.Title>
-      <Table
-        rowKey="id"
-        dataSource={data.metrics}
-        pagination={false}
-        columns={[
-          { title: "指标", dataIndex: "name" },
-          { title: "编码", dataIndex: "code" },
-          { title: "单位", dataIndex: "unit" },
-        ]}
-      />
-      <Typography.Title level={4} style={{marginTop:28}}>今日客资目标</Typography.Title>
-      <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
-      <Typography.Title level={4} style={{ marginTop: 28 }}>
-        目标管理
-      </Typography.Title>
-      <Flex gap={12} wrap="wrap" align="center" style={{marginBottom:16}}>
-        <Segmented value={goalView} onChange={(value)=>setGoalView(value as typeof goalView)} options={[{label:'全部',value:'ALL'},{label:'个人',value:'USER'},{label:'团队',value:'TEAM'}]}/>
-        <Select value={goalMonth} onChange={setGoalMonth} style={{width:150}} options={[{label:'全部月份',value:'all'},...[...new Set(data.goals.map((goal)=>goal.month))].sort().reverse().map((month)=>({label:`${month.slice(0,4)}年${Number(month.slice(5))}月`,value:month}))]}/>
-        <Select value={goalMetric} onChange={setGoalMetric} style={{width:150}} options={[{label:'全部指标',value:'all'},...data.metrics.map((metric)=>({label:metric.name,value:metric.code}))]}/>
-      </Flex>
-      <Row gutter={[16,16]} style={{marginBottom:16}}><Col xs={24} md={12}><Card><Statistic title="有效客资目标合计" value={totalValid} suffix="人"/></Card></Col><Col xs={24} md={12}><Card><Statistic title="成交金额目标合计" value={totalGmv} prefix="¥" precision={0}/></Card></Col></Row>
-      <Table
-        rowKey="id"
-        dataSource={visibleGoals}
-        pagination={{pageSize:10,showSizeChanger:true,showTotal:(total)=>`共 ${total} 条`}}
-        columns={[
-          { title: "对象", render: (_, g) => targetName(g), sorter:(a,b)=>targetName(a).localeCompare(targetName(b),'zh-CN') },
-          {
-            title: "类型",
-            dataIndex: "scope",
-            render: (v) => <Tag>{v === "TEAM" ? "团队" : "个人"}</Tag>,
-          },
-          { title: "指标", dataIndex: "metricCode", render: metricName, sorter:(a,b)=>metricName(a.metricCode).localeCompare(metricName(b.metricCode),'zh-CN') },
-          { title: "目标值", dataIndex: "target", render:(v:number)=>v.toLocaleString(), sorter:(a,b)=>a.target-b.target },
-          { title: "月份", dataIndex: "month", render: (v:string) => `${v.slice(0,4)}年${Number(v.slice(5))}月`, sorter:(a,b)=>a.month.localeCompare(b.month), defaultSortOrder:'descend' as const },
-          ...(data.user?.role!=='OPERATOR'?[{title:'操作',width:150,render:(_:unknown,goal:Goal)=><Space size={4}><Button type="link" onClick={()=>openGoalEdit(goal)}>修改</Button>{data.user?.role==='SUPER_ADMIN'&&<Button danger type="link" onClick={()=>setDeletingGoal(goal)}>删除</Button>}</Space>}]:[]),
-        ]}
-      />
+      <Row className="goal-summary-grid" gutter={[16,16]}>
+        <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title="已配置对象" value={groupedGoals.length} suffix="个"/><Typography.Text type="secondary">当前筛选条件下的团队或成员</Typography.Text></Card></Col>
+        <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title="有效客资目标" value={totalValid} suffix="人"/><Typography.Text type="secondary">本月累计目标</Typography.Text></Card></Col>
+        <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title="成交金额目标" value={totalGmv} prefix="¥" precision={0}/><Typography.Text type="secondary">本月累计目标</Typography.Text></Card></Col>
+      </Row>
+      <Card className="goal-list-card" title="月度目标" extra={<Typography.Text type="secondary">共 {groupedGoals.length} 个目标对象</Typography.Text>}>
+        <Flex className="goal-filter-bar" gap={12} wrap="wrap" align="center">
+          <Segmented value={goalView} onChange={(value)=>setGoalView(value as typeof goalView)} options={[{label:'全部',value:'ALL'},{label:'个人',value:'USER'},{label:'团队',value:'TEAM'}]}/>
+          <Select value={goalMonth} onChange={setGoalMonth} style={{width:150}} options={[{label:'全部月份',value:'all'},...[...new Set(data.goals.map((goal)=>goal.month))].sort().reverse().map((month)=>({label:`${month.slice(0,4)}年${Number(month.slice(5))}月`,value:month}))]}/>
+          <Select value={goalMetric} onChange={setGoalMetric} style={{width:150}} options={[{label:'全部指标',value:'all'},...data.metrics.map((metric)=>({label:metric.name,value:metric.code}))]}/>
+        </Flex>
+        <Table
+          rowKey="id"
+          dataSource={groupedGoals}
+          locale={{emptyText:'当前筛选条件下还没有目标，可从右上角创建月目标。'}}
+          pagination={{pageSize:10,showSizeChanger:true,showTotal:(total)=>`共 ${total} 个对象`}}
+          columns={[
+            { title: "目标对象", render: (_, row) => <Space size={8}><b>{targetName(row.goal)}</b><Tag color={row.goal.scope==='TEAM'?'purple':'default'}>{row.goal.scope==='TEAM'?'团队':'个人'}</Tag></Space>, sorter:(a,b)=>targetName(a.goal).localeCompare(targetName(b.goal),'zh-CN') },
+            { title: "本月目标", render: (_,row) => <div className="goal-chip-list">{row.goals.map((goal:Goal)=><div className={`goal-chip ${goal.metricCode==='gmv'?'is-money':''}`} key={goal.id}><span>{metricName(goal.metricCode)}</span><b>{goalValue(goal)}</b>{data.user?.role!=='OPERATOR'&&<Button type="link" size="small" onClick={()=>openGoalEdit(goal)}>修改</Button>}{data.user?.role==='SUPER_ADMIN'&&<Button danger type="link" size="small" onClick={()=>setDeletingGoal(goal)}>删除</Button>}</div>)}</div> },
+            { title: "月份", width:150, render: (_,row) => <Tag color="purple">{row.goal.month.slice(0,4)}年{Number(row.goal.month.slice(5))}月</Tag>, sorter:(a,b)=>a.goal.month.localeCompare(b.goal.month), defaultSortOrder:'descend' as const },
+          ]}
+        />
+      </Card>
+      <details className="goal-support-details">
+        <summary>查看每日客资目标与指标库</summary>
+        <div className="goal-support-content">
+          <Typography.Title level={4}>每日客资目标</Typography.Title>
+          <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
+          <Typography.Title level={4} style={{marginTop:24}}>指标库</Typography.Title>
+          <Table rowKey="id" dataSource={data.metrics} pagination={false} columns={[{ title: "指标", dataIndex: "name" },{ title: "编码", dataIndex: "code" },{ title: "单位", dataIndex: "unit" }]}/>
+        </div>
+      </details>
       <Modal
         title={kind === "metric" ? "新增指标" : "创建月目标"}
         open={!!kind}
@@ -1894,7 +1894,7 @@ export default function App() {
     <>{passwordContext}<PwaUpdatePrompt/><Layout className="shell">
       <Header className="topbar">
         <div className="brand">
-          <div className="brand-mark">帧</div>
+          <div className="brand-mark" aria-label="全站运营工作台"><AppstoreOutlined /></div>
           <div>
             <b>全站运营工作台</b>
             <small>让工具创造结果</small>
