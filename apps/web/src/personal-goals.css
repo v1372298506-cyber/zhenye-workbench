@@ -32,6 +32,8 @@
 .personal-conversion-strip .member-conversion-grid { flex:1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px; padding-left:30px; }
 .personal-conversion-strip .member-conversion-grid span { display:flex; flex-direction:column; gap:12px; font-size:12px; color:#9690a3; }
 .personal-conversion-strip .member-conversion-grid b { color:#514a64; font-size:20px; }
+.dispatch-customer-value{margin:0 0 18px;padding:16px 18px;border:1px solid #e6e1fb;border-radius:15px;background:linear-gradient(120deg,#faf9ff,#f4f1ff);display:flex;align-items:center;justify-content:space-between;gap:18px}.dispatch-customer-value>div{display:flex;align-items:baseline;gap:14px}.dispatch-customer-value span{font-size:13px;color:#746b91}.dispatch-customer-value b{font-size:24px;color:#5d4eb8;letter-spacing:-.4px;font-variant-numeric:tabular-nums}.dispatch-customer-value small{color:#9690a5;font-size:12px;text-align:right}
 .personal-goals-help { border-top:1px solid #eeedf3; padding-top:16px; color:#9992a5; font-size:12px; }
 .personal-goals-help summary { cursor:pointer; width:max-content; }
 .personal-goals-help p { line-height:1.9; max-width:1000px; }
+@media(max-width:767px){.dispatch-customer-value{align-items:flex-start;flex-direction:column;gap:7px}.dispatch-customer-value>div{align-items:flex-start;flex-direction:column;gap:4px}.dispatch-customer-value small{text-align:left}}

@@ -10,12 +10,14 @@ import './personal-goals.css';
 
 const metrics=[{code:'total_customers',name:'录入客户',unit:'人'},{code:'valid_leads',name:'有效客资',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}];
 type Result={teamId:string;startDate:string;endDate:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];bound:boolean}>};
+type HistoricalDispatchValue={month:string;startDate:string;endDate:string;syncStatus:Summary['syncStatus'];warning:string|null;dispatchCustomerValue:number|null};
 const fmt=(value:number|undefined)=>value===undefined?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:2});
 const today=()=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
 
 export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal=false}:{month:string;teamId:string;members:User[];goals:Goal[];onSaved:()=>Promise<unknown>;personal?:boolean}) {
   const [range,setRange]=useState<[string,string]>([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]);
   const [result,setResult]=useState<Result>();const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+  const [historicalValue,setHistoricalValue]=useState<HistoricalDispatchValue>();const [historicalLoading,setHistoricalLoading]=useState(false);
   const [query,setQuery]=useState('');const [filter,setFilter]=useState('ALL');const [open,setOpen]=useState(false);const [saving,setSaving]=useState(false);
   const [form]=Form.useForm();const [msg,context]=message.useMessage();
   const operators=members.filter(m=>(m.teamId??'')===teamId&&m.role!=='SUPER_ADMIN'&&m.active&&m.employmentStatus!=='LEFT');
@@ -25,6 +27,10 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
     return()=>{live=false;};
   },[teamId,range[0],range[1]]);
   const goalMonth=range[0].slice(0,7);
+  useEffect(()=>{let live=true;setHistoricalValue(undefined);setHistoricalLoading(true);
+    api<HistoricalDispatchValue>(`/metrics/historical-dispatch-value?month=${goalMonth}`).then(value=>{if(live)setHistoricalValue(value);}).catch(()=>{if(live)setHistoricalValue(undefined);}).finally(()=>{if(live)setHistoricalLoading(false);});
+    return()=>{live=false;};
+  },[goalMonth,personal,teamId]);
   const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
   const pace=monthPace(goalMonth);
   const current=result?.teamId===teamId&&result.startDate===range[0]&&result.endDate===range[1]?result:undefined;
@@ -38,6 +44,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const visible=rows.filter(r=>(!query||`${r.name} ${r.username}`.toLowerCase().includes(query.toLowerCase()))&&(filter==='ALL'||r.state===filter));
   const totalValues=current?Object.fromEntries(['total_customers','valid_leads','dispatch_customers','gmv','deal_orders','deal_customers','dispatch_deal_customers'].map(key=>[key,rows.every(r=>r.values?.[key]!==undefined)?rows.reduce((sum,r)=>sum+r.values![key],0):undefined])) as Record<string,number>:undefined;
   const rates=(values:Record<string,number>|undefined)=>{const rate=conversionMetrics(values);return <div className="member-conversion-grid">{[['有效率',rate.validRate,'%'],['派单率',rate.dispatchRate,'%'],['派单成交率',rate.dealRate,'%'],['平均每单金额',rate.orderValue,'元']].map(([label,value,unit])=><span key={String(label)}>{label}<b>{typeof value==='number'?`${fmt(Math.round(value*100)/100)} ${unit}`:'—'}</b></span>)}</div>;};
+  const historyValueCard=<div className="dispatch-customer-value"><div><span>历史派单客户价值</span><b>{historicalLoading?'读取中':historicalValue?.dispatchCustomerValue==null?'—':`¥ ${fmt(historicalValue.dispatchCustomerValue)}`}</b></div><small>{historicalValue?.warning??(historicalValue?`截至 ${dayjs(historicalValue.endDate).format('YYYY年M月D日')} · 仅统计所选月之前的 CRM 历史累计`:'CRM 历史数据暂不可用')}</small></div>;
   const complete=!!current&&rows.every(r=>r.reliable);
   const startEdit=(id?:string)=>{const ids=id?[id]:operators.map(m=>m.id);form.setFieldsValue({month:dayjs(`${goalMonth}-01`),targetIds:ids,...Object.fromEntries(metrics.slice(1).map(m=>[m.code,id?goals.find(g=>g.userId===id&&g.month===goalMonth&&g.metricCode===m.code)?.target:undefined]))});setOpen(true);};
   const save=async()=>{
@@ -55,8 +62,8 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       {error&&<Alert type="error" message="数据加载失败，请重新选择日期重试"/>}
       {!busy&&current&&!row?.reliable&&<Alert type="warning" message="本人 CRM 数据暂不可用，请检查员工绑定或稍后重试"/>}
       <div className="personal-target-grid">{metrics.slice(1).map((m,i)=>{const item=row?.items[i];const state=item?.state??'UNAVAILABLE';const percent=row?.reliable?item?.percent:undefined;return <article className={`personal-target-card ${m.code==='gmv'?'is-money':''}`} key={m.code}><div className="personal-target-top"><span>{m.name}</span><Tag color={isMonth?paceLabels[state].color:'default'}>{busy?'加载中':isMonth?paceLabels[state].label:'所选时段实际'}</Tag></div><div className="personal-target-number">{fmt(values?.[m.code])}<small>{m.unit}</small></div><div className="personal-target-caption">{isMonth?`月目标 ${fmt(item?.target)} ${m.unit}`:'实际完成数量'}<b>{percent===undefined?'':`${percent.toFixed(1)}%`}</b></div>{isMonth&&<><div className="personal-target-track"><span style={{width:`${Math.min(100,percent??0)}%`}}/>{item?.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><p>{item?.target===undefined?'尚未设置目标，请联系组长':values?.[m.code]===undefined?'等待 CRM 数据同步':values[m.code]>=item.target?'已完成本月目标，继续保持':`距目标还差 ${fmt(Math.max(0,item.target-values[m.code]))} ${m.unit}`}</p></>}</article>;})}</div>
-      <div className="personal-conversion-strip"><div className="personal-entry-count"><span>录入客户</span><strong>{fmt(values?.total_customers)}<small>人</small></strong><small>仅统计实际，不设目标</small></div>{rates(values)}</div>
-      <details className="personal-goals-help"><summary>统计口径与进度说明</summary><p>{range[0]} 至 {range[1]}，仅展示本人数据。进度条竖线表示北京时间的月进度，日期区间不按月目标折算。</p><p>有效率＝有效 / 录入；派单率＝所选时段录入客户中已派单人数 / 录入人数，与 CRM 同批客户口径一致。派单成交率＝本期派单且本期成交人数 / 本期派单人数。平均每单金额＝成交金额 / 成交单量。分母为零时显示 —。</p></details>
+      <div className="personal-conversion-strip"><div className="personal-entry-count"><span>录入客户</span><strong>{fmt(values?.total_customers)}<small>人</small></strong><small>仅统计实际，不设目标</small></div>{rates(values)}</div>{historyValueCard}
+      <details className="personal-goals-help"><summary>统计口径与进度说明</summary><p>{range[0]} 至 {range[1]}，仅展示本人数据。进度条竖线表示北京时间的月进度，日期区间不按月目标折算。</p><p>有效率＝有效 / 录入；派单率＝所选时段录入客户中已派单人数 / 录入人数，与 CRM 同批客户口径一致。派单成交率＝本期派单且本期成交人数 / 本期派单人数。平均每单金额＝成交金额 / 成交单量。历史派单客户价值＝所选月开始日前的历史成交金额 ÷ 历史派单客户数，不包含所选月当期数据。分母为零时显示 —。</p></details>
     </section>;
   }
   return <Card className="member-goals-panel">{context}
@@ -65,7 +72,8 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
     <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>{personal?'我的数据':'团队合计'} · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
     <p className="goal-board-note">{range[0]} 至 {range[1]} · {personal?'仅展示本人数据；目标由组长或超管设置。':'汇总本组在职、启用的组员及组长，不随搜索筛选变化。'}录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
     {rates(totalValues)}
-    <p className="goal-board-note">有效率＝有效/录入；派单率＝所选时段录入客户中已派单人数/录入人数，与 CRM 同批客户口径一致；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。分母为零显示 —，派单目标选填。</p>
+    {historyValueCard}
+    <p className="goal-board-note">有效率＝有效/录入；派单率＝所选时段录入客户中已派单人数/录入人数，与 CRM 同批客户口径一致；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。历史派单客户价值＝所选月开始日前的历史成交金额÷历史派单客户数，不包含当期数据。分母为零显示 —，派单目标选填。</p>
     {error&&<Alert type="error" showIcon message={`数据加载失败：${error}`}/>}
     <Table rowKey="id" loading={busy} dataSource={visible} pagination={{pageSize:10,hideOnSinglePage:true}} scroll={{x:1470}} columns={[
       {title:personal?'本人':'组员',width:140,fixed:'left',render:(_,r)=><div className="goal-member"><div><b>{r.name} {r.role==='MANAGER'&&<Tag color="purple">组长</Tag>}</b><small>{r.username}</small></div></div>},

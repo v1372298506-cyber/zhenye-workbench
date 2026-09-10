@@ -394,6 +394,16 @@ class ApiController {
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
     return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
   }
+  @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
+    const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
+    const endDate=shiftDate(`${month}-01`,-1);
+    const members=boardMembers(actor,store.members);const crmEmployeeIds=[...new Set(members.map(member=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const startDate=members.map(member=>member.joinedAt.slice(0,10)).sort()[0]??'2000-01-01';if(endDate<startDate)return {month,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
+    if(!crmEmployeeIds.length)return {month,startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
+    const team=store.teams.find(item=>item.id===actor.teamId);const brand=team?.brand??'ZHENYAN';
+    try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds,bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {month,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
+    catch{return {month,startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
+  }
   @Get('metrics/brand-summary') async brandSummary(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') requestedStart?:string,@Query('endDate') requestedEnd?:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
     const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
