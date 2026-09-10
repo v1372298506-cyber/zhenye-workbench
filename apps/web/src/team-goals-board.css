@@ -58,7 +58,7 @@
 .team-goals-board .goal-cell-status.done,.team-goals-board .goal-cell-status.ahead { color:#209489; }
 .team-goals-board .goal-cell-status.on_track { color:#6f66ba; }
 .team-goals-board .member-period-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; gap:14px; margin-bottom:18px; }
-.team-goals-board .member-progress-toolbar { display:flex; justify-content:flex-end; margin:-4px 0 18px; }
+.team-goals-board .member-period-toolbar .ant-input-affix-wrapper { width:220px; }
 .team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
 .team-goals-board .member-range-totals>div { padding:0 24px; border-right:1px solid #e9e6f5; }
 .team-goals-board .member-range-totals>div:last-child { border:0; }
