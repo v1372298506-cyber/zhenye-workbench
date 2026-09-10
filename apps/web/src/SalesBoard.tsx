@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {Alert,Button,DatePicker,Empty,Input,Segmented,Select,Space,Tag} from 'antd';
+import {Alert,Button,DatePicker,Drawer,Empty,Input,Segmented,Select,Space,Tag} from 'antd';
 import type {ColumnsType} from 'antd/es/table';
 import dayjs from 'dayjs';
 import {api} from './api';
@@ -19,7 +19,7 @@ const filterProjects=(projects:Project[],search:string):Project[]=>{if(!search)r
 const findProject=(projects:Project[],name:string):Project|undefined=>projects.find(project=>project.name===name)??projects.flatMap(project=>project.children??[]).map(project=>findProject([project],name)).find(Boolean);
 export function SalesBoard({teamId,month,personal=false}:{teamId:string;month:string;personal?:boolean}){
   const [range,setRange]=useState(()=>[`${month}-01`,[dayjs(month).endOf('month').format('YYYY-MM-DD'),today()].sort()[0]]);
-  const [brand,setBrand]=useState('ALL');const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');
+  const [brand,setBrand]=useState('ALL');const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');const [filtersOpen,setFiltersOpen]=useState(false);
   const [data,setData]=useState<SalesData>();const [error,setError]=useState('');const [loading,setLoading]=useState(false);const [reload,setReload]=useState(0);
   const [memberLoading,setMemberLoading]=useState(false);const [memberError,setMemberError]=useState('');
   useEffect(()=>{const controller=new AbortController();setLoading(true);setData(undefined);setError('');
@@ -52,13 +52,10 @@ export function SalesBoard({teamId,month,personal=false}:{teamId:string;month:st
     ...(['gmv','deal_orders'] as const).map(key=>({title:key==='gmv'?'成交金额':'成交订单数',width:180,sorter:(a:Member,b:Member)=>(a.current?.[key]??-1)-(b.current?.[key]??-1),render:(_:unknown,r:Member)=>r.status==='SUCCESS'?<span>{key==='gmv'?'¥ ':''}{number(r.current?.[key]??0)}{r.previousStatus==='SUCCESS'?delta(r.current?.[key]??0,r.previous?.[key]??0):<small>上期数据不可用</small>}</span>:'—'})),
     {title:'客单价',width:170,render:(_,r)=>r.status==='SUCCESS'?`¥ ${number(r.current?.deal_orders?(r.current.gmv/r.current.deal_orders):0)}`:'—'},
     {title:'团队贡献占比',width:200,render:(_,r)=>r.status==='SUCCESS'?`${ratio(r.current?.gmv??0,data?.current.gmv??0).toFixed(1)}%`:'—'}];
+  const salesFilters=<><Select aria-label="渠道" value={brand} onChange={setBrand} options={[{label:'全部渠道',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/><DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/><Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button></>;
   return <section className="sales-board">
-    <div className="sales-toolbar"><div><div className="sales-eyebrow">成交分析</div><h3>{personal?'我的成交看板':'团队成交看板'}</h3><p>看清项目表现，把精力放在有依据的方向上。</p></div><Space wrap>
-      <Select aria-label="渠道" value={brand} onChange={setBrand} options={[{label:'全部渠道',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>
-      <DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/>
-      <DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/>
-      <Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button>
-    </Space></div>
+    <div className="sales-toolbar"><div><div className="sales-eyebrow">成交分析</div><h3>{personal?'我的成交看板':'团队成交看板'}</h3><p>看清项目表现，把精力放在有依据的方向上。</p></div><Space className="sales-filter-controls" wrap>{salesFilters}</Space><Button className="mobile-filter-trigger" onClick={()=>setFiltersOpen(true)}>筛选与时间</Button></div>
+    <Drawer className="mobile-filter-drawer" title="成交看板筛选" placement="bottom" height="auto" open={filtersOpen} onClose={()=>setFiltersOpen(false)}><Space direction="vertical" style={{width:'100%'}}>{salesFilters}</Space></Drawer>
     {loading?<FeedbackState kind="loading" title="正在查询 CRM 成交数据" detail="成交金额、项目和周期会按所选时间范围读取"/>:error?<FeedbackState kind="error" title="成交数据暂时无法读取" detail={error} onRetry={()=>setReload(value=>value+1)}/>:data?<><div className="sales-period">统计 {data.startDate} 至 {data.endDate} <span>对比 {data.previousStart} 至 {data.previousEnd}</span><Tag color="green">CRM 数据</Tag></div>
       <div className="sales-overview">{[{label:'成交金额',key:'gmv',unit:'元'},{label:'成交订单数',key:'deal_orders',unit:'单'},{label:'客单价',key:'average_order_value',unit:'元'},{label:'平均成交周期',key:'cycle_days',unit:'天'}].map(({label,key,unit})=>{const now=data.current[key as keyof Overview] as number|null|undefined;const before=data.previous[key as keyof Overview] as number|null|undefined;return <div className="sales-kpi" key={key}><label>{label}</label><strong>{now==null?'暂无':number(now)} <em>{now==null?'':unit}</em></strong><p>{before==null?'上期暂无有效样本':`上期 ${number(before)} ${unit}`}</p><small>{now==null||before==null?'—':key==='cycle_days'?`较上期${now<before?'缩短':'增加'} ${number(Math.abs(now-before))} 天`:`较上期 ${comparison(now,before)}`}</small></div>})}</div>
       <div className="sales-cycle-note">周期：订单关联派单日期 → 该笔成交日期 · 有效样本 {data.current.cycle_samples??0}/{data.current.deal_orders} 单 · 7 天内 {data.current.cycle_buckets?.[0]??0} 单 / 8–30 天 {data.current.cycle_buckets?.[1]??0} 单 / 30 天以上 {data.current.cycle_buckets?.[2]??0} 单。缺失日期或日期异常不计入周期。</div>
