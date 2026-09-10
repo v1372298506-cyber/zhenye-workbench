@@ -404,6 +404,23 @@ class ApiController {
     try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds,bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {month,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
     catch{return {month,startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
   }
+  @Get('metrics/historical-dispatch-values') async historicalDispatchValues(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('memberIds') requestedIds='') {
+    const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
+    const allowed=boardMembers(actor,store.members);const requested=[...new Set(String(requestedIds).split(',').map(value=>value.trim()).filter(Boolean))];
+    const members=requested.length?allowed.filter(member=>requested.includes(member.id)):allowed;
+    if(requested.some(memberId=>!members.some(member=>member.id===memberId)))return {error:'OUTSIDE_TEAM'};
+    const endDate=shiftDate(`${month}-01`,-1);const team=store.teams.find(item=>item.id===actor.teamId);const brand=team?.brand??'ZHENYAN';
+    const readMember=async(member:any)=>{
+      const startDate=member.joinedAt.slice(0,10);
+      if(endDate<startDate)return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
+      if(!member.crmEmployeeId)return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
+      try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
+      catch{return {memberId:member.id,startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
+    };
+    // 限制并发，避免组长打开看板时对 CRM 形成瞬时多请求；网关仍按五分钟缓存复用结果。
+    const values:any[]=[];for(let offset=0;offset<members.length;offset+=3)values.push(...await Promise.all(members.slice(offset,offset+3).map(readMember)));
+    return {month,endDate,values};
+  }
   @Get('metrics/brand-summary') async brandSummary(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') requestedStart?:string,@Query('endDate') requestedEnd?:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
     const brand=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
