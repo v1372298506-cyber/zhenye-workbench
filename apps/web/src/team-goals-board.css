@@ -30,7 +30,9 @@
 .team-goals-board .goal-board-note { font-size:11px; color:#9093a1; line-height:1.8; padding:0 2px; }
 .team-goals-board .goal-data-warning { padding:10px 14px; background:#fff8e9; border-radius:10px; color:#987332; font-size:12px; }
 .team-goals-board .member-goals-panel { border:1px solid #eae9f0; border-radius:20px; overflow:hidden; }
+.team-goals-board .member-goals-overview { border:1px solid #e6e3ed; border-radius:20px; box-shadow:0 8px 28px rgba(41,35,60,.035); overflow:hidden; }
 .team-goals-board .member-goals-panel .ant-card-body { padding:28px 30px; }
+.team-goals-board .member-goals-overview .ant-card-body { padding:28px 30px 24px; }
 .team-goals-board .member-goals-heading { display:flex; justify-content:space-between; align-items:center; gap:20px; margin-bottom:20px; }
 .team-goals-board .member-goals-heading h3 { font-size:24px; line-height:1.2; }
 .team-goals-board .member-goals-heading h3 small { font-size:13px; font-weight:400; color:#999cab; margin-left:8px; }
@@ -56,6 +58,7 @@
 .team-goals-board .goal-cell-status.done,.team-goals-board .goal-cell-status.ahead { color:#209489; }
 .team-goals-board .goal-cell-status.on_track { color:#6f66ba; }
 .team-goals-board .member-period-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; gap:14px; margin-bottom:18px; }
+.team-goals-board .member-progress-toolbar { display:flex; justify-content:flex-end; margin:-4px 0 18px; }
 .team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
 .team-goals-board .member-range-totals>div { padding:0 24px; border-right:1px solid #e9e6f5; }
 .team-goals-board .member-range-totals>div:last-child { border:0; }
@@ -65,8 +68,7 @@
 .member-conversion-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:12px 16px; padding:12px 0; }
 .member-conversion-grid span { color:#9290a1; font-size:11px; }
 .member-conversion-grid b { display:block; color:#4d4963; font-size:14px; margin-top:4px; font-variant-numeric:tabular-nums; }
-.member-goals-panel>.ant-card-body>.member-conversion-grid { grid-template-columns:repeat(4,1fr); padding:16px 24px; background:#fafafd; border-radius:12px; }
-.team-goals-board .member-goals-panel>.ant-card-body>.dispatch-customer-value { position:sticky; top:8px; z-index:7; margin-top:2px; box-shadow:0 10px 24px rgba(79,71,145,.12); }
+.member-goals-panel>.ant-card-body>.member-conversion-grid,.member-goals-overview>.ant-card-body>.member-conversion-grid { grid-template-columns:repeat(4,1fr); padding:16px 24px; background:#fafafd; border-radius:12px; }
 .team-goals-board .member-goals-panel .ant-table-thead > tr > th { padding:16px 14px; font-size:13px; white-space:nowrap; }
 .team-goals-board .member-goals-panel .ant-table-tbody > tr > td { padding:20px 14px; vertical-align:middle; }
 .team-goals-board .team-month-goal{border-radius:16px;box-shadow:none}.team-goals-board .member-goals-panel{border-radius:18px}.team-goals-board .goal-month-strip{padding-top:2px}

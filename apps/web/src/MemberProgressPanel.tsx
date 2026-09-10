@@ -74,16 +74,21 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <details className="personal-goals-help"><summary>统计口径与进度说明</summary><p>{range[0]} 至 {range[1]}，仅展示本人数据。进度条竖线表示北京时间的月进度，日期区间不按月目标折算。</p><p>有效率＝有效 / 录入；派单率＝所选时段录入客户中已派单人数 / 录入人数，与 CRM 同批客户口径一致。派单成交率＝本期派单且本期成交人数 / 本期派单人数。平均每单金额＝成交金额 / 成交单量。历史派单客户价值＝所选月开始日前的历史成交金额 ÷ 历史派单客户数，不包含所选月当期数据。分母为零时显示 —。</p></details>
     </section>;
   }
-  return <Card className="member-goals-panel">{context}
-    <div className="member-goals-heading"><div><span className="goal-section-kicker">MEMBER PROGRESS</span><h3>{personal?'我的目标与进度':'组员目标与进度'} {!personal&&<small>{operators.length} 人</small>}</h3><p>{isMonth?'整月实际 / 月目标，按北京时间判断进度。':'当前展示所选日期的实际数据，不与整月目标比较。'}</p></div>{!personal&&<Button type="primary" onClick={()=>startEdit()} disabled={!operators.length}>设置组员目标</Button>}</div>
-    <div className="member-period-toolbar"><Space wrap><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>所选月份</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} format="YYYY年MM月DD日" value={[dayjs(range[0]),dayjs(range[1])]} onChange={v=>{if(v?.[0]&&v[1])setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')]);}}/></Space>{!personal&&<Space><Input allowClear placeholder="搜索组员 / 账号" value={query} onChange={e=>setQuery(e.target.value)}/><Select style={{width:130}} value={filter} onChange={setFilter} options={[{value:'ALL',label:'全部组员'},{value:'BEHIND',label:'存在落后'},{value:'UNSET',label:'目标未齐'},{value:'DONE',label:'全部达标'},{value:'UNAVAILABLE',label:'数据待核验'}]}/></Space>}</div>
-    <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>{personal?'我的数据':'团队合计'} · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
-    <p className="goal-board-note">{range[0]} 至 {range[1]} · {personal?'仅展示本人数据；目标由组长或超管设置。':'汇总本组在职、启用的组员及组长，不随搜索筛选变化。'}录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
-    {rates(totalValues)}
-    {historyValueCard}
-    <p className="goal-board-note">有效率＝有效/录入；派单率＝所选时段录入客户中已派单人数/录入人数，与 CRM 同批客户口径一致；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。历史派单客户价值＝所选月开始日前的历史成交金额÷历史派单客户数，不包含当期数据。分母为零显示 —，派单目标选填。</p>
-    {error&&<Alert type="error" showIcon message={`数据加载失败：${error}`}/>}
-    <Table rowKey="id" loading={busy} dataSource={visible} pagination={{pageSize:10,hideOnSinglePage:true}} scroll={{x:1470}} columns={[
+  return <>{context}
+    <Card className="member-goals-overview">
+      <div className="member-goals-heading"><div><span className="goal-section-kicker">TEAM TARGET OVERVIEW</span><h3>团队目标总览 <small>{operators.length} 人</small></h3><p>{isMonth?'整月实际 / 月目标，按北京时间判断进度。':'当前展示所选日期的实际数据，不与整月目标比较。'}</p></div></div>
+      <div className="member-period-toolbar"><Space wrap><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>所选月份</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} format="YYYY年MM月DD日" value={[dayjs(range[0]),dayjs(range[1])]} onChange={v=>{if(v?.[0]&&v[1])setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')]);}}/></Space></div>
+      <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>团队合计 · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
+      <p className="goal-board-note">{range[0]} 至 {range[1]} · 汇总本组在职、启用的组员及组长，不随搜索筛选变化。录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
+      {rates(totalValues)}
+      {historyValueCard}
+      <p className="goal-board-note">有效率＝有效/录入；派单率＝所选时段录入客户中已派单人数/录入人数，与 CRM 同批客户口径一致；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。历史派单客户价值＝所选月开始日前的历史成交金额÷历史派单客户数，不包含当期数据。分母为零显示 —。</p>
+    </Card>
+    <Card className="member-goals-panel">
+      <div className="member-goals-heading member-progress-heading"><div><span className="goal-section-kicker">MEMBER PROGRESS</span><h3>组员与组长目标进度 <small>{operators.length} 人</small></h3><p>按目标完成率排序，优先查看需要帮助的成员。</p></div><Button type="primary" onClick={()=>startEdit()} disabled={!operators.length}>设置组员目标</Button></div>
+      <div className="member-progress-toolbar"><Space><Input allowClear placeholder="搜索组员 / 账号" value={query} onChange={e=>setQuery(e.target.value)}/><Select style={{width:130}} value={filter} onChange={setFilter} options={[{value:'ALL',label:'全部组员'},{value:'BEHIND',label:'存在落后'},{value:'UNSET',label:'目标未齐'},{value:'DONE',label:'全部达标'},{value:'UNAVAILABLE',label:'数据待核验'}]}/></Space></div>
+      {error&&<Alert type="error" showIcon message={`数据加载失败：${error}`}/>}
+      <Table rowKey="id" loading={busy} dataSource={visible} pagination={{pageSize:10,hideOnSinglePage:true}} scroll={{x:1470}} columns={[
       {title:personal?'本人':'组员',width:140,fixed:'left',render:(_,r)=><div className="goal-member"><div><b>{r.name} {r.role==='MANAGER'&&<Tag color="purple">组长</Tag>}</b><small>{r.username}</small></div></div>},
       {title:'录入客户 · 人',width:140,sorter:(a,b)=>(a.values?.total_customers??-1)-(b.values?.total_customers??-1),render:(_,r)=><b>{fmt(r.values?.total_customers)}</b>},
       ...metrics.slice(1).map((m,i)=>({title:`${m.name} · ${m.unit}`,width:235,sorter:(a:typeof rows[number],b:typeof rows[number])=>isMonth?(a.items[i].percent??-1)-(b.items[i].percent??-1):(a.values?.[m.code]??-1)-(b.values?.[m.code]??-1),render:(_:unknown,r:typeof rows[number])=>{const item=r.items[i];return <div className="goal-member-metric"><div><b>{fmt(item.current)}{isMonth&&<small> / {fmt(item.target)}</small>}</b>{isMonth&&<strong>{item.percent===undefined?'—':`${item.percent.toFixed(1)}%`}</strong>}</div>{isMonth&&<><div className="goal-pace-track"><span style={{width:`${Math.min(100,item.percent??0)}%`,background:item.state==='BEHIND'?'#dd716d':'#7361e8'}}/>{item.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><span className={`goal-cell-status ${item.state.toLowerCase()}`}>{paceLabels[item.state].label}</span></>}</div>;}})),
@@ -91,6 +96,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       {title:'转化与客单',width:290,render:(_,r)=>rates(r.values)},
       {title:personal?'状态':'状态 / 操作',width:150,render:(_,r)=><Space direction="vertical"><Tag color={r.state==='BEHIND'?'red':r.state==='DONE'?'green':'default'}>{r.state==='RANGE'?'所选时段实际':r.state==='UNSET'?'目标未齐':paceLabels[r.state as keyof typeof paceLabels].label}</Tag>{!personal&&<Button size="small" onClick={()=>startEdit(r.id)}>设置目标</Button>}</Space>},
     ]}/>
+    </Card>
     <Modal title="设置组员月目标" open={open} confirmLoading={saving} onCancel={()=>setOpen(false)} onOk={save} okText="保存目标"><Form form={form} layout="vertical"><Form.Item name="month" label="目标月份" rules={[{required:true}]}><DatePicker picker="month" format="YYYY年MM月"/></Form.Item><Form.Item name="targetIds" label="选择组员（可多选）" rules={[{required:true}]}><Select mode="multiple" options={operators.map(m=>({value:m.id,label:m.name}))}/></Form.Item>{metrics.slice(1).map(m=><Form.Item key={m.code} name={m.code} label={`${m.name}目标（${m.unit}）`}><InputNumber min={0} precision={m.code==='gmv'?2:0} style={{width:'100%'}} placeholder="留空则保留原目标"/></Form.Item>)}<p>批量设置时，每位选中组员使用相同目标值；留空的指标保持不变。</p></Form></Modal>
-  </Card>;
+  </>;
 }
