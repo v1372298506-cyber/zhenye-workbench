@@ -1047,6 +1047,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [usernameAutoFill,setUsernameAutoFill]=useState(true);
+  const [memberQuery,setMemberQuery]=useState('');
+  const [memberRoleFilter,setMemberRoleFilter]=useState<'ALL'|'MANAGER'|'OPERATOR'>('ALL');
+  const [memberEmploymentFilter,setMemberEmploymentFilter]=useState<'IN_SERVICE'|'LEFT'|'ALL'>('IN_SERVICE');
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
@@ -1147,6 +1150,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
   const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
   const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
+  const visibleMembers=useMemo(()=>{const keyword=memberQuery.trim().toLowerCase();return scopedMembers.filter(member=>(memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)&&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)&&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword)));},[scopedMembers,memberEmploymentFilter,memberQuery,memberRoleFilter]);
+  const roleCounts={MANAGER:scopedMembers.filter(member=>member.role==='MANAGER'&&member.employmentStatus==='IN_SERVICE').length,OPERATOR:scopedMembers.filter(member=>member.role==='OPERATOR'&&member.employmentStatus==='IN_SERVICE').length};
   const canEditMember=(member:User)=>data.user?.role==='SUPER_ADMIN'||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
   const currentMonth=beijingDay().format('YYYY-MM');
   const teamStaffMovement=(teamId:string)=>{
@@ -1195,11 +1200,18 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Col>
         ))}
       </Row>
+      <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>}>
+      <div className="team-member-toolbar">
+        <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${roleCounts.MANAGER+roleCounts.OPERATOR})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
+        <Space wrap><Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/><Select value={memberEmploymentFilter} onChange={value=>setMemberEmploymentFilter(value)} options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/></Space>
+      </div>
+      <Typography.Paragraph className="team-member-toolbar-note" type="secondary">默认展示在职成员；可按身份和状态筛选，搜索会同时匹配姓名、登录账号和 CRM 员工 ID。</Typography.Paragraph>
       <Table
         rowKey="id"
-        dataSource={scopedMembers}
-        pagination={false}
+        dataSource={visibleMembers}
+        pagination={{pageSize:12,showSizeChanger:true,showTotal:total=>`共 ${total} 人`}}
         scroll={{x:1350}}
+        locale={{emptyText:'当前筛选条件下暂无成员'}}
         columns={[
           { title: "成员", dataIndex: "name" },
           { title: "登录账号", dataIndex: "username" },
@@ -1237,6 +1249,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             : []),
         ]}
       />
+      </Card>
       <Modal
         title={open === "team" ? "新增团队" : "新增成员"}
         open={!!open}
