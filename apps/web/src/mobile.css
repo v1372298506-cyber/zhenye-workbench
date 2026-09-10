@@ -4,3 +4,14 @@
   .manager-today-checklist{margin:12px 0 16px!important;padding:16px 14px!important;border-radius:16px!important}.manager-today-checklist>header{align-items:flex-start!important;flex-direction:column!important;gap:12px!important;padding-bottom:14px!important}.manager-today-checklist h2{font-size:19px!important;margin:6px 0 3px!important}.manager-checklist-progress{width:100%;justify-content:space-between!important}.manager-next-action{grid-template-columns:38px 1fr!important;gap:11px!important;padding:14px!important}.manager-next-icon{width:36px!important;height:36px!important;border-radius:11px!important;font-size:17px!important}.manager-next-action strong{font-size:15px!important}.manager-next-action .ant-btn{grid-column:1/-1;width:100%;margin-top:3px}.manager-checklist-row{grid-template-columns:31px 1fr!important;gap:10px!important;padding:12px 2px!important}.manager-checklist-row>.ant-btn,.manager-checklist-row>.ant-tag{grid-column:2;width:max-content}.manager-checklist-index{width:27px!important;height:27px!important}.manager-checklist-title{align-items:flex-start!important;flex-direction:column!important;gap:4px!important}.manager-today-checklist footer{align-items:flex-start!important}
   .sales-forecast-page{gap:12px!important}.sales-forecast-hero{align-items:flex-start!important;flex-direction:column!important;gap:16px!important;padding:22px 18px!important;border-radius:18px!important}.sales-forecast-hero h2{font-size:24px!important}.sales-forecast-hero-note{width:100%!important;min-width:0!important;padding:13px 0 0!important;border-top:1px solid rgba(255,255,255,.2)!important;border-left:0!important}.sales-forecast-filter-card .ant-card-body{padding:14px!important}.sales-forecast-kpis .ant-statistic-content{font-size:24px!important}.sales-forecast-history{grid-template-columns:repeat(2,1fr)!important}.sales-forecast-history>div{padding:12px!important}.sales-forecast-parameter{gap:8px!important;padding:12px 0!important}.sales-forecast-bottom .ant-card-body{padding:14px!important}
 }
+
+/* The navigation already switches at the tablet breakpoint; keep the board usable
+   in the 768-900px range instead of leaving desktop-density rows in place. */
+@media (min-width:768px) and (max-width:900px){
+  .page{padding:20px 20px 44px!important}
+  .manager-dimension-summary .ant-statistic-content,.follow-up-metrics .ant-statistic-content{font-size:26px!important}
+  .data-filter-card .ant-card-body,.follow-up-filter-card .ant-card-body{padding:14px!important}
+  .data-filter-card .ant-picker{min-width:260px!important}
+  .manager-member-list{max-height:620px!important}
+  .manager-core-summary{grid-template-columns:repeat(2,1fr)!important}
+}

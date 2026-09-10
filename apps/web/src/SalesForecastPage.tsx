@@ -144,7 +144,7 @@ export function SalesForecastPage() {
     <Row gutter={[16,16]} className="sales-forecast-bottom">
       <Col xs={24} xl={15}><Card className="panel" title="最近历史派单队列"><div className="sales-forecast-history">{history.map((item) => <div key={item.month}><Typography.Text>{monthLabel(item.month)}</Typography.Text><b>{item.customers.toLocaleString()} 人</b><small>当月首次成交 {item.month0FirstBuyers.toLocaleString()} 人</small></div>)}</div></Card></Col>
       <Col xs={24} xl={9}><Card className="panel" title="模型覆盖与边界"><Descriptions size="small" column={1} items={[
-        {key:'channels',label:'渠道覆盖',children:`野美 ${modelData.validation.yemeiChannels} 个；智美星翰 ${modelData.validation.zhimeChannels} 个`},
+        {key:'channels',label:'渠道覆盖',children:`野美 ${modelData.validation.yemeiChannels + modelData.validation.zhimeChannels} 个`},
         {key:'cohort',label:'项目父类队列',children:`${modelData.validation.parentCohorts.toLocaleString()} 个`},
         {key:'formula',label:'GMV 公式',children:'派单客户 × 首次成交率 × 客单价 + 派单客户 × 平均复购 GMV'},
       ]} /><ul className="sales-forecast-notes">{modelData.notes.map((item) => <li key={item}>{item}</li>)}</ul></Card></Col>
