@@ -6,10 +6,11 @@ import { api } from './api';
 import type { Goal, Summary, User } from './types';
 import { goalProgress, monthPace, paceLabels } from './goal-progress';
 import { conversionMetrics, memberGoalState } from './member-metrics';
+import { CrmDataStatus } from './CrmDataStatus';
 import './personal-goals.css';
 
 const metrics=[{code:'total_customers',name:'录入客户',unit:'人'},{code:'valid_leads',name:'有效客资',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}];
-type Result={teamId:string;startDate:string;endDate:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];bound:boolean}>};
+type Result={teamId:string;startDate:string;endDate:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];syncedAt:string;warning?:string;bound:boolean}>};
 type HistoricalBenchmark={startDate:string;endDate:string;syncStatus:Summary['syncStatus'];warning:string|null;dispatchCustomerValue:number|null};
 type HistoricalDispatchValue={month:string;startDate:string;endDate:string;syncStatus:Summary['syncStatus'];warning:string|null;dispatchCustomerValue:number|null;benchmarks?:{team:HistoricalBenchmark;brand:HistoricalBenchmark;brandName:string}};
 type MemberHistoricalDispatchValue=Omit<HistoricalDispatchValue,'month'>&{memberId:string};
@@ -43,6 +44,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
   const pace=monthPace(goalMonth);
   const current=result?.teamId===teamId&&result.startDate===range[0]&&result.endDate===range[1]?result:undefined;
+  const crmDataState=current?{syncStatus:current.rows.some(row=>row.syncStatus!=='SUCCESS')?'STALE' as const:'SUCCESS' as const,syncedAt:current.rows.map(row=>row.syncedAt).sort().at(-1)??new Date().toISOString(),warning:current.rows.some(row=>!row.bound)?'部分成员尚未绑定 CRM 员工ID':current.rows.find(row=>row.warning)?.warning}:undefined;
   const rows=operators.map(member=>{
     const data=current?.rows.find(r=>r.memberId===member.id);
     const reliable=!!data?.bound&&data.syncStatus==='SUCCESS';
@@ -70,6 +72,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <header className="personal-goals-header"><div><span className="personal-goals-eyebrow">把目标变成今天的进步</span><h2>我的目标与进度</h2><p>{isMonth?`${goalMonth.replace('-','年')}月 · 已过 ${pace.elapsed} / ${pace.days} 天`:'按所选日期查看实际表现，不与整月目标比较'}</p></div><div className="personal-goals-pace"><span>{isMonth?'本月时间进度':'当前统计周期'}</span><strong>{isMonth?`${Math.round(pace.percent)}%`:`${range[0]} — ${range[1]}`}</strong></div></header>
       <div className="personal-goals-toolbar"><Space><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>整月</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="MM月DD日" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])}/></Space><span>目标由组长 / 超管设置</span></div>
       {error&&<Alert type="error" message="数据加载失败，请重新选择日期重试"/>}
+      <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {!busy&&current&&!row?.reliable&&<Alert type="warning" message="本人 CRM 数据暂不可用，请检查员工绑定或稍后重试"/>}
       <div className="personal-target-grid">{metrics.slice(1).map((m,i)=>{const item=row?.items[i];const state=item?.state??'UNAVAILABLE';const percent=row?.reliable?item?.percent:undefined;return <article className={`personal-target-card ${m.code==='gmv'?'is-money':''}`} key={m.code}><div className="personal-target-top"><span>{m.name}</span><Tag color={isMonth?paceLabels[state].color:'default'}>{busy?'加载中':isMonth?paceLabels[state].label:'所选时段实际'}</Tag></div><div className="personal-target-number">{fmt(values?.[m.code])}<small>{m.unit}</small></div><div className="personal-target-caption">{isMonth?`月目标 ${fmt(item?.target)} ${m.unit}`:'实际完成数量'}<b>{percent===undefined?'':`${percent.toFixed(1)}%`}</b></div>{isMonth&&<><div className="personal-target-track"><span style={{width:`${Math.min(100,percent??0)}%`}}/>{item?.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><p>{item?.target===undefined?'尚未设置目标，请联系组长':values?.[m.code]===undefined?'等待 CRM 数据同步':values[m.code]>=item.target?'已完成本月目标，继续保持':`距目标还差 ${fmt(Math.max(0,item.target-values[m.code]))} ${m.unit}`}</p></>}</article>;})}</div>
       <div className="personal-conversion-strip"><div className="personal-entry-count"><span>录入客户</span><strong>{fmt(values?.total_customers)}<small>人</small></strong><small>仅统计实际，不设目标</small></div>{rates(values)}</div>{historyValueCard}
@@ -82,6 +85,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <div className="member-period-toolbar"><Space wrap><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>所选月份</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} format="YYYY年MM月DD日" value={[dayjs(range[0]),dayjs(range[1])]} onChange={v=>{if(v?.[0]&&v[1])setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')]);}}/></Space><Space><Input allowClear placeholder="搜索组员 / 账号" value={query} onChange={e=>setQuery(e.target.value)}/><Select style={{width:130}} value={filter} onChange={setFilter} options={[{value:'ALL',label:'全部组员'},{value:'BEHIND',label:'存在落后'},{value:'UNSET',label:'目标未齐'},{value:'DONE',label:'全部达标'},{value:'UNAVAILABLE',label:'数据待核验'}]}/></Space></div>
       <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>团队合计 · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
       <p className="goal-board-note">{range[0]} 至 {range[1]} · 汇总本组在职、启用的组员及组长，不随搜索筛选变化。录入客户仅展示实际数量。{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
+      <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {rates(totalValues)}
       {historyValueCard}
       <p className="goal-board-note">有效率＝有效/录入；派单率＝所选时段录入客户中已派单人数/录入人数，与 CRM 同批客户口径一致；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。历史派单客户价值＝所选月开始日前的历史成交金额÷历史派单客户数，不包含当期数据。分母为零显示 —。</p>

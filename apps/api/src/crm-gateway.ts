@@ -5,12 +5,15 @@ export type MetricSummary = {
   source: 'CRM_GATEWAY' | 'CRM_MOCK';
   syncStatus: 'SUCCESS' | 'STALE' | 'MOCK';
   syncedAt: string;
+  /** The response may be safely reused until this time; it is not a new CRM query on every page visit. */
+  cacheValidUntil?: string;
+  cacheTtlSeconds?: number;
   values: Record<string, number>;
   warning?: string;
 };
 export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
 export type DeepDiveProject = CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number;focus?:'MAJOR'|'REGENERATIVE';children?:DeepDiveProject[]};
-export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}> };
+export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
@@ -31,7 +34,7 @@ const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(val
 
 export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
-  private cache = new Map<string,{expiresAt:number;value:unknown}>();
+  private cache = new Map<string,{expiresAt:number;cachedAt:string;value:unknown}>();
   private inFlight = new Map<string,Promise<unknown>>();
   private readonly metricCacheMs = Math.max(30_000,Number(process.env.CRM_GATEWAY_CACHE_TTL_MS??300_000));
   private readonly employeeCacheMs = Math.max(60_000,Number(process.env.CRM_EMPLOYEE_CACHE_TTL_MS??86_400_000));
@@ -40,7 +43,7 @@ export class CrmGatewayClient {
     const now=Date.now(),cached=this.cache.get(key);
     if(cached&&cached.expiresAt>now)return cached.value as T;
     const ongoing=this.inFlight.get(key);if(ongoing)return ongoing as Promise<T>;
-    const request=load().then((value)=>{this.cache.set(key,{value,expiresAt:Date.now()+ttlMs});return value;}).finally(()=>this.inFlight.delete(key));
+    const request=load().then((value)=>{const now=Date.now();this.cache.set(key,{value,expiresAt:now+ttlMs,cachedAt:new Date(now).toISOString()});return value;}).finally(()=>this.inFlight.delete(key));
     this.inFlight.set(key,request);return request;
   }
 
@@ -57,7 +60,7 @@ export class CrmGatewayClient {
     const key = JSON.stringify(scope);
     if (mode !== 'gateway') return this.mock(period, mockSeed);
     if (scope.bindingRequired && !scope.crmEmployeeIds?.length) {
-      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), values:{ total_customers:0, valid_leads:0, dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
+      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{ total_customers:0, valid_leads:0, dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
     }
 
     const url = process.env.CRM_GATEWAY_URL;
@@ -83,6 +86,8 @@ export class CrmGatewayClient {
         source: 'CRM_GATEWAY',
         syncStatus: 'SUCCESS',
         syncedAt: new Date().toISOString(),
+        cacheValidUntil: new Date(Date.now()+this.metricCacheMs).toISOString(),
+        cacheTtlSeconds: Math.round(this.metricCacheMs/1000),
         values: {
           total_customers: total,
           valid_leads: valid,
@@ -108,7 +113,7 @@ export class CrmGatewayClient {
     const empty={deal_orders:0,deal_customers:0,gmv:0,average_order_value:0,dispatch_projects:[],deal_projects:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
-    const key=`deep-dive:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;});
+    const key=`deep-dive:${JSON.stringify(scope)}`;const value=await this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:this.metricCacheMs/1000};
   }
 
   async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
@@ -124,7 +129,9 @@ export class CrmGatewayClient {
 
   private staleOrMock(key: string, month: string, seed: number, warning: string): MetricSummary {
     const cached = this.lastGood.get(key);
-    return cached ? { ...cached, syncStatus: 'STALE', warning } : { ...this.mock(month, seed), warning };
+    // In real gateway mode a failed query must never turn into invented zeroes or mock business data.
+    // A last successful response is explicitly marked stale; otherwise callers receive no metric values.
+    return cached ? { ...cached, syncStatus: 'STALE', warning } : { month, source:'CRM_GATEWAY', syncStatus:'STALE', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{}, warning };
   }
 
   private mock(month: string, seed: number): MetricSummary {
@@ -133,6 +140,7 @@ export class CrmGatewayClient {
       source: 'CRM_MOCK',
       syncStatus: 'MOCK',
       syncedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+      cacheTtlSeconds: 0,
       values: { valid_leads: 58 * seed, deal_customers: 7 * seed, gmv: 52680 * seed },
     };
   }

@@ -4,6 +4,7 @@ import { goalProgress, monthPace, paceLabels, type PaceState } from './goal-prog
 import './team-goals-board.css';
 import { MemberProgressPanel } from './MemberProgressPanel';
 import { FeedbackState } from './FeedbackState';
+import { CrmDataStatus } from './CrmDataStatus';
 
 const metrics = [
   { code: 'valid_leads', field: 'validLeads', name: '有效客资', unit: '人', color: '#7361e8', caption: '获客质量' },
@@ -55,7 +56,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
       </Card>)}
     </div>
     <div className="goal-board-note">虚线标记时间进度，领先/落后按完成率与时间进度相差超过 5 个百分点判断；月底按实际值验收。未设置目标或数据异常不判落后。团队目标与成员目标合计独立展示，不相加。</div>
-    {periodSummary?.syncStatus !== 'SUCCESS' && <div className="goal-data-warning">{periodSummary ? 'CRM 数据暂未同步成功，当前显示最近可用数据，暂不判断团队进度。' : '正在读取所选月份的数据，暂不展示其他月份的结果。'}</div>}
+    <CrmDataStatus data={periodSummary}/>
     <MemberProgressPanel month={month} teamId={teamId} members={members} goals={goals} onSaved={onSaved}/>
   </section>;
 }

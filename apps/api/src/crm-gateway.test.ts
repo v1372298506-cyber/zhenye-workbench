@@ -38,4 +38,18 @@ describe('CRM gateway adapter', () => {
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
     }
   });
+  it('does not replace an unavailable real CRM response with mock business data', async () => {
+    const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
+    process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
+    globalThis.fetch=vi.fn().mockRejectedValue(new Error('gateway offline')) as unknown as typeof fetch;
+    try {
+      const result=await new CrmGatewayClient().summary({month:'2026-08'});
+      expect(result.syncStatus).toBe('STALE');
+      expect(result.source).toBe('CRM_GATEWAY');
+      expect(result.values).toEqual({});
+    } finally {
+      globalThis.fetch=originalFetch;
+      process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
+    }
+  });
 });
