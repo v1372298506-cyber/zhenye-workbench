@@ -26,6 +26,8 @@ const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
 const canManage = (role: Role) => role === 'MANAGER' || role === 'SUPER_ADMIN';
 const canManagerEditMember = (actor:any, member:any) => actor.role==='MANAGER'&&!!actor.teamId&&member.teamId===actor.teamId&&member.role==='OPERATOR';
+const configurablePermissionCodes=new Set(['APPS','LEARNING','TASKS','TEAM','METRICS','DATA_CENTER','HOME_TEAM_PROGRESS','HOME_ALERTS','HOME_REPORTS','HOME_PERSONAL','HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL_GOALS','HOME_PERSONAL_SALES']);
+const normalizedPermissions=(role:Role,value:unknown)=>['MANAGER','OPERATOR'].includes(role)&&Array.isArray(value)?[...new Set(value.map(String).filter(code=>configurablePermissionCodes.has(code)))]:[];
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
@@ -234,7 +236,7 @@ class ApiController {
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const joinedAt=/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt??''))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():new Date().toISOString();
     const employmentStatus:'IN_SERVICE'|'LEFT'=body.employmentStatus==='LEFT'?'LEFT':'IN_SERVICE';
-    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: employmentStatus==='IN_SERVICE'&&body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:false, tokenVersion:0,permissions:role==='MANAGER'&&Array.isArray(body.permissions)?body.permissions.map(String):[],joinedAt,joinedAtSource:'MANUAL',employmentStatus,leftAt:employmentStatus==='LEFT'?new Date().toISOString():null,managerAssignedAt:role==='MANAGER'?new Date().toISOString():null };
+    const member = { id: `member-${Date.now()}`, name: String(body.name ?? '').trim(), username, authSubject: null, crmEmployeeId, role, teamId, active: employmentStatus==='IN_SERVICE'&&body.active !== false, passwordHash:null, passwordSalt:null, mustChangePassword:false, tokenVersion:0,permissions:normalizedPermissions(role,body.permissions),joinedAt,joinedAtSource:'MANUAL',employmentStatus,leftAt:employmentStatus==='LEFT'?new Date().toISOString():null,managerAssignedAt:role==='MANAGER'?new Date().toISOString():null };
     setPassword(member,initialPassword,false); store.members.push(member);await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_CREATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
@@ -265,8 +267,24 @@ class ApiController {
     const employmentChanged=employmentStatus!==member.employmentStatus;const nextActive=employmentStatus==='LEFT'?false:body.active===undefined?(employmentChanged?true:member.active):body.active;
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active||employmentChanged;
     const joinedAt=body.joinedAt===undefined?member.joinedAt:/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():member.joinedAt;
-    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:role==='MANAGER'?(Array.isArray(body.permissions)?body.permissions.map(String):member.permissions):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
+    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:['MANAGER','OPERATOR'].includes(role)?(body.permissions===undefined?member.permissions:normalizedPermissions(role,body.permissions)):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
     if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,joinedAtSource:member.joinedAtSource}); return publicMember(member);
+  }
+  @Post('admin/members/batch-permissions') async batchUpdateMemberPermissions(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const role=String(body.role??'') as Role;
+    if(role!=='MANAGER'&&role!=='OPERATOR')return {error:'INVALID_ROLE'};
+    const memberIds=Array.isArray(body.memberIds)?[...new Set(body.memberIds.map(String))]:[];
+    if(!memberIds.length)return {error:'MEMBERS_REQUIRED'};
+    const members=store.members.filter(member=>memberIds.includes(member.id));
+    if(members.length!==memberIds.length||members.some(member=>member.role!==role))return {error:'INVALID_BATCH_MEMBERS'};
+    const permissions=normalizedPermissions(role,body.permissions);
+    const requiredHome=role==='MANAGER'?'HOME_':'HOME_PERSONAL_';
+    if(!permissions.some(code=>code.startsWith(requiredHome)))return {error:'HOME_MODULE_REQUIRED'};
+    for(const member of members)member.permissions=permissions;
+    await store.save();
+    await this.audit(id,'MEMBER_BATCH_PERMISSION_UPDATE','MEMBER_BATCH',role,{role,memberIds,permissions});
+    return {updated:members.length,role,permissions};
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};

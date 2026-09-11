@@ -118,11 +118,14 @@ const roleLabel = {
   MANAGER: "组长",
   SUPER_ADMIN: "超级管理员",
 };
-const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'DAILY_REPORTS',label:'每日数据核验'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
+const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
 const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'}];
-const defaultManagerFeatures=['TASKS','DAILY_REPORTS','TEAM'];
-const canViewFeature=(user:User|undefined,feature:string)=>!user||user.role!=='MANAGER'||(user.permissions?.length?user.permissions.includes(feature):defaultManagerFeatures.includes(feature));
-const canViewHomeModule=(user:User|undefined,module:string)=>!user||user.role!=='MANAGER'||!user.permissions?.some((item)=>item.startsWith('HOME_'))||user.permissions.includes(module);
+const operatorFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'}];
+const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_PERSONAL_SALES',label:'我的成交看板'}];
+const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:['TASKS','TEAM'],OPERATOR:['APPS','LEARNING','TASKS']};
+const defaultHomeModulesByRole:Partial<Record<Role,string[]>>={MANAGER:managerHomeModuleOptions.map(item=>item.value),OPERATOR:operatorHomeModuleOptions.map(item=>item.value)};
+const canViewFeature=(user:User|undefined,feature:string)=>{if(!user||user.role==='SUPER_ADMIN')return true;const configured=(user.permissions??[]).filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS');return configured.length?configured.includes(feature):(defaultFeaturesByRole[user.role]??[]).includes(feature);};
+const canViewHomeModule=(user:User|undefined,module:string)=>{if(!user||user.role==='SUPER_ADMIN')return true;const configured=(user.permissions??[]).filter(item=>item.startsWith('HOME_'));return configured.length?configured.includes(module):(defaultHomeModulesByRole[user.role]??[]).includes(module);};
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
@@ -408,7 +411,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
-    <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload}/></Suspense>
+    <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)).map(item=>item.value)}/></Suspense>
   </div>;
   if(compactRole==='MANAGER'){
     const teamValues=data.today?.team?.values??data.summary?.values??{};
@@ -1042,6 +1045,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [open, setOpen] = useState<"team" | "member">();
   const [resetting, setResetting] = useState<User>();
   const [editing, setEditing] = useState<User>();
+  const [batchRole,setBatchRole]=useState<'MANAGER'|'OPERATOR'>();
+  const [batchMemberIds,setBatchMemberIds]=useState<string[]>([]);
+  const [batchSaving,setBatchSaving]=useState(false);
   const [deletingMember, setDeletingMember] = useState<User>();
   const [deletingTeam, setDeletingTeam] = useState<Team>();
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -1056,6 +1062,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [form] = Form.useForm();
   const [resetForm] = Form.useForm();
   const [editForm] = Form.useForm();
+  const [batchForm] = Form.useForm();
   const [msg, ctx] = message.useMessage();
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
@@ -1064,7 +1071,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     try {
       const v = await form.validateFields();
       if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
-      if(v.role==='MANAGER')v.permissions=[...(v.pagePermissions??[]),...(v.homeModules??[])];
+      if(v.role==='MANAGER'||v.role==='OPERATOR')v.permissions=[...(v.pagePermissions??[]),...(v.homeModules??[])];
       delete v.pagePermissions;delete v.homeModules;
       await api(open === "team" ? "/admin/teams" : "/admin/members", {
         method: "POST",
@@ -1100,9 +1107,11 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const openEdit = (member: User) => {
     setEditing(member);
-    const permissions=member.permissions?.length?member.permissions:managerFeatureOptions.map((item)=>item.value);
+    const moduleOptions=member.role==='MANAGER'?managerFeatureOptions:member.role==='OPERATOR'?operatorFeatureOptions:[];
+    const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:member.role==='OPERATOR'?operatorHomeModuleOptions:[];
+    const permissions=member.permissions?.length?member.permissions:[...moduleOptions,...homeOptions].map((item)=>item.value);
     const configuredHome=permissions.filter((item)=>item.startsWith('HOME_'));
-    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),employmentStatus:member.employmentStatus??(member.active?'IN_SERVICE':'LEFT'),pagePermissions:permissions.filter((item)=>!item.startsWith('HOME_')),homeModules:configuredHome.length?configuredHome:managerHomeModuleOptions.map((item)=>item.value) });
+    editForm.setFieldsValue({ name: member.name, username: member.username, crmEmployeeId: member.crmEmployeeId ?? undefined, role: member.role, teamId: member.teamId ?? undefined,joinedAt:dayjs(member.joinedAt),employmentStatus:member.employmentStatus??(member.active?'IN_SERVICE':'LEFT'),pagePermissions:permissions.filter((item)=>!item.startsWith('HOME_')),homeModules:configuredHome.length?configuredHome:homeOptions.map((item)=>item.value) });
   };
   const saveEdit = async () => {
     if (!editing) return;
@@ -1111,7 +1120,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       const isManager=data.user?.role==='MANAGER';
       if(!isManager){
         if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
-        if(values.role==='MANAGER')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
+        if(values.role==='MANAGER'||values.role==='OPERATOR')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
         delete values.pagePermissions;delete values.homeModules;
       }
       const payload=isManager?{name:values.name,username:values.username,crmEmployeeId:values.crmEmployeeId||null}:values;
@@ -1156,7 +1165,10 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const visibleTeamOptions=scopedTeams.filter(team=>memberBrandFilter==='ALL'||(team.brand??'ZHENYAN')===memberBrandFilter);
   const visibleMembers=useMemo(()=>{const keyword=memberQuery.trim().toLowerCase();return scopedMembers.filter(member=>{const team=scopedTeams.find(item=>item.id===member.teamId);return (memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)&&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)&&(memberBrandFilter==='ALL'||(team?.brand??'ZHENYAN')===memberBrandFilter)&&(memberTeamFilter==='ALL'||member.teamId===memberTeamFilter)&&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));});},[scopedMembers,scopedTeams,memberEmploymentFilter,memberQuery,memberRoleFilter,memberBrandFilter,memberTeamFilter]);
   const roleCounts={MANAGER:scopedMembers.filter(member=>member.role==='MANAGER'&&member.employmentStatus==='IN_SERVICE').length,OPERATOR:scopedMembers.filter(member=>member.role==='OPERATOR'&&member.employmentStatus==='IN_SERVICE').length};
+  const openBatchPermissions=(role:'MANAGER'|'OPERATOR')=>{const targets=visibleMembers.filter(member=>member.role===role);if(!targets.length){msg.info(`当前筛选条件下没有可配置的${role==='MANAGER'?'组长':'组员'}`);return;}const featureOptions=role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;batchForm.setFieldsValue({pagePermissions:featureOptions.map(item=>item.value),homeModules:homeOptions.map(item=>item.value)});setBatchMemberIds(targets.map(member=>member.id));setBatchRole(role);};
+  const saveBatchPermissions=async()=>{if(!batchRole||!batchMemberIds.length)return;try{const values=await batchForm.validateFields();setBatchSaving(true);const result=await api<{updated:number}>('/admin/members/batch-permissions',{method:'POST',body:JSON.stringify({role:batchRole,memberIds:batchMemberIds,permissions:[...(values.pagePermissions??[]),...(values.homeModules??[])]})});await data.refreshDirectory();msg.success(`已批量更新 ${result.updated} 名${batchRole==='MANAGER'?'组长':'组员'}的模块配置`);setBatchRole(undefined);setBatchMemberIds([]);}catch(error){const code=error instanceof Error?error.message:'';msg.error(code.includes('HOME_MODULE_REQUIRED')?'请至少保留一个首页模块':'批量保存失败，请稍后重试');}finally{setBatchSaving(false);}};
   const canEditMember=(member:User)=>data.user?.role==='SUPER_ADMIN'||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
+  const memberModuleSummary=(member:User)=>{if(member.role==='SUPER_ADMIN')return <Typography.Text type="secondary">全局权限</Typography.Text>;const featureOptions=member.role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;const hasConfigured=member.permissions?.length>0;const features=hasConfigured?member.permissions.filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS'):featureOptions.map(item=>item.value);const homes=hasConfigured?member.permissions.filter(item=>item.startsWith('HOME_')):homeOptions.map(item=>item.value);return <Space size={4} wrap><Tag color={hasConfigured?'purple':'default'}>{hasConfigured?'已配置':'默认配置'}</Tag><Typography.Text type="secondary">功能 {features.length} · 首页 {homes.length}</Typography.Text></Space>;};
   const currentMonth=beijingDay().format('YYYY-MM');
   const teamStaffMovement=(teamId:string)=>{
     const members=scopedMembers.filter(member=>member.teamId===teamId);
@@ -1214,7 +1226,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Col>;
         })}
       </Row>
-      <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>}>
+      <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>} extra={data.user?.role==='SUPER_ADMIN'?<Space wrap><Button onClick={()=>openBatchPermissions('MANAGER')}>批量设置组长模块</Button><Button type="primary" onClick={()=>openBatchPermissions('OPERATOR')}>批量设置组员模块</Button></Space>:null}>
       <div className="team-member-toolbar">
         <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${roleCounts.MANAGER+roleCounts.OPERATOR})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
         <Space wrap><Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/><Select value={memberBrandFilter} onChange={value=>{setMemberBrandFilter(value);if(memberTeamFilter!=='ALL'&&!scopedTeams.some(team=>team.id===memberTeamFilter&&(value==='ALL'||(team.brand??'ZHENYAN')===value)))setMemberTeamFilter('ALL');}} options={[{label:'全部品牌',value:'ALL'},...([...new Set(scopedTeams.map(team=>team.brand??'ZHENYAN'))]).map(brand=>({label:brand==='YEMEI'?'野美':'帧颜',value:brand}))]}/><Select value={memberTeamFilter} onChange={setMemberTeamFilter} options={[{label:'全部小组',value:'ALL'},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/><Select value={memberEmploymentFilter} onChange={value=>setMemberEmploymentFilter(value)} options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/></Space>
@@ -1234,6 +1246,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             dataIndex: "role",
             render: (v) => <Tag>{roleLabel[v as keyof typeof roleLabel]}</Tag>,
           },
+          {title:'模块配置',width:180,render:(_:unknown,member:User)=>memberModuleSummary(member)},
           { title: "团队", dataIndex: "teamId", render: teamName },
           {title:'入职时间',dataIndex:'joinedAt',render:(value:string,member:User)=><div><b>{dayjs(value).format('YYYY年M月D日')}</b><br/><Tag color={member.joinedAtSource==='CRM'?'green':'default'}>{member.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</Tag></div>},
           {title:'在职天数',width:120,sorter:(a:User,b:User)=>employmentDays(a)-employmentDays(b),render:(_:unknown,member:User)=><div><b>第 {employmentDays(member)} 天</b><br/><Typography.Text type="secondary">{member.employmentStatus==='LEFT'?'截至离职':'北京时间'}</Typography.Text></div>},
@@ -1308,7 +1321,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}
                 />
               </Form.Item>
-              <Form.Item noStyle shouldUpdate>{({getFieldValue})=>data.user?.role==='SUPER_ADMIN'&&getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" initialValue={managerFeatureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]}><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" initialValue={managerHomeModuleOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="取消勾选后，该模块不会出现在这名组长的工作台首页。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>
+              <Form.Item noStyle shouldUpdate>{({getFieldValue})=>{const role=getFieldValue('role');const isManager=role==='MANAGER',isOperator=role==='OPERATOR';const featureOptions=isManager?managerFeatureOptions:isOperator?operatorFeatureOptions:[];const homeOptions=isManager?managerHomeModuleOptions:isOperator?operatorHomeModuleOptions:[];return data.user?.role==='SUPER_ADMIN'&&(isManager||isOperator)?<><Form.Item label={isManager?'组长可查看功能板块':'组员可查看功能板块'} name="pagePermissions" initialValue={featureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]} extra="每日数据填报/核验是核心工作动作，始终保留。"><Select mode="multiple" options={featureOptions}/></Form.Item><Form.Item label={isManager?'组长首页显示模块':'组员首页显示模块'} name="homeModules" initialValue={homeOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="取消勾选后，该模块不会出现在该成员的工作台首页。"><Select mode="multiple" options={homeOptions}/></Form.Item></>:null;}}</Form.Item>
               <Form.Item label="所属团队" name="teamId">
                 <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
@@ -1343,8 +1356,19 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="在职状态" name="employmentStatus" rules={[{required:true,message:'请选择在职状态'}]} extra="设为离职后将立即禁止登录，并退出组长经营统计；历史成长和业务记录继续保留。"><Select options={[{label:'在职',value:'IN_SERVICE'},{label:'离职',value:'LEFT'}]}/></Form.Item>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
-          <Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('role')==='MANAGER'?<><Form.Item label="组长可查看功能板块" name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="未勾选的板块不会出现在该组长的菜单中，也无法直接访问页面。"><Select mode="multiple" options={managerFeatureOptions}/></Form.Item><Form.Item label="组长首页显示模块" name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="超管可为每位组长单独设置首页内容；未勾选模块将在组长首页隐藏。"><Select mode="multiple" options={managerHomeModuleOptions}/></Form.Item></>:null}</Form.Item>
+          <Form.Item noStyle shouldUpdate>{({getFieldValue})=>{const role=getFieldValue('role');const isManager=role==='MANAGER',isOperator=role==='OPERATOR';const featureOptions=isManager?managerFeatureOptions:isOperator?operatorFeatureOptions:[];const homeOptions=isManager?managerHomeModuleOptions:isOperator?operatorHomeModuleOptions:[];return isManager||isOperator?<><Form.Item label={isManager?'组长可查看功能板块':'组员可查看功能板块'} name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]} extra="日报是核心工作动作，始终保留；未勾选的其他板块将隐藏。"><Select mode="multiple" options={featureOptions}/></Form.Item><Form.Item label={isManager?'组长首页显示模块':'组员首页显示模块'} name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="未勾选模块将在该成员的工作台首页隐藏。"><Select mode="multiple" options={homeOptions}/></Form.Item></>:null;}}</Form.Item>
           <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text></>}
+        </Form>
+      </Modal>
+      <Modal title={batchRole=== 'MANAGER'?'批量设置组长模块':'批量设置组员模块'} open={!!batchRole} onCancel={()=>{if(!batchSaving){setBatchRole(undefined);setBatchMemberIds([]);}}} onOk={()=>void saveBatchPermissions()} okText="覆盖并保存" confirmLoading={batchSaving} cancelButtonProps={{disabled:batchSaving}}>
+        <Typography.Paragraph type="secondary">将覆盖当前筛选条件下的 <b>{batchMemberIds.length}</b> 名{batchRole==='MANAGER'?'组长':'组员'}配置。日报是核心工作动作，会始终保留。</Typography.Paragraph>
+        <Form form={batchForm} layout="vertical">
+          <Form.Item label={batchRole==='MANAGER'?'组长可查看功能板块':'组员可查看功能板块'} name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]}>
+            <Select mode="multiple" options={batchRole==='MANAGER'?managerFeatureOptions:operatorFeatureOptions}/>
+          </Form.Item>
+          <Form.Item label={batchRole==='MANAGER'?'组长首页显示模块':'组员首页显示模块'} name="homeModules" rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="未勾选的模块不会出现在这些成员的首页。">
+            <Select mode="multiple" options={batchRole==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions}/>
+          </Form.Item>
         </Form>
       </Modal>
       <Modal title={`删除成员“${deletingMember?.name ?? ""}”？`} open={!!deletingMember} okText="确认删除" okButtonProps={{ danger: true, loading: deleteLoading }} cancelText="取消" onCancel={() => !deleteLoading && setDeletingMember(undefined)} onOk={confirmDeleteMember}>
