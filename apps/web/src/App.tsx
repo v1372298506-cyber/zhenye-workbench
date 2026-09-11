@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import { ManagerTodayChecklist, type ManagerChecklistItem } from './ManagerTodayChecklist';
 import { ManagerBoardTabs, ManagerCoreWorkspace } from './ManagerCoreWorkspace';
+import { ManagerYesterdayLeadCompletion } from './ManagerYesterdayLeadCompletion';
 import { FeedbackState } from './FeedbackState';
 import { CrmDataStatus } from './CrmDataStatus';
 import { SalesForecastPage } from './SalesForecastPage';
@@ -98,6 +99,7 @@ import type {
   DailyReport,
   DailyAccount,
   ManagerDashboard,
+  YesterdayLeadCompletion,
   ManagementFollowUp,
   ManagerManagementRanking,
   ManagerManagementRankingResult,
@@ -304,6 +306,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [managerDashboard,setManagerDashboard]=useState<ManagerDashboard>();
   const [managerDashboardError,setManagerDashboardError]=useState('');
   const [managerChecklistDashboard,setManagerChecklistDashboard]=useState<ManagerDashboard>();
+  const [yesterdayLeadCompletion,setYesterdayLeadCompletion]=useState<YesterdayLeadCompletion>();
+  const [yesterdayLeadCompletionLoading,setYesterdayLeadCompletionLoading]=useState(false);
+  const [yesterdayLeadCompletionError,setYesterdayLeadCompletionError]=useState('');
+  const [yesterdayLeadCompletionRefresh,setYesterdayLeadCompletionRefresh]=useState(0);
   const [dashboardDate,setDashboardDate]=useState(()=>localStorage.getItem('zhenye:manager-dashboard-date')??new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000)));
   const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'|'SALES'>(()=>(localStorage.getItem('zhenye:manager-board') as 'MEMBERS'|'TEAM'|'SALES')??'MEMBERS');
   const [myFollowUps,setMyFollowUps]=useState<ManagementFollowUp[]>([]);
@@ -382,6 +388,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);},[data.user?.role,data.selectedMonth]);
   useEffect(()=>{if(data.user?.role!=='SUPER_ADMIN')return;const [start,end]=brandRange;setBrandLoading(true);void api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`).then(setBrandSummary).finally(()=>setBrandLoading(false));},[data.user?.role,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;const checklistDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000));setManagerDashboard(undefined);setManagerDashboardError('');const selected=api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`);const checklist=dashboardDate===checklistDate?selected:api<ManagerDashboard>(`/metrics/manager-dashboard?date=${checklistDate}`);void Promise.all([selected,checklist]).then(([view,result])=>{if(active){setManagerDashboard(view);setManagerChecklistDashboard(result);}}).catch(()=>{if(active){setManagerDashboardError('请检查 CRM 连接后重新读取。');message.error('管理数据加载失败');}});return()=>{active=false;};},[data.user?.role,data.user?.teamId,data.lastUpdated,dashboardDate]);
+  useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;setYesterdayLeadCompletionLoading(true);setYesterdayLeadCompletionError('');void api<YesterdayLeadCompletion>('/metrics/yesterday-lead-completion').then((result)=>{if(active)setYesterdayLeadCompletion(result);}).catch(()=>{if(active)setYesterdayLeadCompletionError('请检查 CRM 连接后重新读取。');}).finally(()=>{if(active)setYesterdayLeadCompletionLoading(false);});return()=>{active=false;};},[data.user?.role,data.user?.teamId,data.lastUpdated,yesterdayLeadCompletionRefresh]);
   useEffect(()=>{if(data.user?.role==='MANAGER'){localStorage.setItem('zhenye:manager-board',managerBoardView);localStorage.setItem('zhenye:manager-dashboard-date',dashboardDate);}},[data.user?.role,managerBoardView,dashboardDate]);
   useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
@@ -445,6 +452,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
       {compactWelcome}
       <ManagerTodayChecklist date={managerChecklistDashboard?dayjs(managerChecklistDashboard.date).format('M月D日'):'昨日'} items={checklistItems} loading={!managerChecklistDashboard}/>
+      <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>
       <ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} error={managerDashboardError} onRetry={()=>void data.refreshLive()} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary}/>
       <div className="section-title compact-section-title"><div><ManagerBoardTabs labels="full" value={managerBoardView} onChange={setManagerBoardView}/><Typography.Text type="secondary">{managerBoardView==='MEMBERS'?`${managerDashboard?dayjs(managerDashboard.date).format('YYYY年M月D日'): '昨日'}数据 · 账号档案与跟进状态为当前状态；私信、获客按所选日统计`:managerBoardView==='SALES'?'成交表现 · 项目分析 · 成交周期':`${monthStart.format('YYYY年M月')} · 时间进度 ${timeProgress}%`}</Typography.Text></div>{managerBoardView==='MEMBERS'?<Space wrap><DatePicker allowClear={false} value={dayjs(dashboardDate)} format="YYYY年MM月DD日" disabledDate={value=>value.format('YYYY-MM-DD')>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())} onChange={value=>value&&setDashboardDate(value.format('YYYY-MM-DD'))}/><Tag color="purple">本组转化平均 {managerDashboard?.teamAverageConversion??0}%</Tag><Tag color="blue">{managerDashboard?.brandBenchmarks?.brand==='YEMEI'?'野美':'帧颜'}大盘平均 {managerDashboard?.brandBenchmarks?.conversionRate??0}%</Tag></Space>:managerBoardView==='TEAM'?<DatePicker picker="month" allowClear={false} value={monthStart} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>:null}</div>
       {managerBoardView==='MEMBERS'?<><Row gutter={[14,14]} className="manager-dimension-summary"><Col xs={12} sm={8}><Card><Statistic title="组员运营账号" value={dashboardTotals.accounts} suffix="个"/><Typography.Text type="secondary">账号档案实时统计</Typography.Text></Card></Col><Col xs={12} sm={8}><Card><Statistic title="所选日私信量" value={dashboardTotals.messages} suffix="次"/><Typography.Text type="secondary">来自组员每日填报</Typography.Text></Card></Col><Col xs={24} sm={8}><Card><Statistic title="所选日获客数量" value={dashboardTotals.customers} suffix="人"/><Typography.Text type="secondary">来自 CRM 自动回流</Typography.Text></Card></Col></Row>

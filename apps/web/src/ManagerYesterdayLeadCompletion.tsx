@@ -1,0 +1,36 @@
+import dayjs from 'dayjs';
+import { ReloadOutlined } from '@ant-design/icons';
+import { Button,Card,Empty,Progress,Skeleton,Space,Tag,Typography } from 'antd';
+import type { YesterdayLeadCompletion } from './types';
+import { FeedbackState } from './FeedbackState';
+import './manager-yesterday-lead-completion.css';
+
+const streakTag=(days:number|null)=>{
+  if(days===null)return <Tag>连续情况待确认</Tag>;
+  if(days>=4)return <Tag color="red">连续 {days} 天未完成</Tag>;
+  if(days===3)return <Tag color="volcano">连续 3 天未完成</Tag>;
+  if(days===2)return <Tag color="gold">连续 2 天未完成</Tag>;
+  return <Tag color="orange">昨日未完成</Tag>;
+};
+
+export function ManagerYesterdayLeadCompletion({data,loading,error,onRetry}:{data?:YesterdayLeadCompletion;loading:boolean;error?:string;onRetry:()=>void}){
+  const rows=data?.rows??[],summary=data?.summary;
+  return <Card className="manager-yesterday-lead-card" title={<div><span className="manager-lead-eyebrow">YESTERDAY LEAD CHECK</span><b>组员昨日客资完成度</b></div>} extra={<Space size={6}><Tag color="purple">统一目标 {data?.target??4} 个有效客资</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={onRetry} loading={loading}>刷新</Button></Space>}>
+    <div className="manager-lead-description"><span>{data?`${dayjs(data.date).format('M月D日')} CRM 有效客资`:'正在读取昨日 CRM 有效客资'}</span><Typography.Text type="secondary">连续未完成仅按 CRM 已确认的自然日计算</Typography.Text>{data&&<Tag color={data.syncStatus==='SUCCESS'?'green':'gold'}>{data.syncStatus==='SUCCESS'?`CRM 已同步 · 缓存至 ${dayjs(data.cacheValidUntil).format('HH:mm')}`:'部分 CRM 数据待确认'}</Tag>}</div>
+    {error?<FeedbackState kind="error" title="昨日客资完成度暂时无法读取" detail={error} onRetry={onRetry}/>:loading&&!data?<Skeleton active paragraph={{rows:3}}/>:!rows.length?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无在职组员"/>:<>
+      <div className="manager-lead-summary">
+        <div><span>昨日达标</span><b>{summary?.completed??0}<small> / {summary?.memberCount??0} 人</small></b></div>
+        <div className={(summary?.belowTarget??0)>0?'attention':''}><span>昨日未完成</span><b>{summary?.belowTarget??0}<small> 人</small></b></div>
+        <div className={(summary?.consecutive2??0)>0?'warning':''}><span>连续 2 天未完成</span><b>{summary?.consecutive2??0}<small> 人</small></b></div>
+        <div className={(summary?.consecutive3??0)>0?'danger':''}><span>连续 3 天及以上</span><b>{summary?.consecutive3??0}<small> 人</small></b></div>
+      </div>
+      <div className="manager-lead-member-list" role="list" tabIndex={0}>{rows.map(row=>{
+        const percent=row.validLeads===null?0:Math.min(100,Math.round(row.validLeads/Math.max(1,data!.target)*100));
+        const emphasis=row.status==='UNAVAILABLE'?'unavailable':(row.consecutiveMissedDays??0)>=4?'critical':(row.consecutiveMissedDays??0)>=3?'severe':(row.consecutiveMissedDays??0)>=2?'warning':row.status==='BELOW_TARGET'?'below':'complete';
+        const historyText=row.history.map(day=>day.validLeads===null?`${dayjs(day.date).format('M/D')} 待确认`:`${dayjs(day.date).format('M/D')} ${day.validLeads}`).join(' · ');
+        return <article key={row.memberId} className={`manager-lead-member is-${emphasis}`} role="listitem"><div className="manager-lead-member-head"><div><b>{row.name}</b><span>{row.username}</span></div>{row.status==='COMPLETED'?<Tag color="green">昨日达标</Tag>:row.status==='UNAVAILABLE'?<Tag color="gold">CRM 待确认</Tag>:streakTag(row.consecutiveMissedDays)}</div><div className="manager-lead-member-body"><div className="manager-lead-count"><b>{row.validLeads===null?'—':row.validLeads}</b><span>/ {data!.target} 个有效客资</span></div><Progress percent={percent} showInfo={false} strokeColor={emphasis==='complete'?'#37a86b':emphasis==='critical'||emphasis==='severe'?'#dc625f':emphasis==='unavailable'?'#b6adcf':'#d59d2a'} trailColor="#eeeef4"/><div className="manager-lead-member-foot"><span>{row.status==='COMPLETED'?'已完成昨日统一标准':row.status==='UNAVAILABLE'?row.history[0]?.warning??'CRM 数据暂未确认':`还差 ${row.missing} 个有效客资`}</span><em>近 4 日：{historyText}</em></div></div></article>;
+      })}</div>
+      {summary?.unavailable? <Typography.Text className="manager-lead-disclaimer" type="secondary">{summary.unavailable} 位成员的 CRM 数据待确认，未计入未完成或连续未完成。</Typography.Text>:null}
+    </>}
+  </Card>;
+}
