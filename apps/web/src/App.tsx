@@ -348,12 +348,13 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const todayValid=data.today?.personal.values.valid_leads??0;
   const todayTarget=dailyGoal?.target??0;
   const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
+  const onboardingAdapting=dailyGoal?.source==='ONBOARDING'&&dailyGoal.onboardingStage==='FIRST_WEEK';
   const todayValues=data.today?.personal.values??{};
   const openAssignedTasks=data.tasks.filter((task)=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;
   const battleSteps=data.battleSteps.map((step)=>({
     ...step,key:step.id,
-    description:step.completionType==='DAILY_GOAL'?(todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标'):step.completionType==='TASKS_CLOSED'?(openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环'):step.description,
-    done:step.completionType==='DAILY_GOAL'?todayTarget>0:step.completionType==='TASKS_CLOSED'?openAssignedTasks===0:Number(todayValues[step.metricCode??'']??0)>=step.threshold,
+    description:step.completionType==='DAILY_GOAL'?(onboardingAdapting?'入职首周适应期，今天不设客资要求':todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标'):step.completionType==='TASKS_CLOSED'?(openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环'):step.description,
+    done:step.completionType==='DAILY_GOAL'?onboardingAdapting||todayTarget>0:step.completionType==='TASKS_CLOSED'?openAssignedTasks===0:Number(todayValues[step.metricCode??'']??0)>=step.threshold,
     action:step.actionType==='TASKS'?'查看任务':step.actionType==='APP'?step.appId:null,
   }));
   const battleCompleted=battleSteps.filter((step)=>step.done).length;
@@ -542,7 +543,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </>}
       {data.user?.role!=='SUPER_ADMIN'&&<><div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日新增有效客资实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
       <Row gutter={[18,18]}>
-        <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>/ {todayTarget.toLocaleString()} 人</small></Typography.Title><Typography.Text>{todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={todayPercent} size={92} strokeWidth={9} format={()=>todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
+        <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>{onboardingAdapting?'· 首周适应期':`/ ${todayTarget.toLocaleString()} 人`}</small></Typography.Title><Typography.Text>{onboardingAdapting?'入职首周不设客资要求':todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={onboardingAdapting?100:todayPercent} size={92} strokeWidth={9} format={()=>onboardingAdapting?'适应期':todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
         {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
       </Row></>}
       {data.user?.role==='OPERATOR'&&<>
@@ -1488,7 +1489,8 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         <summary>查看每日客资目标与指标库</summary>
         <div className="goal-support-content">
           <Typography.Title level={4}>每日客资目标</Typography.Title>
-          <Table rowKey="id" dataSource={data.dailyGoals} pagination={false} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
+          <Typography.Paragraph type="secondary">新人规则自动生效：入职首周 0 人、第二周每天 2 人、第三周起每天 4 人。手动目标只能提高该要求，不会降低新人标准。</Typography.Paragraph>
+          <Table rowKey="id" dataSource={data.dailyGoals.filter((goal)=>goal.source!=='ONBOARDING')} pagination={false} locale={{emptyText:'暂无额外手动目标；新人要求已由系统自动执行。'}} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
           <Typography.Title level={4} style={{marginTop:24}}>指标库</Typography.Title>
           <Table rowKey="id" dataSource={data.metrics} pagination={false} columns={[{ title: "指标", dataIndex: "name" },{ title: "编码", dataIndex: "code" },{ title: "单位", dataIndex: "unit" }]}/>
         </div>

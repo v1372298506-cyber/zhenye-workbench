@@ -1,9 +1,15 @@
 const base = import.meta.env.VITE_API_BASE ?? '/api';
-let accessToken:string|undefined=localStorage.getItem('workbenchToken')??undefined;
-export const setAccessToken = (token?:string) => { accessToken = token; if(token)localStorage.setItem('workbenchToken',token);else localStorage.removeItem('workbenchToken'); };
-export const hasAccessToken = () => !!accessToken;
+const readLocal=(key:string)=>{try{return localStorage.getItem(key)??undefined;}catch{return undefined;}};
+const writeLocal=(key:string,value?:string)=>{try{if(value===undefined)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch{/* Restrictive browser storage should never prevent a normal login. */}};
+const tokenExpired=(token:string)=>{try{const encoded=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'),payload=JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length/4)*4,'=')));return typeof payload.exp==='number'&&payload.exp*1000<=Date.now();}catch{return true;}};
+let accessToken:string|undefined=readLocal('workbenchToken');
+const deviceId=(()=>{const existing=readLocal('workbenchDeviceId');if(existing)return existing;const created=globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random().toString(36).slice(2)}`;writeLocal('workbenchDeviceId',created);return created;})();
+export const setAccessToken = (token?:string) => { accessToken = token; writeLocal('workbenchToken',token); };
+export const hasAccessToken = () => {if(accessToken&&tokenExpired(accessToken))setAccessToken();return !!accessToken;};
+const expireSession=()=>{setAccessToken();window.dispatchEvent(new Event('workbench-auth-expired'));};
 export async function api<T>(path:string, init?:RequestInit):Promise<T> {
-  const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', ...(accessToken ? { Authorization:`Bearer ${accessToken}` } : {}), ...(init?.headers ?? {}) } });
+  const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', 'X-Workbench-Device':deviceId, ...(accessToken ? { Authorization:`Bearer ${accessToken}` } : {}), ...(init?.headers ?? {}) } });
+  if(response.status===401)expireSession();
   if (!response.ok) throw new Error(`请求失败 ${response.status}`);
   const payload=await response.json();
   if(payload?.error) throw new Error(payload.error);

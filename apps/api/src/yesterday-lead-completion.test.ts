@@ -1,7 +1,7 @@
 import { describe,it,expect } from 'vitest';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
 
-const day=(date:string,validLeads:number|null,reliable=true)=>({date,validLeads,reliable});
+const day=(date:string,validLeads:number|null,reliable=true,target=4)=>({date,validLeads,reliable,target});
 
 describe('yesterday lead completion',()=>{
   it('marks a member complete once yesterday reaches the unified target',()=>{
@@ -12,5 +12,8 @@ describe('yesterday lead completion',()=>{
   });
   it('does not treat a CRM-unavailable prior day as an uncompleted day',()=>{
     expect(yesterdayLeadCompletion([day('2026-09-10',1),day('2026-09-09',null,false)])).toEqual({status:'BELOW_TARGET',missing:3,consecutiveMissedDays:null});
+  });
+  it('does not create a missing streak during the first-week adaptation period',()=>{
+    expect(yesterdayLeadCompletion([day('2026-09-10',0,true,0)])).toEqual({status:'NOT_REQUIRED',missing:0,consecutiveMissedDays:0});
   });
 });
