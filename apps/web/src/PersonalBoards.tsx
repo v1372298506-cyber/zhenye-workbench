@@ -6,6 +6,8 @@ import {api} from './api';
 import {SalesBoard} from './SalesBoard';
 import {MemberProgressPanel} from './MemberProgressPanel';
 import {CrmDataStatus} from './CrmDataStatus';
+import {NewcomerTag} from './NewcomerTag';
+import {newcomerInfo} from './newcomer';
 import type {Goal,ManagementFollowUp,User} from './types';
 type Benchmark={memberCount:number;accountAverage:number;privateMessageAverage:number;customerAverage:number;conversionRate:number};
 type PersonalData={date:string;accountCount:number;privateMessages:number|null;totalCustomers:number|null;conversionRate:number|null;reportUpdatedAt:string|null;reportStatus:string|null;syncStatus:'SUCCESS'|'STALE'|'MOCK';syncedAt?:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning:string|null;teamBenchmark:Benchmark;brandBenchmark:Benchmark&{brand:'ZHENYAN'|'YEMEI'}};
@@ -23,7 +25,7 @@ export function PersonalBoards({user,month,setMonth,goals,followUps,updatedAt,to
   useEffect(()=>{let live=true;api<DailyGuidance>('/metrics/daily-guidance').then(value=>{if(live)setGuidance(value);}).catch(()=>{if(live)setGuidance(undefined);});return()=>{live=false;};},[user.id,updatedAt,reload]);
   const own=followUps.filter(f=>f.memberId===user.id);
   return <section>
-    <div className="section-title compact-section-title"><Segmented value={view} onChange={v=>setView(String(v))} options={availableViews}/><Space><Button onClick={()=>nav('/daily-reports')}>填写每日数据</Button><Button onClick={()=>nav('/tasks')}>我的任务</Button></Space></div>
+    <div className="section-title compact-section-title"><Space wrap><Segmented value={view} onChange={v=>setView(String(v))} options={availableViews}/><NewcomerTag value={newcomerInfo(user.joinedAt)}/></Space><Space><Button onClick={()=>nav('/daily-reports')}>填写每日数据</Button><Button onClick={()=>nav('/tasks')}>我的任务</Button></Space></div>
     {view==='DIMENSIONS'&&<><Space wrap style={{marginBottom:18}}><DatePicker allowClear={false} value={dayjs(date)} format="YYYY年MM月DD日" disabledDate={d=>d.format('YYYY-MM-DD')>today()} onChange={d=>d&&setDate(d.format('YYYY-MM-DD'))}/><Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button><Typography.Text type="secondary">账号为当前档案；私信与获客按所选日期统计</Typography.Text></Space>
       {error&&<Alert type="error" message={error}/>}<CrmDataStatus data={result ? {...result,source:'CRM_GATEWAY'} : undefined}/>
       <div className="sales-overview" style={{marginBottom:18}}>{[['我的运营账号',result?.accountCount,'个'],['所选日私信',result?.privateMessages,'次'],['所选日获客',result?.totalCustomers,'人'],['私信转化率',result?.conversionRate,'%']].map(([label,value,unit])=><Card loading={loading} key={String(label)}><Statistic title={label} value={value==null?'—':value} suffix={unit}/><Typography.Text type="secondary">{label==='我的运营账号'?'正常状态的抖音、小红书账号':label==='私信转化率'?'获客人数 ÷ 私信次数':label==='所选日获客'?'CRM 本人绑定数据':result?.reportUpdatedAt?`提交于 ${dayjs(result.reportUpdatedAt).format('M月D日 HH:mm')}`:'该日未填报'}</Typography.Text></Card>)}</div>
