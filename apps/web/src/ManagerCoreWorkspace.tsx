@@ -6,11 +6,13 @@ import type {ManagerDashboard,ManagementFollowUp,Summary} from './types';
 import {FeedbackState} from './FeedbackState';
 import {NewcomerTag} from './NewcomerTag';
 import './manager-core-workspace.css';
+import './manager-mobile-feed.css';
 
 export type ManagerBoardView='MEMBERS'|'TEAM'|'SALES';
 type View=ManagerBoardView;
 type Row=ManagerDashboard['rows'][number];
 type Alert=Row['alerts'][number];
+type MonthlyMemberMetrics={validLeads:number;dispatchCustomers:number;gmv:number};
 
 const viewTabs:Array<{value:View;label:string}>=[{label:'组员经营',value:'MEMBERS'},{label:'团队目标',value:'TEAM'},{label:'成交分析',value:'SALES'}];
 
@@ -42,9 +44,11 @@ const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}
 const followUpLabel=(item:ManagementFollowUp)=>item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中';
 const currentValue=(row:Row,item:ManagementFollowUp)=>item.dimension==='ACCOUNT_COUNT'?row.accountCount:item.dimension==='PRIVATE_MESSAGES'?row.privateMessages:row.conversionRate;
 
-export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,error,onRetry,onFollowUp,onAlert,onOpenReports,crmSummary}:{view:View;onView:(view:View)=>void;date:string;onDateChange:(date:string)=>void;dashboard?:ManagerDashboard;error?:string;onRetry?:()=>void;onFollowUp:(row:Row)=>void;onAlert:(row:Row,alert:Alert)=>void;onOpenReports:(row?:Row)=>void;crmSummary?:Summary}){
+export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,error,onRetry,onFollowUp,onAlert,onOpenReports,crmSummary,monthlyByMember,monthlyMonth}:{view:View;onView:(view:View)=>void;date:string;onDateChange:(date:string)=>void;dashboard?:ManagerDashboard;error?:string;onRetry?:()=>void;onFollowUp:(row:Row)=>void;onAlert:(row:Row,alert:Alert)=>void;onOpenReports:(row?:Row)=>void;crmSummary?:Summary;monthlyByMember?:Record<string,MonthlyMemberMetrics>;monthlyMonth?:string}){
   const [selected,setSelected]=useState<Row>();
-  useEffect(()=>setSelected(undefined),[date]);
+  const [swipedMemberId,setSwipedMemberId]=useState<string>();
+  const swipeStart=useRef<{memberId:string;x:number}|undefined>(undefined);
+  useEffect(()=>{setSelected(undefined);setSwipedMemberId(undefined);},[date]);
   const rows=dashboard?.rows??[];
   const loading=!dashboard;
   const totals={accounts:rows.reduce((sum,row)=>sum+row.accountCount,0),messages:rows.reduce((sum,row)=>sum+row.privateMessages,0),customers:rows.reduce((sum,row)=>sum+row.totalCustomers,0)};
@@ -68,6 +72,18 @@ export function ManagerCoreWorkspace({view,onView,date,onDateChange,dashboard,er
         <div className="member-card-metrics"><div><span>账号</span><b>{row.accountCount}</b><small>同阶段 {row.tenureBenchmark?.accountAverage??0}</small></div><div><span>私信</span><b>{row.privateMessages}</b><small>同阶段 {row.tenureBenchmark?.privateMessageAverage??0}</small></div><div><span>获客</span><b>{row.totalCustomers}</b><small>同阶段 {row.tenureBenchmark?.customerAverage??0}</small></div><div><span>转化率</span><b>{row.privateMessages?`${row.conversionRate}%`:'—'}</b><small>同阶段 {row.tenureBenchmark?.conversionRate??0}%</small></div></div>
         <div className="member-card-result"><div>{primaryAlert?<><Tag color={primaryAlert.level==='RED'?'red':'gold'}>{primaryAlert.label}</Tag><span>{primaryAlert.reason}</span></>:<><Tag color="green">达标</Tag><span>核心数据达到当前标准</span></>}</div><div className="member-card-actions"><Button type={row.light==='RED'?'primary':'default'} disabled={!active&&!row.alerts.length} onClick={event=>{event.stopPropagation();onFollowUp(row);}}>{active?'更新跟进':'建立跟进'}</Button><span>查看详情 <RightOutlined/></span></div></div>
       </div>}):<Empty description="所选日期暂无组员数据"/>}</div>
+      <div className="mobile-manager-feed" aria-label="逐人经营卡片">
+        {error?<FeedbackState kind="error" title="组员经营数据暂时无法读取" detail={error} onRetry={onRetry}/>:loading?<div className="manager-list-loading"><Skeleton active paragraph={{rows:4}}/></div>:rows.length?rows.map(row=>{const status=light(row),active=row.followUps.find(item=>item.status!=='GREEN'),month=monthlyByMember?.[row.memberId],hasFollowUp=!!active||row.alerts.length>0,opened=swipedMemberId===row.memberId;const targetText=row.dailyLeadTarget?`${row.validLeads} / ${row.dailyLeadTarget}`:`${row.validLeads} 人`;return <div key={row.memberId} className={`mobile-manager-feed-row is-${status.className} ${opened?'is-action-open':''}`}>
+          <div className="mobile-manager-feed-action"><Button type={status.className==='red'?'primary':'default'} danger={status.className==='red'} disabled={!hasFollowUp} onClick={()=>{setSwipedMemberId(undefined);onFollowUp(row);}}>{active?'更新跟进':'建立跟进'}</Button><small>{hasFollowUp?'将异常转为可验收的跟进':'暂无待处理异常'}</small></div>
+          <article className="mobile-manager-feed-card" onTouchStart={event=>{swipeStart.current={memberId:row.memberId,x:event.touches[0]?.clientX??0};}} onTouchEnd={event=>{const start=swipeStart.current;if(!start||start.memberId!==row.memberId)return;const distance=(event.changedTouches[0]?.clientX??start.x)-start.x;if(distance<-54)setSwipedMemberId(row.memberId);if(distance>38)setSwipedMemberId(undefined);swipeStart.current=undefined;}} onClick={()=>{if(!opened)setSelected(row);}}>
+            <header><div><span className={`member-light ${status.className}`}><i/>{status.label}</span><b>{row.name} <NewcomerTag value={row.newcomer}/></b><small>在职 {row.daysInRole} 天 · {row.tenureStage}</small></div><span>{row.reportUpdatedAt?`填报 ${dayjs(row.reportUpdatedAt).format('HH:mm')}`:'未提交日报'}</span></header>
+            <div className="mobile-manager-feed-hero"><span>{dayjs(date).format('M月D日')}有效客资</span><strong>{targetText}<small>{row.dailyLeadTarget?' 人':' · 新人首周无目标'}</small></strong><em>{row.dailyLeadTarget?row.validLeads>=row.dailyLeadTarget?'已完成昨日客资要求':`还差 ${Math.max(0,row.dailyLeadTarget-row.validLeads)} 人`:'按新人规则暂不设客资要求'}</em></div>
+            <div className="mobile-manager-feed-yesterday"><div><span>昨日私信</span><b>{row.privateMessages}<small>次</small></b></div><div><span>CRM获客</span><b>{row.totalCustomers}<small>人</small></b></div><div><span>昨日派单</span><b>{row.dispatchCustomers}<small>人</small></b></div></div>
+            <div className="mobile-manager-feed-month"><span>{monthlyMonth?dayjs(`${monthlyMonth}-01`).format('M月'):'本月'}累计</span><div><b>有效客资 {month?.validLeads??'—'} 人</b><b>派单 {month?.dispatchCustomers??'—'} 人</b><b>成交 ¥{Number(month?.gmv??0).toLocaleString()}</b></div></div>
+            <footer>{row.alerts[0]?<><Tag color={row.alerts[0].level==='RED'?'red':'gold'}>{row.alerts[0].label}</Tag><span>{row.alerts[0].reason}</span></>:<><Tag color={status.className==='green'?'green':'default'}>{status.className==='green'?'已通过':'待核验'}</Tag><span>{status.className==='green'?'昨日核心数据已达标':'向左滑动可建立跟进'}</span></>}<em>← 左滑跟进</em></footer>
+          </article>
+        </div>}):<Empty description="所选日期暂无组员数据"/>}
+      </div>
       {rows.length>6&&<div className="manager-list-foot">已固定列表高度 · 在区域内滚动查看全部 {rows.length} 人</div>}
       <Drawer width={560} title={selected?<Space>{selected.name}<NewcomerTag value={selected.newcomer}/><span>· 经营详情</span></Space>:''} open={!!selected} onClose={()=>setSelected(undefined)} extra={selected&&<Space><Button onClick={()=>onOpenReports(selected)}>查看日报</Button><Button type="primary" disabled={!selected.followUps.some(item=>item.status!=='GREEN')&&!selected.alerts.length} onClick={()=>onFollowUp(selected)}>管理跟进</Button></Space>}>
         {selected&&<div className="manager-member-drawer"><div className={`drawer-status ${light(selected).className}`}><i/><div><b>{light(selected).label}</b><span>{selected.reportUpdatedAt?`最后填报 ${dayjs(selected.reportUpdatedAt).format('YYYY年M月D日 HH:mm')}`:'所选日期没有日报，部分指标无法判断'}</span></div></div>

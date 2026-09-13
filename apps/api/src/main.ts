@@ -23,6 +23,7 @@ import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './manage
 import { groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
 import { newcomerStatus, onboardingLeadTarget } from './onboarding-lead-target';
+import { normalizeUsername } from './username';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -74,8 +75,8 @@ class AuthMiddleware implements NestMiddleware {
     if (!issuer || !audience || !token) return res.status(401).json({ error:'UNAUTHENTICATED' });
     try {
       const { payload } = await jwtVerify(token, await this.getJwks(issuer), { issuer, audience });
-      const username = String(payload.preferred_username ?? payload.name ?? '');
-      const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && item.username === username)));
+      const username = normalizeUsername(payload.preferred_username ?? payload.name);
+      const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && normalizeUsername(item.username) === username)));
       if (!member) return res.status(403).json({ error:'ACCOUNT_NOT_BOUND' });
       if (!member.authSubject) { member.authSubject = payload.sub ?? null; await store.save(); }
       req.headers['x-demo-user'] = member.id;
@@ -108,9 +109,9 @@ class ApiController {
   async uploadEvidence(@Headers('x-demo-user') id:string|undefined,@UploadedFile() file:any){const actor=currentUser(id);if(!file)return {error:'INVALID_EVIDENCE_FILE'};const item=await store.createEvidenceFile({id:randomUUID(),ownerId:actor.id,teamId:actor.teamId,originalName:String(file.originalname).slice(0,180),storedName:file.filename,mimeType:file.mimetype,sizeBytes:file.size});await this.audit(id,'EVIDENCE_UPLOAD','EVIDENCE_FILE',item.id,{mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {id:item.id,name:item.originalName,mimeType:item.mimeType,sizeBytes:item.sizeBytes,url:`/evidence-files/${item.id}`};}
   @Get('evidence-files/:fileId') async evidenceFile(@Headers('x-demo-user') id:string|undefined,@Param('fileId') fileId:string,@Res() res:Response){const actor=currentUser(id),item=await store.evidenceFile(fileId);if(!item||actor.role==='OPERATOR'&&item.ownerId!==actor.id||actor.role==='MANAGER'&&item.teamId!==actor.teamId)return res.status(404).json({error:'NOT_FOUND'});return res.type(item.mimeType).download(resolve(evidenceDirectory(),item.storedName),item.originalName);}
   @Post('auth/login') async login(@Body() body:any,@Headers('x-workbench-device') deviceHeader?:string) {
-    const username=String(body.username??'').trim(); const password=String(body.password??''); const deviceId=String(deviceHeader??'unknown-device').slice(0,120);const attemptKey=`${username}:${deviceId}`,attempt=this.loginAttempts.get(attemptKey);
+    const username=normalizeUsername(body.username); const password=String(body.password??''); const deviceId=String(deviceHeader??'unknown-device').slice(0,120);const attemptKey=`${username}:${deviceId}`,attempt=this.loginAttempts.get(attemptKey);
     if (attempt && attempt.lockedUntil>Date.now()) return { error:'ACCOUNT_TEMPORARILY_LOCKED' };
-    const member=store.members.find((item)=>item.username===username);
+    const member=store.members.find((item)=>normalizeUsername(item.username)===username);
     if (!member?.active || !validPassword(member,password)) { const count=(attempt?.count??0)+1; this.loginAttempts.set(attemptKey,{count:count>=5?0:count,lockedUntil:count>=5?Date.now()+15*60_000:0}); return { error:'INVALID_CREDENTIALS' }; }
     this.loginAttempts.delete(attemptKey); return { token:await issueToken(member), user:publicMember(member) };
   }
@@ -227,8 +228,8 @@ class ApiController {
   }
   @Post('admin/members') async createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN'&&actor.role!=='MANAGER')return {error:'FORBIDDEN'};if(actor.role==='MANAGER'&&!actor.teamId)return {error:'MANAGER_TEAM_REQUIRED'};
-    const username = String(body.username ?? '').trim();
-    if (!username || store.members.some((item) => item.username === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
+    const username = normalizeUsername(body.username);
+    if (!username || store.members.some((item) => normalizeUsername(item.username) === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
     const initialPassword=String(body.initialPassword??''); if (initialPassword.length<8) return { error:'PASSWORD_TOO_SHORT' };
     const crmEmployeeId=body.crmEmployeeId ? String(body.crmEmployeeId).trim() : null;
     const role=(actor.role==='MANAGER'?'OPERATOR':body.role??'OPERATOR') as Role; const teamId=actor.role==='MANAGER'?actor.teamId:body.teamId??null;
@@ -248,9 +249,9 @@ class ApiController {
     if(actor.role==='MANAGER'){
       if(!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};
       if(Object.keys(body).some((key)=>!['name','username','crmEmployeeId'].includes(key)))return {error:'MANAGER_MEMBER_FIELD_FORBIDDEN'};
-      const username=body.username===undefined?member.username:String(body.username).trim();
+      const username=body.username===undefined?member.username:normalizeUsername(body.username);
       const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
-      if(!String(body.name??member.name).trim()||!username||store.members.some((item)=>item.id!==memberId&&item.username===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
+      if(!String(body.name??member.name).trim()||!username||store.members.some((item)=>item.id!==memberId&&normalizeUsername(item.username)===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
       if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
       const securityChanged=username!==member.username;
       Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId});
@@ -259,10 +260,10 @@ class ApiController {
     }
     if (actor.role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
     if(member.role==='SUPER_ADMIN'&&(body.role&&body.role!=='SUPER_ADMIN'))return {error:'CANNOT_CHANGE_SUPER_ADMIN'};
-    const username=body.username===undefined?member.username:String(body.username).trim();
+    const username=body.username===undefined?member.username:normalizeUsername(body.username);
     const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
     const role=(body.role??member.role) as Role; const teamId=body.teamId===undefined?member.teamId:body.teamId;
-    if(!username||store.members.some((item)=>item.id!==memberId&&item.username===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
+    if(!username||store.members.some((item)=>item.id!==memberId&&normalizeUsername(item.username)===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
     if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
@@ -619,10 +620,10 @@ class ApiController {
       const report=store.dailyReports.find((item)=>item.date===date&&item.userId===member.id);
       const summary=await this.crm.summary({date,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},1);
       const accountCount=accounts.filter((account)=>account.userId===member.id&&account.status==='NORMAL'&&['抖音','小红书'].includes(account.platform)).length;
-      const privateMessages=report?.privateMessages??0,totalCustomers=Number(summary.values.total_customers??0),validLeads=Number(summary.values.valid_leads??0);
+      const privateMessages=report?.privateMessages??0,totalCustomers=Number(summary.values.total_customers??0),validLeads=Number(summary.values.valid_leads??0),dispatchCustomers=Number(summary.values.dispatch_customers??0);
       const conversionRate=privateMessages?Math.round(totalCustomers/privateMessages*10_000)/100:0;
-      const newcomer=newcomerStatus(member.joinedAt,date),daysInRole=newcomer.dayNumber,stage=tenureStage(daysInRole);
-      return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,conversionRate,daysInRole,newcomer,tenureStage:stage,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus};
+      const newcomer=newcomerStatus(member.joinedAt,date),daysInRole=newcomer.dayNumber,stage=tenureStage(daysInRole),goal=store.dailyGoals.find((item)=>item.userId===member.id&&item.date===date)??store.dailyGoals.find((item)=>item.userId===member.id&&item.date==='LONG_TERM'),dailyLeadTarget=Math.max(onboardingLeadTarget(member.joinedAt,date).target,Number(goal?.target??0));
+      return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,dispatchCustomers,dailyLeadTarget,conversionRate,daysInRole,newcomer,tenureStage:stage,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus};
     }));
     const tenureBenchmarks=Object.fromEntries(['1—7天','8—30天','31—90天','90天以上'].map(stage=>{const cohort=rows.filter(row=>row.tenureStage===stage),count=Math.max(1,cohort.length),messages=cohort.reduce((sum,row)=>sum+row.privateMessages,0),customers=cohort.reduce((sum,row)=>sum+row.totalCustomers,0);return [stage,{memberCount:cohort.length,accountAverage:Math.round(cohort.reduce((sum,row)=>sum+row.accountCount,0)/count*100)/100,privateMessageAverage:Math.round(messages/count*100)/100,customerAverage:Math.round(customers/count*100)/100,conversionRate:messages?Math.round(customers/messages*10_000)/100:0}];}));
     const totalMessages=rows.reduce((sum,row)=>sum+row.privateMessages,0);const conversion=teamConversion(rows),teamAverageConversion=conversion.rate;const brandMemberIds=new Set(brandMembers.map(member=>member.id)),brandReports=store.dailyReports.filter(report=>report.date===date&&brandMemberIds.has(report.userId)),brandMessages=brandReports.reduce((sum,report)=>sum+report.privateMessages,0),brandCustomers=Number(brandSummary.values.total_customers??0),brandCount=Math.max(1,brandMembers.length);const brandBenchmarks={brand:team?.brand??'ZHENYAN',memberCount:brandMembers.length,accountAverage:Math.round(accounts.filter(account=>brandMemberIds.has(account.userId)&&account.status==='NORMAL'&&['抖音','小红书'].includes(account.platform)).length/brandCount*100)/100,privateMessageAverage:Math.round(brandMessages/brandCount*100)/100,customerAverage:Math.round(brandCustomers/brandCount*100)/100,conversionRate:brandMessages?Math.round(brandCustomers/brandMessages*10_000)/100:0};
