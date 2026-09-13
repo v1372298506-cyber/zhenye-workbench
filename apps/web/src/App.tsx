@@ -424,7 +424,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const greeting=beijingHour<6?'凌晨好':beijingHour<12?'早上好':beijingHour<18?'下午好':'晚上好';
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
-    <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} summary={data.summary} monthlyLoading={data.refreshing}/>
+    <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing}/>
     {compactWelcome}
     <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)).map(item=>item.value)}/></Suspense>
   </div>;
@@ -456,7 +456,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {key:'review',title:'完成今日管理复盘',detail:todayReview?`已于${dayjs(todayReview.submittedAt).format('HH:mm')}提交，可继续修改`:'记录问题、采取的动作和明日计划',done:!!todayReview,priority:'ROUTINE',actionLabel:todayReview?'查看复盘':'提交复盘',onAction:openReview},
     ];
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
-      <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} summary={data.summary} dashboard={managerChecklistDashboard} dashboardError={managerDashboardError} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing}/>
+      <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} dashboard={managerChecklistDashboard} dashboardError={managerDashboardError} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing}/>
       {compactWelcome}
       <ManagerTodayChecklist date={managerChecklistDashboard?dayjs(managerChecklistDashboard.date).format('M月D日'):'昨日'} items={checklistItems} loading={!managerChecklistDashboard}/>
       <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>

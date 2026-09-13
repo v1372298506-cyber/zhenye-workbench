@@ -54,8 +54,9 @@ export class CrmGatewayClient {
     try{const response=await fetch(`${url.replace(/\/$/,'')}/health`,{signal:AbortSignal.timeout(3000)});return {status:response.ok?'HEALTHY' as const:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}catch{return {status:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}
   }
 
-  async summary(scope: GatewayScope, mockSeed = 1): Promise<MetricSummary> {
+  async summary(scope: GatewayScope, mockSeed = 1, requestedCacheMs = this.metricCacheMs): Promise<MetricSummary> {
     const period=scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
+    const cacheMs=Math.max(this.metricCacheMs,requestedCacheMs);
     const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
     const key = JSON.stringify(scope);
     if (mode !== 'gateway') return this.mock(period, mockSeed);
@@ -68,7 +69,7 @@ export class CrmGatewayClient {
     if (!url || !token) return this.staleOrMock(key, period, mockSeed, '数据网关尚未配置');
 
     try {
-      return await this.cached(`summary:${key}`,this.metricCacheMs,async()=>{
+      return await this.cached(`summary:${key}`,cacheMs,async()=>{
       const response = await fetch(`${url.replace(/\/$/, '')}/v1/query`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -86,8 +87,8 @@ export class CrmGatewayClient {
         source: 'CRM_GATEWAY',
         syncStatus: 'SUCCESS',
         syncedAt: new Date().toISOString(),
-        cacheValidUntil: new Date(Date.now()+this.metricCacheMs).toISOString(),
-        cacheTtlSeconds: Math.round(this.metricCacheMs/1000),
+        cacheValidUntil: new Date(Date.now()+cacheMs).toISOString(),
+        cacheTtlSeconds: Math.round(cacheMs/1000),
         values: {
           total_customers: total,
           valid_leads: valid,
