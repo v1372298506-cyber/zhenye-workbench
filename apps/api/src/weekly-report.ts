@@ -1,5 +1,6 @@
 export type DispatchProject={name:string;dispatch_customers?:number;deal_customers?:number;deal_orders?:number;gmv?:number;cycle_days?:number|null;cycle_samples?:number};
 export type WeeklyProject={id:string;name:string;dispatchCustomers:number;dealCustomers:number;dealOrders:number;gmv:number;share:number;cycleDays?:number|null;cycleSamples?:number;focus?:'MAJOR'|'REGENERATIVE';children?:WeeklyProject[]};
+export type AcquisitionDirection={name:'三大项'|'微整注射'|'其他';dispatchCustomers:number;share:number;details:Array<{name:string;dispatchCustomers:number;share:number}>};
 
 type ProjectCategory='胸部整形'|'面部轮廓整形'|'吸脂整形'|'微整注射'|'再生/胶原'|'毛发种植'|'口腔治疗'|'私密整形'|'看脸'|'冷门项目'|'眼部整形'|'鼻部整形'|'其他';
 type ProjectParent='三大项'|Exclude<ProjectCategory,'胸部整形'|'面部轮廓整形'|'吸脂整形'|'再生/胶原'>;
@@ -67,3 +68,15 @@ export function groupWeeklyDispatchProjects(projects:DispatchProject[]):WeeklyPr
 export type DeepDiveProject={id:string;name:string;dispatch_customers:number;deal_customers:number;deal_orders:number;gmv:number;share:number;cycle_days?:number|null;cycle_samples?:number;focus?:WeeklyProject['focus'];children?:DeepDiveProject[]};
 const deepProject=(project:WeeklyProject):DeepDiveProject=>({id:project.id,name:project.name,dispatch_customers:project.dispatchCustomers,deal_customers:project.dealCustomers,deal_orders:project.dealOrders,gmv:project.gmv,share:project.share,cycle_days:project.cycleDays,cycle_samples:project.cycleSamples,focus:project.focus,children:project.children?.map(deepProject)});
 export const groupDeepDiveDispatchProjects=(projects:DispatchProject[]):DeepDiveProject[]=>groupWeeklyDispatchProjects(projects).map(deepProject);
+
+/** Reduces detailed CRM project rows to the three directions used in the mobile daily brief. */
+export function acquisitionDirections(projects:DispatchProject[]):AcquisitionDirection[]{
+  const grouped=groupWeeklyDispatchProjects(projects),total=grouped.reduce((sum,row)=>sum+row.dispatchCustomers,0);
+  const direction=(name:AcquisitionDirection['name'],rows:WeeklyProject[]):AcquisitionDirection=>{
+    const dispatchCustomers=rows.reduce((sum,row)=>sum+row.dispatchCustomers,0);
+    const details=rows.flatMap(row=>name==='其他'?[{name:row.name,dispatchCustomers:row.dispatchCustomers,share:weeklyRate(row.dispatchCustomers,total)}]:(row.children??[]).map(child=>({name:child.name,dispatchCustomers:child.dispatchCustomers,share:weeklyRate(child.dispatchCustomers,total)}))).sort((a,b)=>b.dispatchCustomers-a.dispatchCustomers||a.name.localeCompare(b.name,'zh-CN'));
+    return {name,dispatchCustomers,share:weeklyRate(dispatchCustomers,total),details};
+  };
+  const major=grouped.filter(row=>row.name==='三大项'),injection=grouped.filter(row=>row.name==='微整注射'),other=grouped.filter(row=>row.name!=='三大项'&&row.name!=='微整注射');
+  return [direction('三大项',major),direction('微整注射',injection),direction('其他',other)].sort((a,b)=>b.dispatchCustomers-a.dispatchCustomers||a.name.localeCompare(b.name,'zh-CN'));
+}

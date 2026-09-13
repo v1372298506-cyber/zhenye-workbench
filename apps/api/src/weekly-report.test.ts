@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,weeklyProjectCategory,weeklyRate} from './weekly-report';
+import {acquisitionDirections,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,weeklyProjectCategory,weeklyRate} from './weekly-report';
 
 it('groups weekly dispatch projects by the agreed operating categories',()=>{
   expect(weeklyProjectCategory('胶原再生')).toBe('再生/胶原');
@@ -18,3 +18,11 @@ it('puts three major categories under the expandable major-project group',()=>{
   expect(groupDeepDiveDispatchProjects([{name:'隆胸',dispatch_customers:1}])[0]).toMatchObject({name:'三大项',dispatch_customers:1});
 });
 it('keeps zero-denominator rates honest',()=>expect(weeklyRate(3,0)).toBe(0));
+it('reduces CRM project rows to ranked acquisition directions',()=>{
+  const result=acquisitionDirections([
+    {name:'胸部整形',dispatch_customers:5},{name:'吸脂整形',dispatch_customers:3},
+    {name:'再生/胶原',dispatch_customers:4},{name:'眼部整形',dispatch_customers:2},{name:'鼻部整形',dispatch_customers:1},
+  ]);
+  expect(result.map(item=>[item.name,item.dispatchCustomers,item.share])).toEqual([['三大项',8,53.33],['微整注射',4,26.67],['其他',3,20]]);
+  expect(result[2].details.map(item=>item.name)).toEqual(['眼部整形','鼻部整形']);
+});
