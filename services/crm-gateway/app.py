@@ -288,7 +288,7 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
     employee_ids = [int(value) for value in body.crm_employee_ids]
     channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
     if employee_ids and not channel_ids:
-        return {"deal_orders": 0, "deal_customers": 0, "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": []}
+        return {"deal_orders": 0, "deal_customers": 0, "gmv": 0, "average_order_value": 0, "new_customer_dispatch_customers": 0, "dispatch_projects": [], "deal_projects": []}
     params = {"start": start, "end": end, "brand": body.brand, "channel_ids": channel_ids}
     channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
     deal_channel_filter = "dc.channel_id IN {channel_ids:Array(UInt64)} AND dc.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "dc.channel_id IN (SELECT id FROM brand_channels)"
@@ -300,9 +300,10 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
         ({{brand:String}}='ALL' AND (channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%'))
       )
     ), scoped_customers AS (
-      SELECT c.id AS customer_id FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
+      SELECT c.id AS customer_id,c.create_time AS customer_created_at
+      FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
     ), dispatch_rows AS (
-      SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time, di.id AS item_id,
+      SELECT d.customer_id AS customer_id,c.customer_created_at AS customer_created_at,d.id AS dispatch_id, d.create_time AS dispatch_time, di.id AS item_id,
         if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) project_name
       FROM ods.customer_dispatch d
       INNER JOIN scoped_customers c ON c.customer_id=d.customer_id
@@ -312,7 +313,8 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       WHERE d.tenant_id=1 AND d.del_flag=0
         AND d.create_time >= {{start:DateTime}} AND d.create_time <= {{end:DateTime}}
     ), first_dispatch AS (
-      SELECT customer_id, argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
+      SELECT customer_id,min(customer_created_at) customer_created_at,
+        argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
       FROM dispatch_rows GROUP BY customer_id
     ), valid_deals AS (
       SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount,
@@ -337,6 +339,10 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       GROUP BY fd.dispatch_project ORDER BY dispatch_customers DESC
     """, parameters=params).result_rows
     total_dispatch = sum(int(row[1] or 0) for row in project_rows)
+    new_customer_dispatch = client().query(common + """
+      SELECT uniqExactIf(customer_id,customer_created_at >= {start:DateTime} AND customer_created_at <= {end:DateTime})
+      FROM first_dispatch
+    """, parameters=params).first_row or (0,)
     dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0),"cycle_days":round(float(row[5]),1) if row[6] else None,"cycle_samples":int(row[6])} for row in project_rows]
     deal_rows = client().query(common + """
       , project_orders AS (
@@ -354,6 +360,7 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
     return {"deal_orders":orders,"deal_customers":customers,"gmv":gmv,"average_order_value":round(gmv/orders,2) if orders else 0,
       "cycle_days":round(float(overview[3]),1) if overview[4] else None,"cycle_samples":int(overview[4]),
       "cycle_buckets":[int(overview[5]),int(overview[6]),int(overview[7])],
+      "new_customer_dispatch_customers":int(new_customer_dispatch[0] or 0),
       "dispatch_projects":dispatch_projects,
       "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0),"cycle_days":round(float(row[4]),1) if row[5] else None,"cycle_samples":int(row[5])} for row in deal_rows]}
 

@@ -13,7 +13,7 @@ export type MetricSummary = {
 };
 export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
 export type DeepDiveProject = CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number;focus?:'MAJOR'|'REGENERATIVE';children?:DeepDiveProject[]};
-export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
+export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; gmv:number; average_order_value:number; new_customer_dispatch_customers:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
@@ -111,7 +111,7 @@ export class CrmGatewayClient {
   }
 
   async deepDive(scope: GatewayScope): Promise<DeepDive> {
-    const empty={deal_orders:0,deal_customers:0,gmv:0,average_order_value:0,dispatch_projects:[],deal_projects:[]};
+    const empty={deal_orders:0,deal_customers:0,gmv:0,average_order_value:0,new_customer_dispatch_customers:0,dispatch_projects:[],deal_projects:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     const key=`deep-dive:${JSON.stringify(scope)}`;const value=await this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:this.metricCacheMs/1000};
