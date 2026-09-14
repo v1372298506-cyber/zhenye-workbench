@@ -424,7 +424,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const greeting=beijingHour<6?'凌晨好':beijingHour<12?'早上好':beijingHour<18?'下午好':'晚上好';
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
-    <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing}/>
     {compactWelcome}
     <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)).map(item=>item.value)}/></Suspense>
   </div>;
@@ -456,7 +455,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {key:'review',title:'完成今日管理复盘',detail:todayReview?`已于${dayjs(todayReview.submittedAt).format('HH:mm')}提交，可继续修改`:'记录问题、采取的动作和明日计划',done:!!todayReview,priority:'ROUTINE',actionLabel:todayReview?'查看复盘':'提交复盘',onAction:openReview},
     ];
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
-      <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} dashboard={managerChecklistDashboard} dashboardError={managerDashboardError} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing} leadCompletion={yesterdayLeadCompletion} teamSummary={data.summary}/>
       {compactWelcome}
       <ManagerTodayChecklist date={managerChecklistDashboard?dayjs(managerChecklistDashboard.date).format('M月D日'):'昨日'} items={checklistItems} loading={!managerChecklistDashboard}/>
       <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>
@@ -1952,6 +1950,8 @@ export default function App() {
   const mobileMoreMenu=menu.filter(item=>!mobilePrimaryKeys.includes(item.key));
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
   const openDailyBriefing=()=>window.dispatchEvent(new Event('zhenye:open-daily-briefing'));
+  const briefingTeam=data.effectiveness?.teams.find(team=>team.teamId===data.user?.teamId)??data.effectiveness?.teams[0];
+  const briefingMonthlyByMember=briefingTeam?Object.fromEntries(briefingTeam.members.map(member=>[member.memberId,member.values])):undefined;
   if (data.loading)
     return (
       <div className="loading">
@@ -1982,7 +1982,7 @@ export default function App() {
           </div>
         </div>
         <Space className="user-actions" size={12}>
-          {loc.pathname==='/'&&(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR')&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
+          {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR')&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
@@ -2063,6 +2063,7 @@ export default function App() {
           </Suspense>
         </Content>
       </Layout>
+      {(data.user.role==='MANAGER'||data.user.role==='OPERATOR')&&<MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'}/>}
       {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{String(item.label).replace('工作台','')}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={mobileMoreMenu.some(item=>loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key))?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="全部功能" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[loc.pathname]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
     </Layout><Modal title="首次登录，请修改密码" open={!!data.user.mustChangePassword} closable={false} maskClosable={false} cancelButtonProps={{style:{display:'none'}}} okText="保存新密码" onOk={async()=>{const values=await passwordForm.validateFields();if(values.newPassword!==values.confirmPassword){passwordMessage.error('两次输入的新密码不一致');return;}try{const result=await api<{token:string}>('/auth/change-password',{method:'POST',body:JSON.stringify(values)});setAccessToken(result.token);passwordMessage.success('密码已更新');await data.reload();}catch{passwordMessage.error('当前密码不正确');}}}>
       <Form form={passwordForm} layout="vertical"><Form.Item label="当前初始密码" name="currentPassword" rules={[{required:true}]}><Input.Password/></Form.Item><Form.Item label="新密码" name="newPassword" rules={[{required:true,min:8,message:'新密码至少 8 位'}]}><Input.Password/></Form.Item><Form.Item label="再次输入新密码" name="confirmPassword" rules={[{required:true}]}><Input.Password/></Form.Item></Form>
