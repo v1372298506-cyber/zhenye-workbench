@@ -30,6 +30,12 @@ enum GoalScope {
   USER
 }
 
+enum LeaveRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 model Team {
   id        String @id
   companyId String
@@ -59,6 +65,23 @@ model Member {
   @@index([teamId])
   @@index([crmEmployeeId])
   @@index([employmentStatus])
+}
+
+model LeaveRequest {
+  id          String             @id
+  memberId    String
+  teamId      String
+  requestedBy String
+  leaveDate   String
+  status      LeaveRequestStatus @default(PENDING)
+  submittedAt DateTime           @default(now())
+  reviewerId  String?
+  reviewedAt  DateTime?
+  reviewNote  String?
+
+  @@index([memberId, status])
+  @@index([teamId, status])
+  @@index([status, submittedAt])
 }
 
 model RegisteredApp {

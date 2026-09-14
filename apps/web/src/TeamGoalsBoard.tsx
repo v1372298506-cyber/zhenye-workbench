@@ -14,6 +14,8 @@ const metrics = [
 type Progress = ReturnType<typeof goalProgress>;
 const number = (value: number | undefined, money = false) => value === undefined ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: money ? 2 : 0 });
 const percent = (value: number | undefined) => value === undefined ? '—' : `${value.toFixed(1)}%`;
+const memberDate=(value:string|null|undefined)=>value?new Date(value).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}):null;
+const memberInMonth=(member:User,month:string)=>{const start=`${month}-01`,[year,value]=month.split('-').map(Number),end=new Date(Date.UTC(year,value,0)).toISOString().slice(0,10),joined=memberDate(member.joinedAt),left=memberDate(member.leftAt);return !!joined&&joined<=end&&(!left||left>=start);};
 
 function PaceBar({ progress, timePercent, color }: { progress: Progress; timePercent: number; color: string }) {
   return <div className="goal-pace-track" aria-label={`完成率 ${percent(progress.percent)}，时间进度 ${percent(timePercent)}`}>
@@ -30,10 +32,11 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
   const periodGoals = goals.filter((goal) => goal.month === month);
   const teamGoals = periodGoals.filter((goal) => goal.scope === 'TEAM' && goal.teamId === teamId);
   const periodSummary = summary?.month === month ? summary : undefined;
-  const operators = members.filter((member) => member.teamId === teamId && member.role !== 'SUPER_ADMIN' && member.active && member.employmentStatus !== 'LEFT');
+  const operators = members.filter((member) => member.teamId === teamId && member.role !== 'SUPER_ADMIN' && memberInMonth(member,month));
+  const targetEligibleOperators=operators.filter((member)=>memberDate(member.joinedAt)?.slice(0,7)!==month);
   const totals = metrics.map((metric) => {
     const progress = goalProgress(periodSummary?.values[metric.code], teamGoals.find((goal) => goal.metricCode === metric.code)?.target, pace.percent, periodSummary?.syncStatus === 'SUCCESS');
-    const memberTargets = periodGoals.filter((goal) => goal.scope === 'USER' && goal.metricCode === metric.code && operators.some((member) => member.id === goal.userId));
+    const memberTargets = periodGoals.filter((goal) => goal.scope === 'USER' && goal.metricCode === metric.code && targetEligibleOperators.some((member) => member.id === goal.userId));
     return { ...metric, progress, memberTarget: memberTargets.reduce((sum, goal) => sum + goal.target, 0), configured: memberTargets.filter((goal) => goal.target > 0).length };
   });
 
@@ -42,7 +45,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
 
   return <section className="team-goals-board">
     <div className="goal-month-strip">
-      <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>团队实际、成员明细和目标合计均包含本组在职、启用的组长与组员。</p></div>
+      <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>统计期内成员的实际业绩均计入；当月入职成员的个人目标不纳入团队目标合计。</p></div>
       <div className="goal-calendar-pace"><span>本月时间进度 <b>{percent(pace.percent)}</b></span><div className="goal-calendar-track"><span style={{ width: `${pace.percent}%` }} /></div><small>已过 {pace.elapsed} / {pace.days} 天 · 剩余 {pace.remaining} 天（北京时间）</small></div>
     </div>
     <div className="team-goal-cards">
@@ -52,7 +55,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
         <div className="goal-card-target"><span>团队目标 {number(metric.progress.target, metric.code === 'gmv')} {metric.unit}</span><strong style={{ color: metric.color }}>{percent(metric.progress.percent)}</strong></div>
         <PaceBar progress={metric.progress} timePercent={pace.percent} color={metric.color} />
         <div className="goal-card-gap"><span>按时间应完成 <b>{number(metric.progress.expected, metric.code === 'gmv')}</b></span><span>距目标还差 <b>{number(metric.progress.target !== undefined && metric.progress.current !== undefined ? Math.max(0, metric.progress.target - metric.progress.current) : undefined, metric.code === 'gmv')}</b></span></div>
-        <div className="goal-assignment"><span>成员目标合计 <b>{number(metric.memberTarget, metric.code === 'gmv')} {metric.unit}</b></span><small>{metric.configured}/{operators.length} 人已设置</small></div>
+        <div className="goal-assignment"><span>成员目标合计 <b>{number(metric.memberTarget, metric.code === 'gmv')} {metric.unit}</b></span><small>{metric.configured}/{targetEligibleOperators.length} 人已设置{operators.length!==targetEligibleOperators.length?'（本月入职不纳入）':''}</small></div>
       </Card>)}
     </div>
     <div className="goal-board-note">虚线标记时间进度，领先/落后按完成率与时间进度相差超过 5 个百分点判断；月底按实际值验收。未设置目标或数据异常不判落后。团队目标与成员目标合计独立展示，不相加。</div>

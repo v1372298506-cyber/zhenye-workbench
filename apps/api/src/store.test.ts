@@ -11,9 +11,11 @@ describe('workbench persistence', () => {
     const first = new WorkbenchStore();
     first.teams.push({ id:'team-test', companyId:'company-1', name:'测试团队',brand:'ZHENYAN' });
     first.goals.push({ id:'goal-test', month:'2026-09', scope:'TEAM', teamId:'team-test', userId:null, metricCode:'gmv', target:1000 });
+    first.leaveRequests.push({id:'leave-test',memberId:'member-test',teamId:'team-test',requestedBy:'manager-test',leaveDate:'2026-09-14',status:'PENDING',submittedAt:'2026-09-14T00:00:00.000Z',reviewerId:null,reviewedAt:null,reviewNote:null});
     await first.save();
     const second = new WorkbenchStore();
     expect(second.teams.some((team) => team.id === 'team-test')).toBe(true);
     expect(second.goals.some((goal) => goal.id === 'goal-test')).toBe(true);
+    expect(second.leaveRequests.some((request) => request.id === 'leave-test' && request.status === 'PENDING')).toBe(true);
   });
 });

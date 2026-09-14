@@ -41,6 +41,13 @@ const shanghaiDate = () => asShanghaiDate(new Date());
 const shanghaiMonth = () => shanghaiDate().slice(0,7);
 const shiftMonth = (month:string,offset:number) => { const [year,value]=month.split('-').map(Number);const date=new Date(Date.UTC(year,value-1+offset,1));return `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}`; };
 const shiftDate = (value:string,offset:number) => {const [year,month,day]=value.split('-').map(Number);const date=new Date(Date.UTC(year,month-1,day+offset));return date.toISOString().slice(0,10);};
+const beijingMemberDate = (value?:string|null) => value ? asShanghaiDate(new Date(value)) : null;
+const memberInPeriod = (member:any,startDate:string,endDate:string) => {
+  const joinedAt=beijingMemberDate(member.joinedAt);
+  const leftAt=beijingMemberDate(member.leftAt);
+  return !!joinedAt&&joinedAt<=endDate&&(!leftAt||leftAt>=startDate);
+};
+const monthEnd = (month:string) => shiftDate(`${shiftMonth(month,1)}-01`,-1);
 const snapshotCacheMs = (endDate:string) => endDate<shanghaiDate()?Math.max(300_000,new Date(`${shiftDate(shanghaiDate(),1)}T00:05:00+08:00`).getTime()-Date.now()):undefined;
 const evidenceDirectory = () => resolve(process.env.EVIDENCE_DIR ?? resolve(dirname(resolve(process.env.DATA_FILE ?? '../../data/workbench.json')), 'evidence'));
 const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
@@ -129,6 +136,33 @@ class ApiController {
   @Get('members') listMembers(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
     return (user.role === 'SUPER_ADMIN' ? store.members : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
+  }
+  @Get('admin/leave-requests') listLeaveRequests(@Headers('x-demo-user') id?:string,@Query('status') status?:string) {
+    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
+    const visible=store.leaveRequests.filter((request)=>actor.role==='SUPER_ADMIN'||request.teamId===actor.teamId).filter((request)=>!status||request.status===status);
+    return visible.map((request)=>{const member=store.members.find(item=>item.id===request.memberId),requester=store.members.find(item=>item.id===request.requestedBy),reviewer=store.members.find(item=>item.id===request.reviewerId);return {...request,memberName:member?.name??'已删除成员',memberUsername:member?.username??'',requesterName:requester?.name??'未知组长',reviewerName:reviewer?.name??null};});
+  }
+  @Post('admin/members/:id/leave-requests') async createLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
+    const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
+    const member=store.members.find(item=>item.id===memberId);if(!member||member.teamId!==actor.teamId||member.role!=='OPERATOR'||!member.active||member.employmentStatus==='LEFT')return {error:'OUTSIDE_TEAM'};
+    const leaveDate=String(body.leaveDate??'');if(!/^\d{4}-\d{2}-\d{2}$/.test(leaveDate)||!Number.isFinite(Date.parse(leaveDate))||new Date(leaveDate).toISOString().slice(0,10)!==leaveDate)return {error:'INVALID_LEAVE_DATE'};
+    const joinedAt=beijingMemberDate(member.joinedAt);if(joinedAt&&leaveDate<joinedAt)return {error:'LEAVE_BEFORE_JOINED'};
+    if(store.leaveRequests.some(request=>request.memberId===member.id&&request.status==='PENDING'))return {error:'LEAVE_REQUEST_PENDING'};
+    const request={id:randomUUID(),memberId:member.id,teamId:actor.teamId,requestedBy:actor.id,leaveDate,status:'PENDING' as const,submittedAt:new Date().toISOString(),reviewerId:null,reviewedAt:null,reviewNote:null};
+    store.leaveRequests.push(request);await store.save();await this.audit(id,'LEAVE_REQUEST_CREATE','LEAVE_REQUEST',request.id,{memberId:member.id,teamId:actor.teamId,leaveDate});return request;
+  }
+  @Patch('admin/leave-requests/:id') async reviewLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') requestId:string,@Body() body:any) {
+    const actor=currentUser(id);if(actor.role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
+    const request=store.leaveRequests.find(item=>item.id===requestId);if(!request)return {error:'NOT_FOUND'};if(request.status!=='PENDING')return {error:'LEAVE_REQUEST_ALREADY_REVIEWED'};
+    const decision=String(body.decision??'');if(decision!=='APPROVE'&&decision!=='REJECT')return {error:'INVALID_LEAVE_DECISION'};
+    request.status=decision==='APPROVE'?'APPROVED':'REJECTED';request.reviewerId=actor.id;request.reviewedAt=new Date().toISOString();request.reviewNote=String(body.reviewNote??'').trim().slice(0,500)||null;
+    const member=store.members.find(item=>item.id===request.memberId);
+    if(decision==='APPROVE'){
+      if(!member)return {error:'MEMBER_NOT_FOUND'};
+      member.active=false;member.employmentStatus='LEFT';member.leftAt=new Date(`${request.leaveDate}T00:00:00+08:00`).toISOString();member.tokenVersion=(member.tokenVersion??0)+1;
+    }
+    await store.save();await this.audit(id,decision==='APPROVE'?'LEAVE_REQUEST_APPROVE':'LEAVE_REQUEST_REJECT','LEAVE_REQUEST',request.id,{memberId:request.memberId,teamId:request.teamId,leaveDate:request.leaveDate,reviewNote:request.reviewNote});
+    return {...request,member:member?publicMember(member):null};
   }
   @Get('management-reviews') async managementReviews(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return {error:'INVALID_DATE'};
@@ -269,6 +303,7 @@ class ApiController {
     if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
+    if(body.employmentStatus==='LEFT'&&member.employmentStatus!=='LEFT')return {error:'LEAVE_APPROVAL_REQUIRED'};
     const employmentStatus:'IN_SERVICE'|'LEFT'=body.employmentStatus===undefined?member.employmentStatus:body.employmentStatus==='LEFT'?'LEFT':'IN_SERVICE';
     const employmentChanged=employmentStatus!==member.employmentStatus;const nextActive=employmentStatus==='LEFT'?false:body.active===undefined?(employmentChanged?true:member.active):body.active;
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active||employmentChanged;
@@ -415,8 +450,9 @@ class ApiController {
   @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
     const user = currentUser(id);
     const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
+    const periodStart=`${month}-01`,periodEnd=monthEnd(month);
     let selected = user.role === 'OPERATOR' ? [user] : userId ? store.members.filter((m) => m.id === userId) : (user.role === 'MANAGER' || teamId) ? store.members.filter((m) => m.teamId === (user.role === 'MANAGER' ? user.teamId : teamId)) : [];
-    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId && m.active && m.employmentStatus !== 'LEFT' && m.role !== 'SUPER_ADMIN');
+    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId && memberInPeriod(m,periodStart,periodEnd) && m.role !== 'SUPER_ADMIN');
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
     return this.crm.summary({ month, crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
   }
@@ -473,7 +509,7 @@ class ApiController {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
-    const members=boardMembers(actor,store.members,requestedTeamId);
+    const members=(actor.role==='OPERATOR'?[actor]:store.members.filter(member=>member.teamId===teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate)));
     const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
     if(!ids.length)return {error:'CRM_BINDING_REQUIRED'};
     const scope={brand:brand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
@@ -504,7 +540,7 @@ class ApiController {
     if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some((team)=>team.id===teamId)))return {error:'INVALID_TEAM'};
     const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value??'')&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const members=boardMembers(actor,store.members,requestedTeamId);
+    const members=actor.role==='OPERATOR'?[actor]:store.members.filter((member)=>member.teamId===teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
     const rows=await Promise.all(members.map(async(member)=>{
       const result=await this.crm.summary({startDate,endDate,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},4);
       return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,syncedAt:result.syncedAt,warning:result.warning,bound:!!member.crmEmployeeId};
@@ -533,10 +569,10 @@ class ApiController {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;const actorBrand=store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'?actorBrand:requested;
     const scopedTeams=store.teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const allowedMembers=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??''));if(requestedUserId&&!allowedMembers.some((member)=>member.id===requestedUserId))return {error:'OUTSIDE_SCOPE'};
+    const teamIds=new Set(scopedTeams.map((team)=>team.id));const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(requestedUserId&&!allowedMembers.some((member)=>member.id===requestedUserId))return {error:'OUTSIDE_SCOPE'};
     const selected=requestedUserId?allowedMembers.filter((member)=>member.id===requestedUserId):teamId?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     const summary=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!teamId||!!requestedUserId},8);
-    const entities=teamId?allowedMembers:scopedTeams;const rows=await Promise.all(entities.map(async(entity:any)=>{const members=teamId?[entity]:store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&member.teamId===entity.id);const ids=[...new Set(members.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const item=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:ids,bindingRequired:true},4);return {id:entity.id,name:entity.name,kind:teamId?'MEMBER':'TEAM',memberCount:members.length,syncStatus:item.syncStatus,warning:item.warning,syncedAt:item.syncedAt,...item.values};}));
+    const entities=teamId?allowedMembers:scopedTeams;const rows=await Promise.all(entities.map(async(entity:any)=>{const members=teamId?[entity]:store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&member.teamId===entity.id&&memberInPeriod(member,startDate,endDate));const ids=[...new Set(members.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const item=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:ids,bindingRequired:true},4);return {id:entity.id,name:entity.name,kind:teamId?'MEMBER':'TEAM',memberCount:members.length,syncStatus:item.syncStatus,warning:item.warning,syncedAt:item.syncedAt,...item.values};}));
     return {brand,startDate,endDate,teamId:teamId??null,userId:requestedUserId??null,summary,rows};
   }
   @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string) {
@@ -575,12 +611,12 @@ class ApiController {
       if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
       const today=shanghaiDate(),asOf=shiftDate(today,-1),periodEnd=month===today.slice(0,7)?asOf:shiftDate(shiftMonth(month,1)+'-01',-1),cacheKey=`TEAM:${actor.teamId}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(cached&&cached.expiresAt>Date.now())return cached.value;
       const expiresAt=new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
-      const team=store.teams.find(item=>item.id===actor.teamId),members=store.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN'),crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+      const team=store.teams.find(item=>item.id===actor.teamId),members=store.members.filter(member=>member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,`${month}-01`,periodEnd)),crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
       if(!crmEmployeeIds.length)return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:'团队尚未绑定 CRM 员工ID',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});
       try{const result=await this.crm.deepDive({startDate:`${month}-01`,endDate:periodEnd,brand:team?.brand??'ZHENYAN',crmEmployeeIds,bindingRequired:true});const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:Math.min(totalDispatchCustomers,Number(result.new_customer_dispatch_customers??0)),totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
       catch(error){return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:`团队获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`,newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});}
     }
-    const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.active&&item.role!=='SUPER_ADMIN');
+    const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,`${month}-01`,monthEnd(month)));
     if(!member||actor.role==='OPERATOR'&&member.id!==actor.id||actor.role==='MANAGER'&&member.teamId!==actor.teamId)return {error:'FORBIDDEN'};
     const today=shanghaiDate(),asOf=shiftDate(today,-1),periodEnd=month===today.slice(0,7)?asOf:shiftDate(shiftMonth(month,1)+'-01',-1),cacheKey=`${member.id}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(cached&&cached.expiresAt>Date.now())return cached.value;
     const expiresAt=new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
@@ -636,7 +672,7 @@ class ApiController {
     const date=/^\d{4}-\d{2}-\d{2}$/.test(requestedDate??'')?String(requestedDate):shiftDate(shanghaiDate(),-1);
     if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>shanghaiDate())return {error:'INVALID_DATE'};
     const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(!teamId)return {date,teamId:null,teamAverageConversion:0,rows:[]};
-    const members=store.members.filter((member)=>member.active&&member.teamId===teamId&&member.role==='OPERATOR');const team=store.teams.find(item=>item.id===teamId);const brandTeamIds=store.teams.filter(item=>(item.brand??'ZHENYAN')===(team?.brand??'ZHENYAN')).map(item=>item.id);const brandMembers=store.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.role==='OPERATOR'&&!!member.teamId&&brandTeamIds.includes(member.teamId));const brandIds=[...new Set(brandMembers.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+    const members=store.members.filter((member)=>member.teamId===teamId&&member.role==='OPERATOR'&&memberInPeriod(member,date,date));const team=store.teams.find(item=>item.id===teamId);const brandTeamIds=store.teams.filter(item=>(item.brand??'ZHENYAN')===(team?.brand??'ZHENYAN')).map(item=>item.id);const brandMembers=store.members.filter(member=>member.role==='OPERATOR'&&!!member.teamId&&brandTeamIds.includes(member.teamId)&&memberInPeriod(member,date,date));const brandIds=[...new Set(brandMembers.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
     const cacheMs=snapshotCacheMs(date);const [accounts,brandSummary]=await Promise.all([store.operatingAccounts(brandMembers.map(member=>member.id)),this.crm.summary({date,crmEmployeeIds:brandIds,bindingRequired:true},8,cacheMs)]);
     const rows=await Promise.all(members.map(async(member)=>{
       const report=store.dailyReports.find((item)=>item.date===date&&item.userId===member.id);
@@ -665,7 +701,7 @@ class ApiController {
     const date=shiftDate(shanghaiDate(),-1),cacheKey=`${actor.teamId}:${date}`,cached=this.yesterdayLeadCompletionCache.get(cacheKey);
     if(cached&&cached.expiresAt>Date.now())return cached.value;
     const historyDates=[0,1,2,3].map((offset)=>shiftDate(date,-offset));
-    const members=store.members.filter((member)=>member.active&&member.employmentStatus!=='LEFT'&&member.teamId===actor.teamId&&member.role==='OPERATOR');
+    const members=store.members.filter((member)=>member.teamId===actor.teamId&&member.role==='OPERATOR'&&memberInPeriod(member,date,date));
     const tasks=members.flatMap((member)=>historyDates.map((historyDate)=>({member,historyDate})));
     const summaries=new Map<string,any>();
     // CRM reads remain deliberately small-batch: this card looks back four days without bursting the CRM.
