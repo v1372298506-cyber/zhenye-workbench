@@ -81,7 +81,7 @@ body {
   background: linear-gradient(135deg, #8b7bff, #5f4de8) !important;
   box-shadow: 0 4px 12px rgba(95, 77, 232, 0.22);
 }
-.daily-briefing-entry{display:none}
+.daily-briefing-entry{display:inline-flex!important;align-items:center;justify-content:center;width:34px!important;height:34px!important;border:1px solid #e5e0f5!important;border-radius:11px!important;background:#faf9ff!important;color:#6656ca!important;font-size:17px!important;box-shadow:0 4px 12px rgba(76,61,144,.08)}
 .user-name {
   min-width: 74px;
   line-height: 1.35;

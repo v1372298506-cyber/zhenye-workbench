@@ -1,5 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Button,Progress,Skeleton,Tag} from 'antd';
+import {CloseOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {api} from './api';
 import {NewcomerTag} from './NewcomerTag';
@@ -42,7 +43,7 @@ export function MobileDailyBriefing({user,month,goals,dashboard,dashboardError,m
   useEffect(()=>{const open=()=>{setManualOpen(true);setIndex(0);setVisited(new Set());};window.addEventListener(dayBriefingEvent,open);return()=>window.removeEventListener(dayBriefingEvent,open);},[]);
   useEffect(()=>{try{setDismissed(localStorage.getItem(storageKey)==='done');const saved=localStorage.getItem(snapshotKey);setCachedCards(saved?JSON.parse(saved) as BriefingCard[]:[]);}catch{setDismissed(false);setCachedCards([]);}setIndex(0);setVisited(new Set());},[snapshotKey,storageKey]);
   const automaticOpen=!dismissed&&(user.role==='MANAGER'||user.role==='OPERATOR');
-  const open=mobile&&(automaticOpen||manualOpen);
+  const open=(mobile&&automaticOpen)||manualOpen;
   useEffect(()=>{if(!open)return;const previous=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=previous;};},[open]);
   useEffect(()=>{if(!open||user.role!=='OPERATOR')return;let active=true;const yesterday=dayjs(beijingDate()).subtract(1,'day').format('YYYY-MM-DD');setPersonal(undefined);setPersonalError('');void api<PersonalYesterday>(`/metrics/personal-dashboard?date=${yesterday}`).then(value=>{if(active)setPersonal(value);}).catch(()=>{if(active)setPersonalError('昨日数据暂时无法读取');});return()=>{active=false;};},[open,user.id,user.role]);
 
@@ -63,13 +64,13 @@ export function MobileDailyBriefing({user,month,goals,dashboard,dashboardError,m
   const totalPages=cards.length+(user.role==='MANAGER'&&cards.length?1:0);
   const allViewed=cards.length>0&&visited.size>=cards.length;
   const summaryReady=user.role!=='MANAGER'||!isSummaryPage||!!directionsByMember.TEAM;
-  const canFinish=(allViewed&&(!automaticOpen||(isSummaryPage&&summaryReady)||user.role!=='MANAGER'))||!!loadError||(!waiting&&cards.length===0);
+  const canFinish=manualOpen||(allViewed&&(!automaticOpen||(isSummaryPage&&summaryReady)||user.role!=='MANAGER'))||!!loadError||(!waiting&&cards.length===0);
   const goTo=(next:number)=>{const value=Math.max(0,Math.min(totalPages-1,next));const feed=feedRef.current;if(feed)feed.scrollTo({top:value*feed.clientHeight,behavior:'smooth'});setIndex(value);};
   const finish=()=>{if(!canFinish)return;if(automaticOpen){try{localStorage.setItem(storageKey,'done');}catch{/* Restricted storage: allow this session to continue. */}setDismissed(true);}setManualOpen(false);};
   if(!open)return null;
 
   return <div className="daily-mobile-briefing" role="dialog" aria-modal="true" aria-label="每日经营简报">
-    <header className="daily-briefing-top"><div><small>{user.role==='MANAGER'?'TEAM DAILY BRIEF':'MY DAILY BRIEF'}</small><b>{user.role==='MANAGER'?'昨日团队经营简报':'我的昨日经营简报'}</b><span>截至 {dayjs(asOf).format('M月D日')} · 昨日结算快照</span></div><div><strong>{totalPages?Math.min(index+1,totalPages):0}<i>/</i>{totalPages}</strong><small>{user.role==='MANAGER'?`已确认 ${visited.size} 人`:'昨日结果'}</small></div></header>
+    <header className="daily-briefing-top"><div><small>{user.role==='MANAGER'?'TEAM DAILY BRIEF':'MY DAILY BRIEF'}</small><b>{user.role==='MANAGER'?'昨日团队经营简报':'我的昨日经营简报'}</b><span>截至 {dayjs(asOf).format('M月D日')} · 昨日结算快照</span></div><div className="daily-briefing-counter"><strong>{totalPages?Math.min(index+1,totalPages):0}<i>/</i>{totalPages}</strong><small>{user.role==='MANAGER'?`已确认 ${visited.size} 人`:'昨日结果'}</small></div>{manualOpen&&<Button type="text" className="daily-briefing-close" aria-label="关闭经营简报" icon={<CloseOutlined/>} onClick={()=>setManualOpen(false)}/>}</header>
     {waiting?<div className="daily-briefing-state"><Skeleton active paragraph={{rows:5}}/><span>正在读取昨日结算快照…</span></div>:loadError&&!cards.length?<div className="daily-briefing-state is-error"><b>经营简报暂时无法读取</b><span>{loadError}。可以先进入工作台检查 CRM 状态。</span></div>:cards.length?<div className="daily-briefing-feed" ref={feedRef} onScroll={event=>{const element=event.currentTarget;const next=Math.max(0,Math.min(totalPages-1,Math.round(element.scrollTop/Math.max(1,element.clientHeight))));if(next!==index)setIndex(next);}}>{cards.map((card,cardIndex)=>{const leadPercent=completion(card.monthValid,card.monthValidTarget),gmvPercent=completion(card.monthGmv,card.monthGmvTarget),dailyPercent=card.dailyTarget?Math.min(100,Math.round((card.dailyActual??0)/card.dailyTarget*100)):100,leadBehind=progressBehind(card.monthValid,card.monthValidTarget,month),gmvBehind=progressBehind(card.monthGmv,card.monthGmvTarget,month),direction=directionsByMember[card.id],streak=card.consecutiveMissedDays??0;return <article className={`daily-briefing-card is-${card.tone}`} key={card.id}>
       <div className="daily-briefing-person"><div><Tag color={card.tone==='green'?'green':card.tone==='red'?'red':'default'}>{card.status}</Tag>{streak>=2&&<Tag color={streak>=4?'red':streak>=3?'volcano':'gold'}>连续 {streak} 天未完成</Tag>}<b>{card.name} <NewcomerTag value={card.newcomer}/></b></div><span>{dayjs(card.date).format('M月D日')}数据</span></div>
       <section className="daily-briefing-hero"><header><span>昨日有效客资完成</span><b>{card.dailyActual===null?'待确认':`${dailyPercent}%`}</b></header><div><strong>{card.dailyActual??'—'}</strong><i>/</i><b>{card.dailyTarget||'无要求'}</b></div><Progress percent={card.dailyActual===null?0:dailyPercent} showInfo={false} strokeColor="rgba(255,255,255,.95)" trailColor="rgba(255,255,255,.16)"/><em>{card.dailyActual===null?'CRM 数据待确认':card.dailyTarget===0?'新人首周适应期':card.dailyActual>=card.dailyTarget?'昨日目标已完成':`还差 ${card.dailyTarget-card.dailyActual} 人`}</em></section>
