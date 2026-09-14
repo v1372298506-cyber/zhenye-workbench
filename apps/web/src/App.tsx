@@ -456,7 +456,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {key:'review',title:'完成今日管理复盘',detail:todayReview?`已于${dayjs(todayReview.submittedAt).format('HH:mm')}提交，可继续修改`:'记录问题、采取的动作和明日计划',done:!!todayReview,priority:'ROUTINE',actionLabel:todayReview?'查看复盘':'提交复盘',onAction:openReview},
     ];
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
-      <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} dashboard={managerChecklistDashboard} dashboardError={managerDashboardError} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing}/>
+      <MobileDailyBriefing user={data.user!} month={data.selectedMonth} goals={data.goals} dashboard={managerChecklistDashboard} dashboardError={managerDashboardError} monthlyByMember={effectivenessTeam?Object.fromEntries(effectivenessTeam.members.map(member=>[member.memberId,member.values])):undefined} monthlyLoading={data.refreshing} leadCompletion={yesterdayLeadCompletion} teamSummary={data.summary}/>
       {compactWelcome}
       <ManagerTodayChecklist date={managerChecklistDashboard?dayjs(managerChecklistDashboard.date).format('M月D日'):'昨日'} items={checklistItems} loading={!managerChecklistDashboard}/>
       <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>
@@ -1951,6 +1951,7 @@ export default function App() {
   const mobilePrimaryMenu=mobilePrimaryKeys.map(key=>menu.find(item=>item.key===key)).filter((item):item is NonNullable<typeof item>=>Boolean(item));
   const mobileMoreMenu=menu.filter(item=>!mobilePrimaryKeys.includes(item.key));
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
+  const openDailyBriefing=()=>window.dispatchEvent(new Event('zhenye:open-daily-briefing'));
   if (data.loading)
     return (
       <div className="loading">
@@ -1981,6 +1982,7 @@ export default function App() {
           </div>
         </div>
         <Space className="user-actions" size={12}>
+          {loc.pathname==='/'&&(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR')&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
