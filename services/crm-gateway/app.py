@@ -1,17 +1,39 @@
 import hmac
 import json
 import runpy
+import asyncio
 from calendar import monthrange
 from datetime import datetime, timedelta
 from os import environ
+from threading import BoundedSemaphore
+from time import sleep
 from urllib.request import Request, urlopen
 
 import clickhouse_connect
 import pymysql
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+# The CRM ClickHouse cluster occasionally rejects bursts with code 745.  Keep a
+# small number of expensive report reads in flight, then retry only that
+# transient overload instead of surfacing a raw 500 to workbench users.
+CRM_READ_SLOTS = BoundedSemaphore(3)
+
+
+@app.middleware("http")
+async def limit_crm_read_burst(request, call_next):
+    if request.url.path not in {"/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees"}:
+        return await call_next(request)
+    acquired = await asyncio.to_thread(CRM_READ_SLOTS.acquire, True, 12)
+    if not acquired:
+        return JSONResponse({"detail": "CRM_BUSY_RETRY"}, status_code=503)
+    try:
+        return await call_next(request)
+    finally:
+        CRM_READ_SLOTS.release()
 
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "deal_customers", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
@@ -102,6 +124,17 @@ def client():
     )
 
 
+def clickhouse_query(sql: str, parameters: dict | None = None):
+    for attempt in range(3):
+        try:
+            return client().query(sql, parameters=parameters)
+        except Exception as exc:
+            overloaded = "Code: 745" in str(exc) or "SERVER_OVERLOADED" in str(exc)
+            if not overloaded or attempt == 2:
+                raise
+            sleep(0.4 * (attempt + 1))
+
+
 def employee_channel_ids(employee_ids: list[int]):
     config = runpy.run_path("/run/secrets/crm_settings.py")
     connection = pymysql.connect(
@@ -128,7 +161,7 @@ def brand_channel_ids(brand: str):
         "YEMEI": "(channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
         "ALL": "(channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
     }
-    rows = client().query(
+    rows = clickhouse_query(
         f"SELECT DISTINCT id FROM ods.channel WHERE del_flag = 0 AND {conditions[brand]}"
     ).result_rows
     return [int(row[0]) for row in rows]
@@ -264,7 +297,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount, deal_orders, dispatch_deal_customers
     FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN deal_metrics
     """.replace("__CHANNEL_FILTER__", channel_filter).replace("__CUSTOMER_CHANNEL_FILTER__", customer_channel_filter)
-    result = client().query(sql, parameters=params)
+    result = clickhouse_query(sql, parameters=params)
     row = result.first_row or (0, 0, 0, 0, 0, 0, 0)
     return {"rows": [{
         "total_customers": int(official.get("numberOfCustomers") or 0) if official else int(row[0] or 0),
@@ -328,10 +361,10 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
         AND de.create_time >= {{start:DateTime}} AND de.create_time <= {{end:DateTime}}
     )
     """.replace("__DEAL_CHANNEL_FILTER__", deal_channel_filter)
-    overview = client().query(common + """SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount),
+    overview = clickhouse_query(common + """SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount),
       avg(cycle_days),count(cycle_days),countIf(cycle_days<=7),countIf(cycle_days>7 AND cycle_days<=30),countIf(cycle_days>30)
       FROM valid_deals""", parameters=params).first_row or (0,0,0,None,0,0,0,0)
-    project_rows = client().query(common + """
+    project_rows = clickhouse_query(common + """
       SELECT fd.dispatch_project,uniqExact(fd.customer_id) dispatch_customers,
         uniqExactIf(vd.customer_id,vd.deal_id!=0) deal_customers,uniqExactIf(vd.deal_id,vd.deal_id!=0) deal_orders,sum(vd.amount) gmv,
         avgIf(vd.cycle_days,vd.deal_id!=0),countIf(vd.deal_id!=0 AND vd.cycle_days IS NOT NULL)
@@ -339,12 +372,12 @@ def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=No
       GROUP BY fd.dispatch_project ORDER BY dispatch_customers DESC
     """, parameters=params).result_rows
     total_dispatch = sum(int(row[1] or 0) for row in project_rows)
-    new_customer_dispatch = client().query(common + """
+    new_customer_dispatch = clickhouse_query(common + """
       SELECT uniqExactIf(customer_id,customer_created_at >= {start:DateTime} AND customer_created_at <= {end:DateTime})
       FROM first_dispatch
     """, parameters=params).first_row or (0,)
     dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0),"cycle_days":round(float(row[5]),1) if row[6] else None,"cycle_samples":int(row[6])} for row in project_rows]
-    deal_rows = client().query(common + """
+    deal_rows = clickhouse_query(common + """
       , project_orders AS (
       SELECT if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) deal_project,
         vd.deal_id AS deal_id,vd.customer_id AS customer_id,any(vd.cycle_days) cycle_days,sum(toFloat64(di.amount)) gmv
@@ -401,5 +434,5 @@ def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(defa
     GROUP BY de.id,de.amount,de.create_time,de.deal_date
     ORDER BY de.create_time DESC,de.id DESC LIMIT {{limit:UInt32}}
     """
-    rows = client().query(sql, parameters=params).result_rows
+    rows = clickhouse_query(sql, parameters=params).result_rows
     return {"deals": [{"id":str(row[0]),"amount":float(row[1] or 0),"createdAt":row[2].isoformat(),"dealDate":str(row[3]),"organization":str(row[4] or "未知机构"),"projects":str(row[5] or "未标记项目"),"cycleDays":int(row[6] or 0)} for row in rows]}
