@@ -1,2 +1,2 @@
 export const beijingDate=(value:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
-export const submissionTiming=(createdAt:string,dataDate:string)=>beijingDate(createdAt)>dataDate?'LATE':'ON_TIME';
+export const submissionTiming=(createdAt:string,dataDate:string)=>{const deadline=new Date(`${dataDate}T00:00:00Z`);deadline.setUTCDate(deadline.getUTCDate()+1);return beijingDate(createdAt)>deadline.toISOString().slice(0,10)?'LATE':'ON_TIME';};

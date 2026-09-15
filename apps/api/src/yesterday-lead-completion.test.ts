@@ -16,4 +16,8 @@ describe('yesterday lead completion',()=>{
   it('does not create a missing streak during the first-week adaptation period',()=>{
     expect(yesterdayLeadCompletion([day('2026-09-10',0,true,0)])).toEqual({status:'NOT_REQUIRED',missing:0,consecutiveMissedDays:0});
   });
+  it('marks an arranged vacation as on leave and excludes it from a missing streak',()=>{
+    expect(yesterdayLeadCompletion([{...day('2026-09-10',0),onLeave:true}])).toEqual({status:'ON_LEAVE',missing:0,consecutiveMissedDays:0});
+    expect(yesterdayLeadCompletion([day('2026-09-10',1),{...day('2026-09-09',0),onLeave:true}])).toEqual({status:'BELOW_TARGET',missing:3,consecutiveMissedDays:1});
+  });
 });

@@ -40,7 +40,7 @@ function AnimatedMetricNumber({value}:{value:number}){
   return <span className="animated-metric-number">{shown.toLocaleString()}</span>;
 }
 
-const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}:row.light==='RED'?{label:'立即处理',className:'red'}:row.light==='YELLOW'?{label:'待跟进',className:'yellow'}:{label:row.dataStatus==='MISSING_REPORT'?'未提交':'待判断',className:'gray'};
+const light=(row:Row)=>row.light==='GREEN'?{label:'已达标',className:'green'}:row.light==='RED'?{label:'立即处理',className:'red'}:row.light==='YELLOW'?{label:'待跟进',className:'yellow'}:{label:row.dataStatus==='ON_LEAVE'?'休假中':row.dataStatus==='MISSING_REPORT'?'未提交':'待判断',className:'gray'};
 const mobileDailyLight=(row:Row)=>row.syncStatus!=='SUCCESS'?{label:'数据待同步',className:'gray'}:row.dailyLeadTarget===0||row.validLeads>=row.dailyLeadTarget?{label:row.dailyLeadTarget===0?'无需考核':'昨日已完成',className:'green'}:{label:'昨日未完成',className:'red'};
 const followUpLabel=(item:ManagementFollowUp)=>item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中';
 const currentValue=(row:Row,item:ManagementFollowUp)=>item.dimension==='ACCOUNT_COUNT'?row.accountCount:item.dimension==='PRIVATE_MESSAGES'?row.privateMessages:row.conversionRate;

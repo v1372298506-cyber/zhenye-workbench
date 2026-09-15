@@ -86,6 +86,20 @@ model LeaveRequest {
   @@index([status, submittedAt])
 }
 
+model MemberVacation {
+  id        String   @id
+  memberId  String
+  teamId    String
+  startDate String
+  endDate   String
+  note      String?
+  createdBy String
+  createdAt DateTime @default(now())
+
+  @@index([teamId, startDate, endDate])
+  @@index([memberId, startDate, endDate])
+}
+
 model RegisteredApp {
   id String @id
   name String
