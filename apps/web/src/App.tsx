@@ -1994,12 +1994,14 @@ function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {
   );
 }
 
-function AdminNotificationCenter({user,teams,onChanged}:{user:User;teams:Team[];onChanged:()=>Promise<void>}) {
+function NotificationCenter({user,teams,onChanged}:{user:User;teams:Team[];onChanged:()=>Promise<void>}) {
   const [open,setOpen]=useState(false);
   const [requests,setRequests]=useState<LeaveRequest[]>([]);
   const [loading,setLoading]=useState(false);
   const [processingId,setProcessingId]=useState<string>();
-  const load=async()=>{setLoading(true);try{setRequests(await api<LeaveRequest[]>('/admin/leave-requests?status=PENDING'));}catch{setRequests([]);}finally{setLoading(false);}};
+  const canReview=isAdminRole(user.role);
+  const pendingCount=requests.filter((request)=>request.status==='PENDING').length;
+  const load=async()=>{setLoading(true);try{setRequests(await api<LeaveRequest[]>(`/admin/leave-requests${canReview?'?status=PENDING':''}`));}catch{setRequests([]);}finally{setLoading(false);}};
   useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),60_000);return()=>window.clearInterval(timer);},[user.id]);
   const review=async(request:LeaveRequest,decision:'APPROVE'|'REJECT')=>{
     setProcessingId(request.id);
@@ -2011,17 +2013,17 @@ function AdminNotificationCenter({user,teams,onChanged}:{user:User;teams:Team[];
     finally{setProcessingId(undefined);}
   };
   return <>
-    <Badge dot={requests.length>0} offset={[-2,4]}>
-      <Button type="text" className="notification-entry" aria-label="打开通知中心" title={requests.length?`有 ${requests.length} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/>
+    <Badge dot={pendingCount>0} offset={[-2,4]}>
+      <Button type="text" className="notification-entry" aria-label="打开通知中心" title={pendingCount?`有 ${pendingCount} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/>
     </Badge>
-    <Drawer className="notification-drawer" title={<Space size={10}><MailOutlined/><span>通知中心</span>{requests.length>0&&<Tag color="red">{requests.length} 条待处理</Tag>}</Space>} placement="right" width={440} open={open} onClose={()=>setOpen(false)}>
-      <Typography.Paragraph type="secondary">待处理事项会在右上角显示红点。审批完成后自动从通知中移除；后续全员公告也会统一进入这里。</Typography.Paragraph>
+    <Drawer className="notification-drawer" title={<Space size={10}><MailOutlined/><span>通知中心</span>{pendingCount>0&&<Tag color="red">{pendingCount} 条待处理</Tag>}</Space>} placement="right" width={440} open={open} onClose={()=>setOpen(false)}>
+      <Typography.Paragraph type="secondary">{canReview?'待审批事项会在右上角显示红点；审批完成后自动移出待处理列表。':'这里同步展示本组成员的离职审批进度；待超管审批的申请会在右上角显示红点。'} 后续全员公告也会统一进入这里。</Typography.Paragraph>
       <Spin spinning={loading}>
-        {requests.length?<Space direction="vertical" size={12} style={{width:'100%'}}>{requests.map(request=><Card className="notification-card" size="small" key={request.id} title={<Space><Tag color="orange">离职审批</Tag><b>{request.memberName}</b></Space>} extra={<Typography.Text type="secondary">待处理</Typography.Text>}>
+        {requests.length?<Space direction="vertical" size={12} style={{width:'100%'}}>{requests.map(request=>{const pending=request.status==='PENDING',statusLabel=pending?'待超管审批':request.status==='APPROVED'?'已确认离职':'已驳回';const statusColor=pending?'orange':request.status==='APPROVED'?'red':'green';return <Card className="notification-card" size="small" key={request.id} title={<Space><Tag color="orange">离职审批</Tag><b>{request.memberName}</b></Space>} extra={<Tag color={statusColor}>{statusLabel}</Tag>}>
           <Typography.Paragraph style={{marginBottom:8}}>{request.memberName}（{request.memberUsername}）申请离职，所属团队为 <b>{teams.find(team=>team.id===request.teamId)?.name??'未归属团队'}</b>。</Typography.Paragraph>
-          <Typography.Text type="secondary">申请组长：{request.requesterName} · 企业微信离职日期：{dayjs(request.leaveDate).format('YYYY年M月D日')}<br/>提交于：{dayjs(request.submittedAt).format('M月D日 HH:mm')}</Typography.Text>
-          <Flex justify="end" gap={8} style={{marginTop:14}}><Button size="small" loading={processingId===request.id} onClick={()=>void review(request,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={processingId===request.id} onClick={()=>void review(request,'APPROVE')}>批准离职</Button></Flex>
-        </Card>)}</Space>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待处理通知"><Typography.Text type="secondary">全员公告发布后也会在这里提醒。</Typography.Text></Empty>}
+          <Typography.Text type="secondary">申请组长：{request.requesterName} · 企业微信离职日期：{dayjs(request.leaveDate).format('YYYY年M月D日')}<br/>提交于：{dayjs(request.submittedAt).format('M月D日 HH:mm')}{request.reviewedAt&&<><br/>处理于：{dayjs(request.reviewedAt).format('M月D日 HH:mm')}{request.reviewerName?` · ${request.reviewerName}`:''}</>}{request.reviewNote&&<><br/>审批说明：{request.reviewNote}</>}</Typography.Text>
+          {canReview&&pending&&<Flex justify="end" gap={8} style={{marginTop:14}}><Button size="small" loading={processingId===request.id} onClick={()=>void review(request,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={processingId===request.id} onClick={()=>void review(request,'APPROVE')}>批准离职</Button></Flex>}
+        </Card>})}</Space>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={canReview?'暂无待处理通知':'本组暂无离职审批通知'}><Typography.Text type="secondary">全员公告发布后也会在这里提醒。</Typography.Text></Empty>}
       </Spin>
     </Drawer>
   </>;
@@ -2109,8 +2111,8 @@ export default function App() {
           </div>
         </div>
         <Space className="user-actions" size={12}>
-          {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR')&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
-          {isAdminRole(data.user!.role)&&<AdminNotificationCenter user={data.user!} teams={data.teams} onChanged={data.refreshDirectory}/>}
+          {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR'||isAdminRole(data.user!.role))&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
+          {(data.user!.role==='MANAGER'||isAdminRole(data.user!.role))&&<NotificationCenter user={data.user!} teams={data.teams} onChanged={data.refreshDirectory}/>}
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
@@ -2191,7 +2193,7 @@ export default function App() {
           </Suspense>
         </Content>
       </Layout>
-      {(data.user.role==='MANAGER'||data.user.role==='OPERATOR')&&<MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'}/>}
+      {(data.user.role==='MANAGER'||data.user.role==='OPERATOR'||isAdminRole(data.user.role))&&<MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'}/>}
       {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{String(item.label).replace('工作台','')}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={mobileMoreMenu.some(item=>loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key))?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="全部功能" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[loc.pathname]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
     </Layout><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
   );

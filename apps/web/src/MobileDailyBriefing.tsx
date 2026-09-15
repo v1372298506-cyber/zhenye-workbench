@@ -6,7 +6,7 @@ import dayjs from 'dayjs';
 import {api} from './api';
 import {NewcomerTag} from './NewcomerTag';
 import {newcomerInfo} from './newcomer';
-import type {Goal,ManagerDashboard,NewcomerStatus,Summary,User,YesterdayLeadCompletion} from './types';
+import type {AdminYesterdayBriefing,Goal,ManagerDashboard,NewcomerStatus,Summary,User,YesterdayLeadCompletion} from './types';
 import './mobile-daily-briefing.css';
 
 type MonthlyValues={validLeads:number;dispatchCustomers:number;gmv:number};
@@ -22,6 +22,7 @@ const expectedMonthProgress=(month:string)=>{const today=beijingDate(),current=t
 const progressBehind=(actual:number|null,target:number,month:string)=>{const percent=completion(actual,target);return percent!==null&&percent<expectedMonthProgress(month)-5;};
 const teamGoalTarget=(goals:Goal[],teamId:string|null,month:string,metricCode:string,fallback:number)=>Number(goals.find(goal=>goal.scope==='TEAM'&&goal.teamId===teamId&&goal.month===month&&goal.metricCode===metricCode)?.target??fallback);
 const dayBriefingEvent='zhenye:open-daily-briefing';
+const isAdminRole=(role:User['role'])=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 
 export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashboardError,monthlyByMember,monthlyLoading=false,leadCompletion,teamSummary,automaticEnabled=true}:{user:User;month:string;goals:Goal[];members?:User[];dashboard?:ManagerDashboard;dashboardError?:string;monthlyByMember?:Record<string,MonthlyValues>;monthlyLoading?:boolean;leadCompletion?:YesterdayLeadCompletion;teamSummary?:Summary;automaticEnabled?:boolean}){
   const [mobile,setMobile]=useState(false);
@@ -32,6 +33,8 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   const [loadedLeadCompletion,setLoadedLeadCompletion]=useState<YesterdayLeadCompletion>();
   const [personal,setPersonal]=useState<PersonalYesterday>();
   const [personalError,setPersonalError]=useState('');
+  const [adminOverview,setAdminOverview]=useState<AdminYesterdayBriefing>();
+  const [adminOverviewError,setAdminOverviewError]=useState('');
   const [directionsByMember,setDirectionsByMember]=useState<Record<string,DirectionResult|undefined>>({});
   const [directionLoading,setDirectionLoading]=useState<string>();
   const [cachedCards,setCachedCards]=useState<BriefingCard[]>([]);
@@ -42,6 +45,7 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   const briefingDate=beijingDate(),asOf=dayjs(briefingDate).subtract(1,'day').format('YYYY-MM-DD');
   const storageKey=`zhenye:daily-mobile-briefing:v3:${user.id}:${briefingDate}`;
   const snapshotKey=`zhenye:daily-mobile-snapshot:v1:${user.id}:${briefingDate}`;
+  const adminUser=isAdminRole(user.role);
 
   useEffect(()=>{const media=window.matchMedia('(max-width: 900px)');const update=()=>setMobile(media.matches);update();media.addEventListener?.('change',update);return()=>media.removeEventListener?.('change',update);},[]);
   useEffect(()=>{const open=()=>{setManualOpen(true);setIndex(0);setVisited(new Set());};window.addEventListener(dayBriefingEvent,open);return()=>window.removeEventListener(dayBriefingEvent,open);},[]);
@@ -52,13 +56,15 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   useEffect(()=>{if(!open||user.role!=='OPERATOR')return;let active=true;const yesterday=dayjs(beijingDate()).subtract(1,'day').format('YYYY-MM-DD');setPersonal(undefined);setPersonalError('');void api<PersonalYesterday>(`/metrics/personal-dashboard?date=${yesterday}`).then(value=>{if(active)setPersonal(value);}).catch(()=>{if(active)setPersonalError('昨日数据暂时无法读取');});return()=>{active=false;};},[open,user.id,user.role]);
   useEffect(()=>{if(!open||user.role!=='MANAGER'||dashboard)return;let active=true;setLoadedDashboard(undefined);setLoadedDashboardError('');void api<ManagerDashboard>(`/metrics/manager-dashboard?date=${asOf}`).then(value=>{if(active)setLoadedDashboard(value);}).catch(()=>{if(active)setLoadedDashboardError('昨日团队数据暂时无法读取');});return()=>{active=false;};},[asOf,dashboard,open,user.role,user.teamId]);
   useEffect(()=>{if(!open||user.role!=='MANAGER'||leadCompletion)return;let active=true;setLoadedLeadCompletion(undefined);void api<YesterdayLeadCompletion>('/metrics/yesterday-lead-completion').then(value=>{if(active)setLoadedLeadCompletion(value);}).catch(()=>{/* The brief remains available without streak labels. */});return()=>{active=false;};},[leadCompletion,open,user.role,user.teamId]);
+  useEffect(()=>{if(!open||!adminUser)return;let active=true;setAdminOverview(undefined);setAdminOverviewError('');void api<AdminYesterdayBriefing>('/metrics/admin-yesterday-briefing').then(value=>{if(active)setAdminOverview(value);}).catch(()=>{if(active)setAdminOverviewError('昨日品牌数据暂时无法读取');});return()=>{active=false;};},[adminUser,open,user.id]);
   const briefingDashboard=dashboard??loadedDashboard,briefingDashboardError=dashboardError??loadedDashboardError,briefingLeadCompletion=leadCompletion??loadedLeadCompletion;
 
   const cards=useMemo<BriefingCard[]>(()=>{
+    if(adminUser)return [];
     if(user.role==='MANAGER'){if(!briefingDashboard)return cachedCards;const streaks=new Map((briefingLeadCompletion?.rows??[]).map(row=>[row.memberId,row.consecutiveMissedDays]));return briefingDashboard.rows.map(row=>{const monthValues=monthlyByMember?.[row.memberId],monthValid=monthValues?.validLeads??null,monthGmv=monthValues?.gmv??null,newJoiner=members.find(member=>member.id===row.memberId)?.joinedAt.slice(0,7)===month,monthValidTarget=newJoiner?0:goalTarget(goals,row.memberId,month,'valid_leads'),monthGmvTarget=newJoiner?0:goalTarget(goals,row.memberId,month,'gmv'),dailyReliable=row.syncStatus==='SUCCESS',missed=row.dailyLeadTarget>0&&row.validLeads<row.dailyLeadTarget,tone=!dailyReliable?'gray':missed?'red':'green',status=!dailyReliable?'数据待同步':missed?'昨日客资未完成':row.dailyLeadTarget===0?'昨日无需考核':'昨日客资已完成';return {id:row.memberId,name:row.name,newcomer:row.newcomer,tone,status,date:briefingDashboard.date,dailyActual:dailyReliable?row.validLeads:null,dailyTarget:row.dailyLeadTarget,privateMessages:row.reportUpdatedAt?row.privateMessages:null,totalCustomers:dailyReliable?row.totalCustomers:null,dispatchCustomers:dailyReliable?row.dispatchCustomers:null,monthValid,monthValidTarget,monthGmv,monthGmvTarget,consecutiveMissedDays:streaks.get(row.memberId)??null,warning:dailyReliable?null:'CRM 数据待同步'};});}
     if(!personal)return cachedCards;const ownMonth=monthlyByMember?.[user.id];
     const dailyReliable=personal.syncStatus==='SUCCESS'&&!personal.warning,monthValid=ownMonth?.validLeads??null,monthGmv=ownMonth?.gmv??null,monthValidTarget=goalTarget(goals,user.id,month,'valid_leads'),monthGmvTarget=goalTarget(goals,user.id,month,'gmv'),missed=personal.dailyLeadTarget>0&&(personal.validLeads??0)<personal.dailyLeadTarget,tone=!dailyReliable?'gray':missed?'red':'green',status=!dailyReliable?'数据待同步':missed?'昨日客资未完成':personal.dailyLeadTarget===0?'昨日无需考核':'昨日客资已完成';return [{id:user.id,name:user.name,newcomer:newcomerInfo(user.joinedAt),tone,status,date:personal.date,dailyActual:dailyReliable?personal.validLeads:null,dailyTarget:personal.dailyLeadTarget,privateMessages:personal.privateMessages,totalCustomers:personal.totalCustomers,dispatchCustomers:personal.dispatchCustomers,monthValid,monthValidTarget,monthGmv,monthGmvTarget,warning:personal.warning??(!ownMonth&&monthlyLoading?'本月数据正在后台校验':null)}];
-  },[briefingDashboard,briefingLeadCompletion,cachedCards,goals,members,month,monthlyByMember,monthlyLoading,personal,user]);
+  },[adminUser,briefingDashboard,briefingLeadCompletion,cachedCards,goals,members,month,monthlyByMember,monthlyLoading,personal,user]);
 
   const hasLiveCards=user.role==='MANAGER'?!!briefingDashboard:!!personal;
   useEffect(()=>{if(!hasLiveCards||!cards.length)return;try{localStorage.setItem(snapshotKey,JSON.stringify(cards));}catch{/* A fresh network response remains available for this session. */}},[cards,hasLiveCards,snapshotKey]);
@@ -75,6 +81,7 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   const goTo=(next:number)=>{const value=Math.max(0,Math.min(totalPages-1,next));const feed=feedRef.current;if(feed)feed.scrollTo({top:value*feed.clientHeight,behavior:'smooth'});setIndex(value);};
   const finish=()=>{if(!canFinish)return;if(automaticOpen){try{localStorage.setItem(storageKey,'done');}catch{/* Restricted storage: allow this session to continue. */}setDismissed(true);}setManualOpen(false);};
   if(!open)return null;
+  if(adminUser)return <AdminYesterdayBriefingPanel overview={adminOverview} error={adminOverviewError} onClose={()=>setManualOpen(false)}/>;
 
   const content=<div className="daily-mobile-briefing" role="dialog" aria-modal="true" aria-label="每日经营简报">
     <header className="daily-briefing-top"><div><small>{user.role==='MANAGER'?'TEAM DAILY BRIEF':'MY DAILY BRIEF'}</small><b>{user.role==='MANAGER'?'昨日团队经营简报':'我的昨日经营简报'}</b><span>截至 {dayjs(asOf).format('M月D日')} · 昨日结算快照</span></div><div className="daily-briefing-counter"><strong>{totalPages?Math.min(index+1,totalPages):0}<i>/</i>{totalPages}</strong><small>{user.role==='MANAGER'?`已确认 ${visited.size} 人`:'昨日结果'}</small></div>{manualOpen&&<Button type="text" className="daily-briefing-close" aria-label="关闭经营简报" icon={<CloseOutlined/>} onClick={()=>setManualOpen(false)}/>}</header>
@@ -87,6 +94,24 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
       <footer><span>{card.warning??(streak>=2?`已连续 ${streak} 天未完成昨日客资，建议优先跟进。`:card.tone==='green'?'昨日基础结果正常，继续保持。':'进入工作台后优先跟进这名成员。')}</span><em>{cardIndex<cards.length-1?'继续向上滑看下一位':'继续查看团队获客汇总'}</em></footer>
     </article>;})}{user.role==='MANAGER'&&<TeamBriefingSummary month={month} goals={goals} teamId={user.teamId} cards={cards} data={briefingLeadCompletion} summary={teamSummary} direction={directionsByMember.TEAM} loading={directionLoading==='TEAM'}/>}</div>:<div className="daily-briefing-state"><b>当前没有需要查看的成员</b><span>可以直接进入工作台。</span></div>}
     <footer className="daily-briefing-controls"><Button disabled={index===0||waiting} onClick={()=>goTo(index-1)}>上一页</Button><div><i style={{width:`${cards.length?visited.size/cards.length*100:100}%`}}/><span>{isSummaryPage?'团队获客汇总':cards.length>1?'上下滑动逐人查看':'今日简报已准备好'}</span></div>{index<totalPages-1?<Button type="primary" disabled={waiting} onClick={()=>goTo(index+1)}>下一页</Button>:<Button type="primary" disabled={!canFinish} onClick={finish}>{loadError?'进入工作台处理':manualOpen?'关闭简报':'已看完，进入工作台'}</Button>}</footer>
+  </div>;
+  return createPortal(content,document.body);
+}
+
+function AdminYesterdayBriefingPanel({overview,error,onClose}:{overview?:AdminYesterdayBriefing;error:string;onClose:()=>void}){
+  const summary=overview?.summary;
+  const amount=(value:number|null|undefined,prefix='')=>value===null||value===undefined?'—':`${prefix}${value.toLocaleString()}`;
+  const rate=summary?.validLeads===null||!summary?.dailyLeadTarget?null:Math.round(summary.validLeads/summary.dailyLeadTarget*100);
+  const content=<div className="daily-mobile-briefing daily-admin-briefing" role="dialog" aria-modal="true" aria-label="昨日品牌经营简报">
+    <header className="daily-briefing-top"><div><small>BRAND DAILY BRIEF</small><b>{overview?`${overview.label}昨日经营总览`:'昨日品牌经营简报'}</b><span>截至 {overview?dayjs(overview.date).format('M月D日'):'昨日'} · 仅汇总当前权限范围</span></div><Button type="text" className="daily-briefing-close" aria-label="关闭经营简报" icon={<CloseOutlined/>} onClick={onClose}/></header>
+    {!overview&&!error?<div className="daily-briefing-state"><Skeleton active paragraph={{rows:5}}/><span>正在读取昨日品牌结算数据…</span></div>:error?<div className="daily-briefing-state is-error"><b>品牌经营简报暂时无法读取</b><span>{error}。请稍后重试，系统不会把异常数据当作 0 展示。</span></div>:<article className={`daily-briefing-card daily-admin-summary is-${overview!.syncStatus==='SUCCESS'?'green':'gray'}`}>
+      <div className="daily-briefing-person"><div><Tag color={overview!.syncStatus==='SUCCESS'?'purple':'default'}>{overview!.label}</Tag><b>昨日有效客资完成情况</b></div><span>{dayjs(overview!.date).format('M月D日')}结算</span></div>
+      <section className="daily-briefing-hero"><header><span>昨日有效客资</span><b>{rate===null?'待确认':`${rate}%`}</b></header><div><strong>{amount(summary?.validLeads)}</strong><i>/</i><b>{amount(summary?.dailyLeadTarget)}</b></div><Progress percent={rate===null?0:Math.min(100,rate)} showInfo={false} strokeColor="rgba(255,255,255,.95)" trailColor="rgba(255,255,255,.16)"/><em>{overview!.syncStatus==='SUCCESS'?`有要求成员 ${summary?.targetMemberCount??0} 人 · 这是品牌合计，不以合计替代个人达标判断。`:'CRM 数据待确认，暂不展示为 0。'}</em></section>
+      <div className="daily-briefing-month daily-admin-metrics"><section><header><span>昨日获客</span></header><strong>{amount(summary?.totalCustomers)} <small>人</small></strong></section><section><header><span>昨日实际派单</span></header><strong>{amount(summary?.dispatchCustomers)} <small>人</small></strong></section><section><header><span>昨日成交金额</span></header><strong>{amount(summary?.gmv,'¥')} <small>元</small></strong></section><section><header><span>在岗成员</span></header><strong>{amount(summary?.memberCount)} <small>人</small></strong></section></div>
+      <section className="daily-briefing-direction daily-admin-scope"><header><div><span>昨日目标口径</span><b>仅统计当前品牌、昨日在岗的已纳入成员</b></div></header><div className="daily-admin-facts"><span>新人首周/无要求 <b>{summary?.noRequirement??0} 人</b></span><span>休假 <b>{summary?.onLeave??0} 人</b></span><span>未绑 CRM <b>{summary?.unbound??0} 人</b></span></div>{overview!.warning&&<small>{overview!.warning}</small>}</section>
+      <footer><span>品牌超管只查看 {overview!.label} 数据，不会穿透到另一品牌。</span><em>数据每 5 分钟更新一次</em></footer>
+    </article>}
+    <footer className="daily-briefing-controls"><span/><div><i style={{width:'100%'}}/><span>昨日品牌经营总览</span></div><Button type="primary" onClick={onClose}>关闭简报</Button></footer>
   </div>;
   return createPortal(content,document.body);
 }
