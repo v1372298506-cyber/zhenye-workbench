@@ -37,6 +37,7 @@ import {
   MailOutlined,
 } from "@ant-design/icons";
 import {
+  Alert,
   Avatar,
   Badge,
   Button,
@@ -118,6 +119,7 @@ import type {
 const structuredFollowUpNote=(problem:string,action:string,commitment:string)=>`【发现的问题】${problem.trim()}\n【约定动作】${action.trim()}\n【组员承诺】${commitment.trim()}`;
 const parseFollowUpNote=(note='')=>{const match=note.match(/^【发现的问题】([\s\S]*?)\n【约定动作】([\s\S]*?)\n【组员承诺】([\s\S]*)$/);return match?{problemSummary:match[1],agreedAction:match[2],memberCommitment:match[3]}:{problemSummary:note,agreedAction:'',memberCommitment:''};};
 const usernameFromName=async(name:string)=>{const source=name.trim();if(!source)return '';const {pinyin}=await import('pinyin-pro');return pinyin(source,{toneType:'none',type:'array',nonZh:'consecutive'}).join('').toLowerCase().replace(/[^a-z0-9_-]/g,'').slice(0,32);};
+const dailyReportSaveMessage=(error:unknown)=>{const code=error instanceof Error?error.message:'';if(code==='YESTERDAY_OR_EARLIER_REQUIRED')return '日报统一在次日填写昨日数据：请选择昨天或本月更早日期。';if(code==='APPROVED_REPORT_LOCKED')return '该日报已经通过核验，不能修改；如需补充请联系组长退回。';if(code==='INVALID_DAILY_REPORT_ACCOUNTS')return '账号资料不完整：请检查账号名称、主页链接、平台和私信次数。';if(code==='INVALID_DAILY_REPORT')return '账号数量或私信次数不正确，请检查后重新提交。';if(code==='FORBIDDEN')return '当前账号没有日报填写权限，请联系组长或超管检查账号状态。';if(code.includes('请求失败'))return '系统暂时无法保存日报，请检查网络后重试；当前填写内容已保留。';return '日报暂未提交成功，请检查填写内容后重试；当前填写内容已保留。';};
 
 const { Header, Sider, Content } = Layout;
 const { RangePicker } = DatePicker;
@@ -968,6 +970,7 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
   const requestedMemberId=searchParams.get('memberId');
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [saveError,setSaveError]=useState('');
   const [evidenceUploading,setEvidenceUploading]=useState(false);
   const [historyLoading,setHistoryLoading]=useState(false);
   const [history,setHistory]=useState<DailyReport[]>([]);
@@ -989,17 +992,24 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
   const loadHistory=async()=>{setHistoryLoading(true);try{setHistory(await api<DailyReport[]>('/daily-reports?date=all'));}finally{setHistoryLoading(false);}};
   const loadReviewDate=async()=>{if(!manager)return;setReviewLoading(true);try{setReviewReports(await api<DailyReport[]>(`/daily-reports?date=${reviewDate}`));}finally{setReviewLoading(false);}};
   const save = async () => {
-    const values = await form.validateFields();
-    setSaving(true);
+    setSaveError('');
     try {
+      const values = await form.validateFields();
+      setSaving(true);
       await api('/daily-reports', { method: 'POST', body: JSON.stringify({ ...values, accounts: (values.accounts ?? []).map((item: DailyAccount, index: number) => ({ ...item, id: item.id || `account-${index + 1}` })) , date: editingReport?.date??entryDate }) });
       message.success(entryDate===dayjs().subtract(1,'day').format('YYYY-MM-DD')?'昨日运营数据已提交，等待组长核验':'历史日报已提交，等待组长核验');
       setEditingReport(undefined);
       await data.reload();
       await loadHistory();
+    } catch(error) {
+      const validation=error as {errorFields?:Array<{name:(string|number)[]}>};
+      const detail=validation.errorFields?.length?'请补齐标红的必填项目后再提交。':dailyReportSaveMessage(error);
+      setSaveError(detail);
+      message.error(detail);
+      if(validation.errorFields?.[0])form.scrollToField(validation.errorFields[0].name,{block:'center'});
     } finally { setSaving(false); }
   };
-  const uploadDailyEvidence=async(file:File)=>{setEvidenceUploading(true);try{const result=await uploadEvidence(file);form.setFieldValue('evidenceUrl',result.url);message.success('日报证据已安全上传');}finally{setEvidenceUploading(false);}};
+  const uploadDailyEvidence=async(file:File)=>{setEvidenceUploading(true);try{const result=await uploadEvidence(file);form.setFieldValue('evidenceUrl',result.url);message.success('日报证据已安全上传');}catch{message.error('证明上传失败，请检查网络或文件格式后重试；日报内容未受影响。');}finally{setEvidenceUploading(false);}};
   const review = async (status: 'APPROVED' | 'NEEDS补充',advance=false) => {
     if (!reviewing) return;
     if(status==='NEEDS补充'&&!reviewNote.trim()){message.warning('退回时请写明需要补充的内容');return;}
@@ -1044,6 +1054,7 @@ function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> })
     {!manager && <Card className="panel daily-report-form" title={`填写 ${dayjs(editingReport?.date??entryDate).format('YYYY年M月D日')} 运营账号数据`} extra={editingReport?<Button onClick={()=>{setEditingReport(undefined);setEntryDate(dayjs().subtract(1,'day').format('YYYY-MM-DD'));}}>取消补充</Button>:<Space><DatePicker allowClear={false} value={dayjs(entryDate)} format="YYYY年MM月DD日" disabledDate={value=>value.format('YYYY-MM-DD')>=dayjs().format('YYYY-MM-DD')||value.format('YYYY-MM')!==dayjs().format('YYYY-MM')} onChange={value=>value&&setEntryDate(value.format('YYYY-MM-DD'))}/>{selectedReport?<Typography.Text type="secondary">最后保存：{dayjs(selectedReport.updatedAt).format('HH:mm:ss')}</Typography.Text>:<Tag>所选日期尚未提交</Tag>}</Space>}>
       {selectedReport&&<div className="daily-submit-time"><span>首次提交：{dayjs(selectedReport.createdAt).format('YYYY年M月D日 HH:mm:ss')}</span><span>最后更新：{dayjs(selectedReport.updatedAt).format('YYYY年M月D日 HH:mm:ss')}</span><b>{editingReport?'按退回意见补充后重新提交':selectedReport.status==='APPROVED'?'该日报已通过，历史数据已锁定':'可继续更新所选日期的数据'}</b></div>}
       <Typography.Paragraph type="secondary">账号资料首次填写后会自动保存；以后每天只需填写私信次数和内容条数。账号停用或受限时，将状态改为“异常”即可。</Typography.Paragraph>
+      {saveError&&<Alert className="daily-save-feedback" type="error" showIcon closable onClose={()=>setSaveError('')} message="日报未提交" description={saveError}/>}
       <Form form={form} layout="vertical" initialValues={{ accounts: [{ account: '', profileUrl: '', platform: undefined, status: 'NORMAL', privateMessages: 0, contentCount: null }] }}>
         <Form.List name="accounts">
           {(fields, { add, remove }) => <>
