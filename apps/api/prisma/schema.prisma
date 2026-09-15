@@ -11,6 +11,8 @@ enum Role {
   OPERATOR
   MANAGER
   SUPER_ADMIN
+  ZHENYAN_ADMIN
+  YEMEI_ADMIN
 }
 
 enum OpenMode {

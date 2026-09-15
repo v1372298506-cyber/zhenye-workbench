@@ -1,4 +1,4 @@
-export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN';
+export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN' | 'ZHENYAN_ADMIN' | 'YEMEI_ADMIN';
 export type TaskStatus = 'TODO' | 'SUBMITTED' | 'DONE' | 'REJECTED';
 
 export const company = { id: 'company-1', name: '帧颜' };
@@ -12,9 +12,9 @@ export const members = [
   { id: 'u-operator', name: '小帧', username: 'operator', authSubject: null, crmEmployeeId: '1836329200961851392', passwordHash:null, passwordSalt:null, mustChangePassword:true, tokenVersion:0, permissions:[] as string[], joinedAt:'2026-08-01T00:00:00.000Z',joinedAtSource:'MANUAL',employmentStatus:'IN_SERVICE' as const,leftAt:null, role: 'OPERATOR' as Role, teamId: 'team-1', active: true },
 ];
 export const apps = [
-  { id: 'image-ai', name: 'AI 生图', description: '快速生成获客与沟通素材', icon: 'PictureOutlined', url: 'https://image.grsai.ai/', openMode: 'EMBED', roles: ['OPERATOR','MANAGER','SUPER_ADMIN'] as Role[], teamIds: [], sort: 1, enabled: true },
-  { id: 'chat-helper', name: '聊天辅助', description: '沟通建议与话术辅助', icon: 'MessageOutlined', url: 'http://47.100.82.52:8000/', openMode: 'NEW_TAB', roles: ['OPERATOR','MANAGER','SUPER_ADMIN'] as Role[], teamIds: [], sort: 2, enabled: true },
-  { id: 'lead-ai', name: 'AI 自动获客', description: '自动化获客工具入口', icon: 'ThunderboltOutlined', url: 'http://47.109.27.37/login', openMode: 'NEW_TAB', roles: ['OPERATOR','MANAGER','SUPER_ADMIN'] as Role[], teamIds: [], sort: 3, enabled: true },
+  { id: 'image-ai', name: 'AI 生图', description: '快速生成获客与沟通素材', icon: 'PictureOutlined', url: 'https://image.grsai.ai/', openMode: 'EMBED', roles: ['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as Role[], teamIds: [], sort: 1, enabled: true },
+  { id: 'chat-helper', name: '聊天辅助', description: '沟通建议与话术辅助', icon: 'MessageOutlined', url: 'http://47.100.82.52:8000/', openMode: 'NEW_TAB', roles: ['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as Role[], teamIds: [], sort: 2, enabled: true },
+  { id: 'lead-ai', name: 'AI 自动获客', description: '自动化获客工具入口', icon: 'ThunderboltOutlined', url: 'http://47.109.27.37/login', openMode: 'NEW_TAB', roles: ['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as Role[], teamIds: [], sort: 3, enabled: true },
 ];
 export const metrics = [
   { id: 'm-dispatch', code: 'dispatch_customers', name: '派单客户', unit: '人', crmField: 'dispatch_customers', enabled: true },
