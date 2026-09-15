@@ -40,7 +40,7 @@ const configurablePermissionCodes=new Set(['APPS','LEARNING','TASKS','TEAM','MET
 const normalizedPermissions=(role:Role,value:unknown)=>['MANAGER','OPERATOR'].includes(role)&&Array.isArray(value)?[...new Set(value.map(String).filter(code=>configurablePermissionCodes.has(code)))]:[];
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
-const setPassword = (member:any, password:string, mustChange=true) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
+const setPassword = (member:any, password:string, mustChange=false) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
 const sessionSecret = () => new TextEncoder().encode(process.env.SESSION_SECRET ?? 'replace-this-session-secret');
 const asShanghaiDate = (value:Date) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value);
@@ -821,7 +821,7 @@ async function bootstrap() {
   const admin = store.members.find((member) => member.role === 'SUPER_ADMIN');
   const initialPassword = process.env.ADMIN_INITIAL_PASSWORD;
   if (admin && !admin.passwordHash && initialPassword) {
-    setPassword(admin, initialPassword, true);
+    setPassword(admin, initialPassword, false);
     await store.save();
   }
   console.log('Workbench storage ready', migration);

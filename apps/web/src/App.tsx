@@ -74,7 +74,7 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { api, downloadEvidence, setAccessToken, uploadEvidence } from "./api";
+import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import type {
@@ -1987,8 +1987,6 @@ function AdminNotificationCenter({user,teams,onChanged}:{user:User;teams:Team[];
 
 export default function App() {
   const data = useWorkspace();
-  const [passwordForm] = Form.useForm();
-  const [passwordMessage, passwordContext] = message.useMessage();
   const loc = useLocation();
   const nav = useNavigate();
   const [mobile, setMobile] = useState(false);
@@ -2053,7 +2051,7 @@ export default function App() {
       </main>
     );
   return (
-    <>{passwordContext}<PwaUpdatePrompt/><Layout className="shell">
+    <><PwaUpdatePrompt/><Layout className="shell">
       <Header className="topbar">
         <div className="brand">
           <div className="brand-mark" aria-label="全站运营工作台"><AppstoreOutlined /></div>
@@ -2147,8 +2145,6 @@ export default function App() {
       </Layout>
       {(data.user.role==='MANAGER'||data.user.role==='OPERATOR')&&<MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'}/>}
       {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{String(item.label).replace('工作台','')}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={mobileMoreMenu.some(item=>loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key))?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="全部功能" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[loc.pathname]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
-    </Layout><Modal title="首次登录，请修改密码" open={!!data.user.mustChangePassword} closable={false} maskClosable={false} cancelButtonProps={{style:{display:'none'}}} okText="保存新密码" onOk={async()=>{const values=await passwordForm.validateFields();if(values.newPassword!==values.confirmPassword){passwordMessage.error('两次输入的新密码不一致');return;}try{const result=await api<{token:string}>('/auth/change-password',{method:'POST',body:JSON.stringify(values)});setAccessToken(result.token);passwordMessage.success('密码已更新');await data.reload();}catch{passwordMessage.error('当前密码不正确');}}}>
-      <Form form={passwordForm} layout="vertical"><Form.Item label="当前初始密码" name="currentPassword" rules={[{required:true}]}><Input.Password/></Form.Item><Form.Item label="新密码" name="newPassword" rules={[{required:true,min:8,message:'新密码至少 8 位'}]}><Input.Password/></Form.Item><Form.Item label="再次输入新密码" name="confirmPassword" rules={[{required:true}]}><Input.Password/></Form.Item></Form>
-    </Modal><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
+    </Layout><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
   );
 }
