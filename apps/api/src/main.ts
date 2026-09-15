@@ -36,7 +36,7 @@ const scopedTeamIds = (actor:any) => new Set(teamsForActor(actor).map(team=>team
 const canAccessTeamScope = (actor:any,teamId:string|null|undefined) => canAccessTeam(actor,teamId,store.teams);
 const canAccessMemberScope = (actor:any,member:any) => canAccessMember(actor,member,store.teams);
 const isBrandScopedAdmin = (actor:any) => isBrandAdmin(actor);
-const configurablePermissionCodes=new Set(['APPS','LEARNING','TASKS','TEAM','METRICS','DATA_CENTER','HOME_TEAM_PROGRESS','HOME_ALERTS','HOME_REPORTS','HOME_PERSONAL','HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL_GOALS','HOME_PERSONAL_SALES']);
+const configurablePermissionCodes=new Set(['APPS','LEARNING','TASKS','TEAM','FOLLOW_UPS','METRICS','DATA_CENTER','HOME_TEAM_PROGRESS','HOME_ALERTS','HOME_REPORTS','HOME_PERSONAL','HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL_GOALS','HOME_PERSONAL_SALES']);
 const normalizedPermissions=(role:Role,value:unknown)=>['MANAGER','OPERATOR'].includes(role)&&Array.isArray(value)?[...new Set(value.map(String).filter(code=>configurablePermissionCodes.has(code)))]:[];
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');

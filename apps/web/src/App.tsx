@@ -133,11 +133,11 @@ const roleLabel = {
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const isBrandAdminRole=(role:Role|undefined)=>role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const roleBrand=(role:Role|undefined):BrandKey|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
-const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'TEAM',label:'团队管理'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
+const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'TEAM',label:'团队成员'},{value:'FOLLOW_UPS',label:'管理跟进'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
 const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'}];
 const operatorFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'}];
 const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_PERSONAL_SALES',label:'我的成交看板'}];
-const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:['TASKS','TEAM'],OPERATOR:['APPS','LEARNING','TASKS']};
+const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:managerFeatureOptions.map(item=>item.value),OPERATOR:operatorFeatureOptions.map(item=>item.value)};
 const defaultHomeModulesByRole:Partial<Record<Role,string[]>>={MANAGER:managerHomeModuleOptions.map(item=>item.value),OPERATOR:operatorHomeModuleOptions.map(item=>item.value)};
 const canViewFeature=(user:User|undefined,feature:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS');return configured.length?configured.includes(feature):(defaultFeaturesByRole[user.role]??[]).includes(feature);};
 const canViewHomeModule=(user:User|undefined,module:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>item.startsWith('HOME_'));return configured.length?configured.includes(module):(defaultHomeModulesByRole[user.role]??[]).includes(module);};
@@ -1128,7 +1128,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     try {
       const values = await resetForm.validateFields();
       await api(`/admin/members/${resetting!.id}/reset-password`, { method: "POST", body: JSON.stringify(values) });
-      msg.success("密码已重置，成员下次登录后需修改密码");
+      msg.success("密码已重置，成员可直接使用新密码登录");
       setResetting(undefined); resetForm.resetFields();
     } catch (error) {
       msg.error(error instanceof Error&&error.message.includes('FORBIDDEN')?'只能重置本组业务专员的密码':'密码重置失败，请检查密码后重试');
@@ -1389,7 +1389,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </Form>
       </Modal>
       <Modal title={`重置密码·${resetting?.name ?? ""}`} open={!!resetting} onCancel={() => setResetting(undefined)} onOk={resetPassword} okText="确认重置">
-        <Typography.Paragraph type="secondary">{data.user?.role==='MANAGER'?'仅可重置本组业务专员的密码。':'重置后成员下次登录需要修改密码。'}</Typography.Paragraph><Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
+        <Typography.Paragraph type="secondary">{data.user?.role==='MANAGER'?'仅可重置本组业务专员的密码。':'重置后成员可直接使用新密码登录。'}</Typography.Paragraph><Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
       </Modal>
       <Modal title={`编辑成员·${editing?.name ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={saveEdit} okText="保存修改">
         <Form form={editForm} layout="vertical">
@@ -1421,7 +1421,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         ]}/>
       </Modal>
       <Modal title={batchRole=== 'MANAGER'?'批量设置组长模块':'批量设置组员模块'} open={!!batchRole} onCancel={()=>{if(!batchSaving){setBatchRole(undefined);setBatchMemberIds([]);}}} onOk={()=>void saveBatchPermissions()} okText="覆盖并保存" confirmLoading={batchSaving} cancelButtonProps={{disabled:batchSaving}}>
-        <Typography.Paragraph type="secondary">将覆盖当前筛选条件下的 <b>{batchMemberIds.length}</b> 名{batchRole==='MANAGER'?'组长':'组员'}配置。日报是核心工作动作，会始终保留。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">将覆盖当前筛选条件下的 <b>{batchMemberIds.length}</b> 名{batchRole==='MANAGER'?'组长':'组员'}配置。工作台首页与每日数据填报／核验是固定核心模块，其余功能可独立开关。</Typography.Paragraph>
         <Form form={batchForm} layout="vertical">
           <Form.Item label={batchRole==='MANAGER'?'组长可查看功能板块':'组员可查看功能板块'} name="pagePermissions" rules={[{required:true,message:'请至少选择一个板块'}]}>
             <Select mode="multiple" options={batchRole==='MANAGER'?managerFeatureOptions:operatorFeatureOptions}/>
@@ -2002,7 +2002,12 @@ export default function App() {
     () => data.user?.role==='MANAGER' ? [
       { key: "/", icon: <DashboardOutlined />, label: "工作台" },
       { key: "/daily-reports", icon: <MessageOutlined />, label: "每日核验" },
-      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" },{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
+      ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
+      ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: "学习地图" }]:[]),
+      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
+      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" }]:[]),
+      ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
+      ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
     ] : [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
@@ -2013,7 +2018,7 @@ export default function App() {
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
-            ...(canViewFeature(data.user,'TEAM')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
+            ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
             ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
             ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
           ]
@@ -2024,7 +2029,8 @@ export default function App() {
     ],
     [isAdmin, data.user?.role, data.user?.permissions],
   );
-  const mobilePrimaryKeys=data.user?.role==='MANAGER'?['/','/daily-reports','/team']:['/','/daily-reports','/tasks'];
+  const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(key=>menu.some(item=>item.key===key));
+  const mobilePrimaryKeys=data.user?.role==='MANAGER'?['/','/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]:['/','/daily-reports','/tasks'];
   const mobilePrimaryMenu=mobilePrimaryKeys.map(key=>menu.find(item=>item.key===key)).filter((item):item is NonNullable<typeof item>=>Boolean(item));
   const mobileMoreMenu=menu.filter(item=>!mobilePrimaryKeys.includes(item.key));
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
@@ -2122,7 +2128,7 @@ export default function App() {
             <Route path="/tasks" element={canViewFeature(data.user,'TASKS')?<TasksPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/daily-reports" element={<DailyReportsPageV2 data={data}/>} />
             <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
-            <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'TEAM')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route path="/sales-forecast" element={data.user?.role==='SUPER_ADMIN'?<SalesForecastPage/>:<Navigate to="/" replace/>}/>
