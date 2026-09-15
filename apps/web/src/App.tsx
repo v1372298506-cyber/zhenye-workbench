@@ -214,8 +214,11 @@ function useWorkspace() {
     if(isInitialLoad)setLoading(true);
     setError("");
     try {
-      const [u, a, g, m, t, ms, ts, bs, oa] = await Promise.all([
-        api<User>("/me"),
+      // 身份核验是唯一能阻止进入工作台的初始化请求。其余配置或 CRM
+      // 相关请求短暂失败时，仍应先让已验证的账号进入，避免误报“账号未加入”。
+      const u=await api<User>("/me");
+      setUser(u);
+      const [a, g, m, t, ms, ts, bs, oa] = await Promise.allSettled([
         api<WorkApp[]>("/apps"),
         api<Goal[]>("/goals?month=all"),
         api<Metric[]>("/metric-definitions"),
@@ -225,15 +228,14 @@ function useWorkspace() {
         api<BattleStep[]>("/battle-steps"),
         api<DailyAccount[]>("/operating-accounts"),
       ]);
-      setUser(u);
-      setApps(a);
-      setGoals(g);
-      setMetrics(m);
-      setTasks(t);
-      setMembers(ms);
-      setTeams(ts);
-      setBattleSteps(bs);
-      setOperatingAccounts(oa);
+      if(a.status==='fulfilled')setApps(a.value);
+      if(g.status==='fulfilled')setGoals(g.value);
+      if(m.status==='fulfilled')setMetrics(m.value);
+      if(t.status==='fulfilled')setTasks(t.value);
+      if(ms.status==='fulfilled')setMembers(ms.value);
+      if(ts.status==='fulfilled')setTeams(ts.value);
+      if(bs.status==='fulfilled')setBattleSteps(bs.value);
+      if(oa.status==='fulfilled')setOperatingAccounts(oa.value);
       if(!isInitialLoad)void refreshLive(u.role);
     } catch {
       if(isInitialLoad)setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");

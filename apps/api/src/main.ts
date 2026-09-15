@@ -353,7 +353,7 @@ class ApiController {
   }
   @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
     const actor=currentUser(id);const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
-    if (!member) return { error:'NOT_FOUND' };if(!isAdmin(actor)&&!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};if(isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'}; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,true); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name,editorRole:actor.role}); return { success:true };
+    if (!member) return { error:'NOT_FOUND' };if(!isAdmin(actor)&&!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};if(isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'}; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,false); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name,editorRole:actor.role}); return { success:true };
   }
   @Post('admin/metric-definitions') async createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
