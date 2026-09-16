@@ -24,9 +24,9 @@ function PaceBar({ progress, timePercent, color }: { progress: Progress; timePer
   </div>;
 }
 
-export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, members, effectiveness, loading, onSaved }: {
+export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, members, effectiveness, loading, editable=true, onSaved }: {
   month: string; teamId: string; teamName: string; summary?: Summary; goals: Goal[]; members: User[]; effectiveness?: Effectiveness; loading: boolean;
-  onSaved: () => Promise<unknown>;
+  editable?: boolean; onSaved: () => Promise<unknown>;
 }) {
   const pace = monthPace(month);
   const periodGoals = goals.filter((goal) => goal.month === month);
@@ -60,6 +60,6 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
     </div>
     <div className="goal-board-note">虚线标记时间进度，领先/落后按完成率与时间进度相差超过 5 个百分点判断；月底按实际值验收。未设置目标或数据异常不判落后。团队目标与成员目标合计独立展示，不相加。</div>
     <CrmDataStatus data={periodSummary}/>
-    <MemberProgressPanel month={month} teamId={teamId} members={members} goals={goals} onSaved={onSaved}/>
+    <MemberProgressPanel month={month} teamId={teamId} members={members} goals={goals} editable={editable} onSaved={onSaved}/>
   </section>;
 }

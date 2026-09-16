@@ -25,6 +25,7 @@ import { newcomerStatus, onboardingLeadTarget } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
 import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope';
 import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
+import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -35,8 +36,6 @@ const scopedTeamIds = (actor:any) => new Set(teamsForActor(actor).map(team=>team
 const canAccessTeamScope = (actor:any,teamId:string|null|undefined) => canAccessTeam(actor,teamId,store.teams);
 const canAccessMemberScope = (actor:any,member:any) => canAccessMember(actor,member,store.teams);
 const isBrandScopedAdmin = (actor:any) => isBrandAdmin(actor);
-const configurablePermissionCodes=new Set(['APPS','LEARNING','TASKS','TEAM','FOLLOW_UPS','METRICS','DATA_CENTER','HOME_TEAM_PROGRESS','HOME_ALERTS','HOME_REPORTS','HOME_PERSONAL','HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL_GOALS','HOME_PERSONAL_SALES']);
-const normalizedPermissions=(role:Role,value:unknown)=>['MANAGER','OPERATOR'].includes(role)&&Array.isArray(value)?[...new Set(value.map(String).filter(code=>configurablePermissionCodes.has(code)))]:[];
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=false) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
@@ -352,8 +351,7 @@ class ApiController {
     const members=store.members.filter(member=>memberIds.includes(member.id));
     if(members.length!==memberIds.length||members.some(member=>member.role!==role)||members.some(member=>!canAccessMemberScope(actor,member)))return {error:'INVALID_BATCH_MEMBERS'};
     const permissions=normalizedPermissions(role,body.permissions);
-    const requiredHome=role==='MANAGER'?'HOME_':'HOME_PERSONAL_';
-    if(!permissions.some(code=>code.startsWith(requiredHome)))return {error:'HOME_MODULE_REQUIRED'};
+    if(!hasRequiredHomeModule(role,permissions))return {error:'HOME_MODULE_REQUIRED'};
     for(const member of members)member.permissions=permissions;
     await store.save();
     await this.audit(id,'MEMBER_BATCH_PERMISSION_UPDATE','MEMBER_BATCH',role,{role,memberIds,permissions});
