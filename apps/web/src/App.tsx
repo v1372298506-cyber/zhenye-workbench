@@ -411,8 +411,11 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
   const activeFollowUpDimension=followUpOpen?.followUp?.dimension??followUpOpen?.alert?.dimension;
-  const openFollowUp=(row:ManagerDashboard['rows'][number])=>{const existing=row.followUps.find((item)=>item.status!=='GREEN');const alert=existing?row.alerts.find((item)=>item.dimension===existing.dimension):row.alerts[0];if(!existing&&!alert)return;setFollowUpOpen({row,alert,followUp:existing});followUpForm.setFieldsValue({dimension:existing?.dimension??alert?.dimension,targetValue:existing?.targetValue??alert?.suggestedTarget,dueAt:existing?dayjs(existing.dueAt):dayjs().add(1,'day').hour(18).minute(0).second(0),...parseFollowUpNote(existing?.note??alert?.reason??''),evidenceUrl:existing?.evidenceUrl??''});};
-  const saveFollowUp=async()=>{if(!followUpOpen)return;const values=await followUpForm.validateFields();setFollowUpSaving(true);try{const path=followUpOpen.followUp?`/management-follow-ups/${followUpOpen.followUp.id}`:'/management-follow-ups';await api(path,{method:followUpOpen.followUp?'PATCH':'POST',body:JSON.stringify({...values,note:structuredFollowUpNote(values.problemSummary,values.agreedAction,values.memberCommitment),memberId:followUpOpen.row.memberId,alertStateId:followUpOpen.alert?.alertStateId,dueAt:values.dueAt.toISOString()})});message.success(followUpOpen.followUp?'跟进目标已更新':'异常已转为管理工单');setFollowUpOpen(undefined);const result=await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`);setManagerDashboard(result);}catch{message.error('保存失败，请检查内容后重试');}finally{setFollowUpSaving(false);}};
+  const activeFollowUpBaseline=followUpOpen?.followUp?.baselineValue??followUpOpen?.alert?.currentValue??0;
+  const activeFollowUpMinimum=activeFollowUpDimension==='SPEECH_QUALITY'?Math.round((activeFollowUpBaseline+.01)*100)/100:Math.floor(activeFollowUpBaseline)+1;
+  const activeFollowUpUnit=activeFollowUpDimension==='SPEECH_QUALITY'?'%':activeFollowUpDimension==='ACCOUNT_COUNT'?'个':'次';
+  const openFollowUp=(row:ManagerDashboard['rows'][number])=>{const existing=row.followUps.find((item)=>item.status!=='GREEN');const alert=existing?row.alerts.find((item)=>item.dimension===existing.dimension):row.alerts[0];if(!existing&&!alert)return;const dimension=existing?.dimension??alert?.dimension,baseline=existing?.baselineValue??alert?.currentValue??0,minimum=dimension==='SPEECH_QUALITY'?Math.round((baseline+.01)*100)/100:Math.floor(baseline)+1;setFollowUpOpen({row,alert,followUp:existing});followUpForm.setFieldsValue({dimension,targetValue:Math.max(existing?.targetValue??0,alert?.suggestedTarget??0,minimum),dueAt:existing?dayjs(existing.dueAt):dayjs().add(1,'day').hour(18).minute(0).second(0),...parseFollowUpNote(existing?.note??alert?.reason??''),evidenceUrl:existing?.evidenceUrl??''});};
+  const saveFollowUp=async()=>{if(!followUpOpen)return;const values=await followUpForm.validateFields();if(Number(values.targetValue)<activeFollowUpMinimum){const text=`目标需高于当前${activeFollowUpBaseline}${activeFollowUpUnit}，最低为 ${activeFollowUpMinimum}${activeFollowUpUnit}`;followUpForm.setFields([{name:'targetValue',errors:[text]}]);message.error(text);return;}setFollowUpSaving(true);try{const path=followUpOpen.followUp?`/management-follow-ups/${followUpOpen.followUp.id}`:'/management-follow-ups';await api(path,{method:followUpOpen.followUp?'PATCH':'POST',body:JSON.stringify({...values,note:structuredFollowUpNote(values.problemSummary,values.agreedAction,values.memberCommitment),memberId:followUpOpen.row.memberId,alertStateId:followUpOpen.alert?.alertStateId,dueAt:values.dueAt.toISOString()})});message.success(followUpOpen.followUp?'跟进目标已更新':'管理跟进已建立，组员已在通知中心收到提醒');setFollowUpOpen(undefined);const result=await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`);setManagerDashboard(result);await data.refreshLive();}catch(error){const code=error instanceof Error?error.message:'';message.error(code==='NO_ACTIVE_ALERT'?'当前异常已变化，请刷新看板后重新建立跟进':code==='ACTIVE_FOLLOW_UP_EXISTS'?'该成员此维度已有未完成的跟进，请先更新原工单':code==='INVALID_FOLLOW_UP'?`目标需高于当前${activeFollowUpBaseline}${activeFollowUpUnit}`:'保存失败，请稍后重试');}finally{setFollowUpSaving(false);}};
   const uploadFollowUpEvidence=async(file:File)=>{setEvidenceUploading(true);try{const result=await uploadEvidence(file);followUpForm.setFieldValue('evidenceUrl',result.url);message.success('证据已安全上传');}finally{setEvidenceUploading(false);}};
   const saveAlertAction=async()=>{if(!alertAction)return;try{const values=await alertActionForm.validateFields();await api(`/management-alert-states/${alertAction.alert.alertStateId}/action`,{method:'PATCH',body:JSON.stringify({...values,snoozedUntil:values.snoozedUntil?.format('YYYY-MM-DD')})});message.success(values.disposition==='IGNORED'?'已忽略本次异常':'已暂缓跟进');setAlertAction(undefined);setManagerDashboard(await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`));}catch{message.error('处理失败，请稍后重试');}};
   const saveBrandGoals=async()=>{try{const values=await brandGoalForm.validateFields();await api('/admin/brand-goals/batch',{method:'POST',body:JSON.stringify({month:brandRange[0].format('YYYY-MM'),brand,goals:[{metricCode:'valid_leads',target:values.valid_leads},{metricCode:'dispatch_customers',target:values.dispatch_customers},{metricCode:'gmv',target:values.gmv}]})});setBrandGoalOpen(false);message.success('渠道目标已保存');const result=await api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${brandRange[0].format('YYYY-MM-DD')}&endDate=${brandRange[1].format('YYYY-MM-DD')}`);setBrandSummary(result);}catch{message.error('目标保存失败，请稍后重试');}};
@@ -2026,39 +2029,15 @@ function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {
   );
 }
 
-function NotificationCenter({user,teams,onChanged}:{user:User;teams:Team[];onChanged:()=>Promise<void>}) {
-  const [open,setOpen]=useState(false);
-  const [requests,setRequests]=useState<LeaveRequest[]>([]);
-  const [loading,setLoading]=useState(false);
-  const [processingId,setProcessingId]=useState<string>();
-  const canReview=isAdminRole(user.role);
-  const pendingCount=requests.filter((request)=>request.status==='PENDING').length;
-  const load=async()=>{setLoading(true);try{setRequests(await api<LeaveRequest[]>(`/admin/leave-requests${canReview?'?status=PENDING':''}`));}catch{setRequests([]);}finally{setLoading(false);}};
+type NotificationItem={id:string;kind:'LEAVE_REQUEST'|'MANAGEMENT_FOLLOW_UP'|'FOLLOW_UP_SUBMISSION';createdAt:string;pending:boolean;title:string;detail:string;status:string;leaveRequestId?:string;memberName?:string;followUpId?:string;actionPath?:string};
+function NotificationCenter({user,onChanged}:{user:User;onChanged:()=>Promise<void>}) {
+  const nav=useNavigate();const [open,setOpen]=useState(false);const [items,setItems]=useState<NotificationItem[]>([]);const [loading,setLoading]=useState(false);const [processingId,setProcessingId]=useState<string>();const canReview=isAdminRole(user.role);const pendingCount=items.filter(item=>item.pending).length;
+  const load=async()=>{setLoading(true);try{setItems((await api<{items:NotificationItem[]}>('/notifications')).items);}catch{setItems([]);}finally{setLoading(false);}};
   useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),60_000);return()=>window.clearInterval(timer);},[user.id]);
-  const review=async(request:LeaveRequest,decision:'APPROVE'|'REJECT')=>{
-    setProcessingId(request.id);
-    try{
-      await api(`/admin/leave-requests/${request.id}`,{method:'PATCH',body:JSON.stringify({decision})});
-      message.success(decision==='APPROVE'?`${request.memberName} 已确认离职`:`已驳回 ${request.memberName} 的离职申请`);
-      await Promise.all([load(),onChanged()]);
-    }catch{message.error('审批未完成，请稍后重试');}
-    finally{setProcessingId(undefined);}
-  };
-  return <>
-    <Badge dot={pendingCount>0} offset={[-2,4]}>
-      <Button type="text" className="notification-entry" aria-label="打开通知中心" title={pendingCount?`有 ${pendingCount} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/>
-    </Badge>
-    <Drawer className="notification-drawer" title={<Space size={10}><MailOutlined/><span>通知中心</span>{pendingCount>0&&<Tag color="red">{pendingCount} 条待处理</Tag>}</Space>} placement="right" width={440} open={open} onClose={()=>setOpen(false)}>
-      <Typography.Paragraph type="secondary">{canReview?'待审批事项会在右上角显示红点；审批完成后自动移出待处理列表。':'这里同步展示本组成员的离职审批进度；待超管审批的申请会在右上角显示红点。'} 后续全员公告也会统一进入这里。</Typography.Paragraph>
-      <Spin spinning={loading}>
-        {requests.length?<Space direction="vertical" size={12} style={{width:'100%'}}>{requests.map(request=>{const pending=request.status==='PENDING',statusLabel=pending?'待超管审批':request.status==='APPROVED'?'已确认离职':'已驳回';const statusColor=pending?'orange':request.status==='APPROVED'?'red':'green';return <Card className="notification-card" size="small" key={request.id} title={<Space><Tag color="orange">离职审批</Tag><b>{request.memberName}</b></Space>} extra={<Tag color={statusColor}>{statusLabel}</Tag>}>
-          <Typography.Paragraph style={{marginBottom:8}}>{request.memberName}（{request.memberUsername}）申请离职，所属团队为 <b>{teams.find(team=>team.id===request.teamId)?.name??'未归属团队'}</b>。</Typography.Paragraph>
-          <Typography.Text type="secondary">申请组长：{request.requesterName} · 企业微信离职日期：{dayjs(request.leaveDate).format('YYYY年M月D日')}<br/>提交于：{dayjs(request.submittedAt).format('M月D日 HH:mm')}{request.reviewedAt&&<><br/>处理于：{dayjs(request.reviewedAt).format('M月D日 HH:mm')}{request.reviewerName?` · ${request.reviewerName}`:''}</>}{request.reviewNote&&<><br/>审批说明：{request.reviewNote}</>}</Typography.Text>
-          {canReview&&pending&&<Flex justify="end" gap={8} style={{marginTop:14}}><Button size="small" loading={processingId===request.id} onClick={()=>void review(request,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={processingId===request.id} onClick={()=>void review(request,'APPROVE')}>批准离职</Button></Flex>}
-        </Card>})}</Space>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={canReview?'暂无待处理通知':'本组暂无离职审批通知'}><Typography.Text type="secondary">全员公告发布后也会在这里提醒。</Typography.Text></Empty>}
-      </Spin>
-    </Drawer>
-  </>;
+  const review=async(item:NotificationItem,decision:'APPROVE'|'REJECT')=>{if(!item.leaveRequestId)return;setProcessingId(item.id);try{await api(`/admin/leave-requests/${item.leaveRequestId}`,{method:'PATCH',body:JSON.stringify({decision})});message.success(decision==='APPROVE'?`${item.memberName??'成员'} 已确认离职`:'已驳回离职申请');await Promise.all([load(),onChanged()]);}catch{message.error('审批未完成，请稍后重试');}finally{setProcessingId(undefined);}};
+  const label=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'离职审批':item.kind==='FOLLOW_UP_SUBMISSION'?'跟进验收':'管理跟进';
+  const color=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'orange':item.status==='RED'?'red':item.kind==='FOLLOW_UP_SUBMISSION'?'blue':'purple';
+  return <><Badge dot={pendingCount>0} offset={[-2,4]}><Button type="text" className="notification-entry" aria-label="打开通知中心" title={pendingCount?`有 ${pendingCount} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/></Badge><Drawer className="notification-drawer" title={<Space size={10}><MailOutlined/><span>通知中心</span>{pendingCount>0&&<Tag color="red">{pendingCount} 条待处理</Tag>}</Space>} placement="right" width={440} open={open} onClose={()=>setOpen(false)}><Typography.Paragraph type="secondary">管理跟进、跟进验收和离职审批都会在这里提醒；未完成的跟进会保留红点，直到达标闭环。</Typography.Paragraph><Spin spinning={loading}>{items.length?<Space direction="vertical" size={12} style={{width:'100%'}}>{items.map(item=><Card className="notification-card" size="small" key={item.id} title={<Space><Tag color={color(item)}>{label(item)}</Tag><b>{item.title}</b></Space>} extra={<Tag color={item.status==='RED'?'red':item.pending?'orange':'green'}>{item.status==='RED'?'已逾期':item.pending?'待处理':'已完成'}</Tag>}><Typography.Paragraph style={{marginBottom:8}}>{item.detail}</Typography.Paragraph><Typography.Text type="secondary">{dayjs(item.createdAt).format('M月D日 HH:mm')}</Typography.Text>{item.kind==='LEAVE_REQUEST'&&canReview&&item.pending?<Flex justify="end" gap={8} style={{marginTop:14}}><Button size="small" loading={processingId===item.id} onClick={()=>void review(item,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={processingId===item.id} onClick={()=>void review(item,'APPROVE')}>批准离职</Button></Flex>:item.actionPath&&<Flex justify="end" style={{marginTop:14}}><Button size="small" type="primary" onClick={()=>{setOpen(false);nav(item.actionPath!);}}>查看并执行</Button></Flex>}</Card>)}</Space>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知"><Typography.Text type="secondary">新的管理跟进和审批事项会显示在这里。</Typography.Text></Empty>}</Spin></Drawer></>;
 }
 
 export default function App() {
@@ -2144,7 +2123,7 @@ export default function App() {
         </div>
         <Space className="user-actions" size={12}>
           {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR'||isAdminRole(data.user!.role))&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
-          {(data.user!.role==='MANAGER'||isAdminRole(data.user!.role))&&<NotificationCenter user={data.user!} teams={data.teams} onChanged={data.refreshDirectory}/>}
+          <NotificationCenter user={data.user!} onChanged={data.refreshDirectory}/>
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
