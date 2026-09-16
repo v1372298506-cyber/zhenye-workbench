@@ -27,6 +27,9 @@ export class WorkbenchStore {
   private readonly file=process.env.DATA_FILE??resolve(process.cwd(),'../../data/workbench.json');
   private readonly prisma=new PrismaClient();
   private data:StoreData;
+  // 配置类数据仍保留内存镜像，但写入必须按调用顺序串行化；否则多人同时
+  // 操作时，较早取得的全量快照可能在较晚请求之后落库并覆盖新数据。
+  private saveQueue:Promise<void>=Promise.resolve();
   constructor(){this.data=this.loadFile();}
   get apps(){return this.data.apps;} get tasks(){return this.data.tasks;} get teams(){return this.data.teams;}
   get members(){return this.data.members;} get leaveRequests(){return this.data.leaveRequests;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get brandGoals(){return this.data.brandGoals;} get dailyGoals(){return this.data.dailyGoals;} get dailyReports(){return this.data.dailyReports;} get battleSteps(){return this.data.battleSteps;} get learningModules(){return this.data.learningModules;} get learningProgress(){return this.data.learningProgress;}
@@ -39,8 +42,10 @@ export class WorkbenchStore {
   }
   async save(){
     const snapshot=clone(this.data);
-    if(process.env.NODE_ENV!=='test')await this.persistDatabase(snapshot);
-    this.writeRecoveryFile();
+    const persist=async()=>{if(process.env.NODE_ENV!=='test')await this.persistDatabase(snapshot);this.writeRecoveryFile();};
+    const queued=this.saveQueue.then(persist,persist);
+    this.saveQueue=queued.catch(()=>undefined);
+    await queued;
   }
   async disconnect(){await this.prisma.$disconnect();}
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
@@ -53,6 +58,27 @@ export class WorkbenchStore {
   async upsertLearningSubmission(input:{id:string;userId:string;moduleId:string;teamId:string;answer:string}){return this.prisma.learningSubmission.upsert({where:{userId_moduleId:{userId:input.userId,moduleId:input.moduleId}},create:input,update:{answer:input.answer,status:'SUBMITTED',reviewerId:null,feedback:null,submittedAt:new Date(),reviewedAt:null}});}
   async reviewLearningSubmission(id:string,input:{status:string;reviewerId:string;feedback:string}){return this.prisma.learningSubmission.update({where:{id},data:{...input,reviewedAt:new Date()}});}
   async operatingAccounts(userIds:string[]){return this.prisma.operatingAccount.findMany({where:{userId:{in:userIds}},orderBy:[{userId:'asc'},{createdAt:'asc'}]});}
+  async upsertDailyReport(input:StoredDailyReport){
+    const payload:any={accountCount:input.accountCount,activeAccounts:input.activeAccounts,privateMessages:input.privateMessages,accountDetails:input.accountDetails as any,evidenceUrl:input.evidenceUrl??null,evidenceNote:input.evidenceNote??null,status:input.status,reviewerId:input.reviewerId??null,reviewNote:input.reviewNote??null,reviewedAt:input.reviewedAt?new Date(input.reviewedAt):null,updatedAt:new Date(input.updatedAt)};
+    const saved=await this.prisma.dailyReport.upsert({where:{date_userId:{date:input.date,userId:input.userId}},create:{id:input.id,date:input.date,userId:input.userId,...payload,createdAt:new Date(input.createdAt)},update:payload});
+    const normalized={...saved,reviewedAt:saved.reviewedAt?.toISOString()??null,createdAt:saved.createdAt.toISOString(),updatedAt:saved.updatedAt.toISOString()} as StoredDailyReport;
+    const index=this.data.dailyReports.findIndex((item)=>item.date===normalized.date&&item.userId===normalized.userId);
+    if(index>=0)this.data.dailyReports[index]=normalized;else this.data.dailyReports.push(normalized);
+    this.writeRecoveryFile();
+    return clone(normalized);
+  }
+  async updateDailyReport(id:string,input:Partial<StoredDailyReport>){
+    const data:any={...input};
+    if(input.reviewedAt!==undefined)data.reviewedAt=input.reviewedAt?new Date(input.reviewedAt):null;
+    if(input.createdAt!==undefined)data.createdAt=new Date(input.createdAt);
+    if(input.updatedAt!==undefined)data.updatedAt=new Date(input.updatedAt);
+    const saved=await this.prisma.dailyReport.update({where:{id},data});
+    const normalized={...saved,reviewedAt:saved.reviewedAt?.toISOString()??null,createdAt:saved.createdAt.toISOString(),updatedAt:saved.updatedAt.toISOString()} as StoredDailyReport;
+    const index=this.data.dailyReports.findIndex((item)=>item.id===id);
+    if(index>=0)this.data.dailyReports[index]=normalized;
+    this.writeRecoveryFile();
+    return clone(normalized);
+  }
   async saveOperatingAccounts(userId:string,items:Array<{id?:string;account:string;profileUrl:string;platform:string;status:string}>){
     const saved=[];
     for(const item of items){

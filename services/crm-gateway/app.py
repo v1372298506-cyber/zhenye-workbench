@@ -281,7 +281,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
       FROM ods.customer_dispatch d
       INNER JOIN ods.customer c ON c.id = d.customer_id
       WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
-        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     ),
     deal_metrics AS (
       SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount,

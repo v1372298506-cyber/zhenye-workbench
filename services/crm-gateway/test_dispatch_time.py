@@ -40,11 +40,13 @@ class DispatchTimeTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_summary_uses_customer_cohort_and_customer_deduplication(self):
+    def test_summary_uses_actual_dispatch_time_and_customer_deduplication(self):
         query=SOURCE.split('dispatch_metrics AS (',1)[1].split('),',1)[0]
         query=sql_parameters(query).replace('countDistinct(d.customer_id)','count(DISTINCT d.customer_id)')
-        self.assertEqual(self.db.execute(query,self.period).fetchone()[0],1)
-        self.assertIn('c.create_time',query)
+        # 客户 1 是 8 月建档、9 月派单，必须进入 9 月派单客户；客户 5 在
+        # 9 月末派单也计入。同一客户多次派单仍只算一位。
+        self.assertEqual(self.db.execute(query,self.period).fetchone()[0],2)
+        self.assertIn('d.create_time',query)
 
     def test_projects_use_same_scope_and_first_project_in_period(self):
         scoped=SOURCE.split('), scoped_customers AS (',1)[1].split('), dispatch_rows AS (',1)[0]
@@ -53,7 +55,7 @@ class DispatchTimeTest(unittest.TestCase):
         query=sql_parameters('WITH scoped_customers AS ('+scoped+') '+rows)
         result=self.db.execute(query,self.period).fetchall()
         first={}
-        for customer,dispatch,time,item,project in sorted(result,key=lambda r:(r[2],r[1],r[3] or 0)):
+        for customer,_created,dispatch,time,item,project in sorted(result,key=lambda r:(r[3],r[2],r[4] or 0)):
             first.setdefault(customer,project or '未标记项目')
         self.assertEqual(first,{1:'鼻部',5:'未标记项目'})
         self.assertIn('argMin(project_name,tuple(dispatch_time,dispatch_id,item_id))',SOURCE)
