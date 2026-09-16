@@ -434,6 +434,25 @@ model EffectivenessSnapshot {
   @@index([memberId, date])
 }
 
+// A closed-month CRM aggregate.  This lets the member board reuse a stable
+// historical value without issuing one long CRM scan per row on every visit.
+model HistoricalDispatchValueCache {
+  id                     String   @id
+  memberId               String
+  crmEmployeeId          String
+  brand                  String
+  startDate              String
+  endDate                String
+  dispatchCustomers      Float    @default(0)
+  dealAmount             Float    @default(0)
+  dispatchCustomerValue  Float?
+  cachedAt               DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([memberId, endDate])
+  @@index([endDate])
+}
+
 model ManagementReview {
   id                String   @id
   date              String

@@ -26,6 +26,7 @@ import { normalizeUsername } from './username';
 import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope';
 import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
+import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -113,6 +114,29 @@ class ApiController {
   private readonly yesterdayLeadCompletionCache = new Map<string,{expiresAt:number;value:any}>();
   private readonly adminYesterdayBriefingCache = new Map<string,{expiresAt:number;value:any}>();
   private readonly briefingDirectionCache = new Map<string,{expiresAt:number;value:any}>();
+  private async historicalMemberDispatchValue(member:any,endDate:string,brand:string) {
+    const startDate=beijingMemberDate(member.joinedAt)??'2000-01-01';
+    const base={memberId:member.id,startDate,endDate};
+    if(endDate<startDate)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:null,cached:true,cachedAt:null};
+    if(!member.crmEmployeeId)return {...base,syncStatus:'SUCCESS' as const,warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null,cached:false,cachedAt:null};
+    const cacheId=historicalDispatchCacheId({memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate});
+    const cached=await store.historicalDispatchValueCache(cacheId);
+    if(cached)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:cached.dispatchCustomerValue,cached:true,cachedAt:cached.cachedAt.toISOString()};
+    const summary=await this.crm.summary({startDate,endDate,brand:brand as 'ZHENYAN'|'YEMEI',crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true},1,86_400_000);
+    if(summary.syncStatus!=='SUCCESS'||summary.warning)return {...base,syncStatus:'STALE' as const,warning:summary.warning??'CRM 历史数据暂时无法读取',dispatchCustomerValue:null,cached:false,cachedAt:null};
+    const dispatchCustomers=Math.max(0,Number(summary.values.dispatch_customers??0));
+    const dealAmount=Math.max(0,Number(summary.values.gmv??0));
+    const dispatchCustomerValue=historicalDispatchCustomerValue(dealAmount,dispatchCustomers);
+    const saved=await store.upsertHistoricalDispatchValueCache({id:cacheId,memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate,dispatchCustomers,dealAmount,dispatchCustomerValue});
+    return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue,cached:false,cachedAt:saved.cachedAt.toISOString()};
+  }
+  private async historicalMemberAverage(members:any[],endDate:string) {
+    const values=await mapWithCrmConcurrency(members,member=>this.historicalMemberDispatchValue(member,endDate,brandForMember(store.teams,member)),2);
+    const usable=values.filter(value=>value.dispatchCustomerValue!==null);
+    const startDate=values.map(value=>value.startDate).sort()[0]??'2000-01-01';
+    const stale=values.find(value=>value.syncStatus!=='SUCCESS');
+    return {startDate,endDate,syncStatus:stale?'STALE' as const:'SUCCESS' as const,warning:stale?.warning??null,dispatchCustomerValue:usable.length?Math.round(usable.reduce((sum,value)=>sum+Number(value.dispatchCustomerValue),0)/usable.length*100)/100:null};
+  }
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
   private forecastModel(){return this.runtimeFile(resolve(__dirname,'forecast-model.json'));}
@@ -497,19 +521,12 @@ class ApiController {
   @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
     const endDate=shiftDate(`${month}-01`,-1);
-    const team=store.teams.find(item=>item.id===actor.teamId);const brand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):team?.brand??'ZHENYAN';
-    const readValue=async(members:any[])=>{
-      const crmEmployeeIds=[...new Set(members.map(member=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-      const startDate=members.map(member=>member.joinedAt.slice(0,10)).sort()[0]??'2000-01-01';if(endDate<startDate)return {startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
-      if(!crmEmployeeIds.length)return {startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
-      try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds,bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
-      catch{return {startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
-    };
     const members=boardMembers(actor,store.members);
     const teamMembers=actor.teamId?store.members.filter(member=>member.teamId===actor.teamId&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'):members;
+    const brand=brandForMember(store.teams,members[0]??actor);
     const brandTeamIds=new Set(store.teams.filter(item=>(item.brand??'ZHENYAN')===brand).map(item=>item.id));
     const brandMembers=store.members.filter(member=>!!member.teamId&&brandTeamIds.has(member.teamId)&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN');
-    const [personal,teamAverage,brandAverage]=await Promise.all([readValue(members),readValue(teamMembers),readValue(brandMembers)]);
+    const [personal,teamAverage,brandAverage]=await Promise.all([this.historicalMemberAverage(members,endDate),this.historicalMemberAverage(teamMembers,endDate),this.historicalMemberAverage(brandMembers,endDate)]);
     return {month,...personal,benchmarks:{team:teamAverage,brand:brandAverage,brandName:brand==='YEMEI'?'野美':'帧颜'}};
   }
   @Get('metrics/historical-dispatch-values') async historicalDispatchValues(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('memberIds') requestedIds='') {
@@ -517,16 +534,9 @@ class ApiController {
     const allowed=boardMembers(actor,store.members);const requested=[...new Set(String(requestedIds).split(',').map(value=>value.trim()).filter(Boolean))];
     const members=requested.length?allowed.filter(member=>requested.includes(member.id)):allowed;
     if(requested.some(memberId=>!members.some(member=>member.id===memberId)))return {error:'OUTSIDE_TEAM'};
-    const endDate=shiftDate(`${month}-01`,-1);const team=store.teams.find(item=>item.id===actor.teamId);const brand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):team?.brand??'ZHENYAN';
-    const readMember=async(member:any)=>{
-      const startDate=member.joinedAt.slice(0,10);
-      if(endDate<startDate)return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:null};
-      if(!member.crmEmployeeId)return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null};
-      try{const history=await this.crm.deepDive({startDate,endDate,brand,crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true});const dispatchCustomers=history.dispatch_projects.reduce((sum,item)=>sum+Number(item.dispatch_customers??0),0),gmv=Number(history.gmv??0);return {memberId:member.id,startDate,endDate,syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:dispatchCustomers?Math.round(gmv/dispatchCustomers*100)/100:null};}
-      catch{return {memberId:member.id,startDate,endDate,syncStatus:'STALE',warning:'CRM 历史数据暂时无法读取',dispatchCustomerValue:null};}
-    };
-    // 限制并发，避免组长打开看板时对 CRM 形成瞬时多请求；网关仍按五分钟缓存复用结果。
-    const values:any[]=[];for(let offset=0;offset<members.length;offset+=3)values.push(...await Promise.all(members.slice(offset,offset+3).map(readMember)));
+    const endDate=shiftDate(`${month}-01`,-1);
+    // 首次仅以轻量 CRM 摘要补齐，之后按成员和截止月份持久化复用；避免列表逐行深查项目明细。
+    const values=await mapWithCrmConcurrency(members,async member=>({...await this.historicalMemberDispatchValue(member,endDate,brandForMember(store.teams,member)),memberId:member.id}),2);
     return {month,endDate,values};
   }
   @Get('metrics/brand-summary') async brandSummary(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') requestedStart?:string,@Query('endDate') requestedEnd?:string) {
