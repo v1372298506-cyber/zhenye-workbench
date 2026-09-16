@@ -35,7 +35,7 @@ async def limit_crm_read_burst(request, call_next):
     finally:
         CRM_READ_SLOTS.release()
 
-ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "deal_customers", "deal_amount"}
+ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "deal_customers", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
 
 
@@ -243,7 +243,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
     if employee_ids and not channel_ids:
         return {"rows": [{
-            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0,
+            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0,
             "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0,
             "warning": "CRM员工ID尚未关联任何渠道",
         }]}
@@ -254,7 +254,7 @@ def query(body: Query, authorization: str | None = Header(default=None)):
     scoped_channel_ids = sorted(set(channel_ids).intersection(brand_ids)) if employee_ids else brand_ids
     if not scoped_channel_ids:
         return {"rows": [{
-            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0,
+            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0,
             "deal_customers": 0, "deal_amount": 0,
         }]}
     official = official_channel_summary(start, end, scoped_channel_ids)
@@ -283,6 +283,14 @@ def query(body: Query, authorization: str | None = Header(default=None)):
       WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
         AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     ),
+    new_customer_dispatch_metrics AS (
+      SELECT countDistinct(d.customer_id) AS new_customer_dispatch_customers
+      FROM ods.customer_dispatch d
+      INNER JOIN ods.customer c ON c.id = d.customer_id
+      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
+        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
+        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
+    ),
     deal_metrics AS (
       SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount,
         countDistinct(d.id) AS deal_orders,
@@ -294,19 +302,20 @@ def query(body: Query, authorization: str | None = Header(default=None)):
         AND c.del_flag = 0 AND c.customer_type != 6 AND __CUSTOMER_CHANNEL_FILTER__
         AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
     )
-    SELECT total_customers, valid_customers, dispatch_customers, deal_customers, deal_amount, deal_orders, dispatch_deal_customers
-    FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN deal_metrics
+    SELECT total_customers, valid_customers, dispatch_customers, new_customer_dispatch_customers, deal_customers, deal_amount, deal_orders, dispatch_deal_customers
+    FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN new_customer_dispatch_metrics CROSS JOIN deal_metrics
     """.replace("__CHANNEL_FILTER__", channel_filter).replace("__CUSTOMER_CHANNEL_FILTER__", customer_channel_filter)
     result = clickhouse_query(sql, parameters=params)
-    row = result.first_row or (0, 0, 0, 0, 0, 0, 0)
+    row = result.first_row or (0, 0, 0, 0, 0, 0, 0, 0)
     return {"rows": [{
         "total_customers": int(official.get("numberOfCustomers") or 0) if official else int(row[0] or 0),
         "valid_customers": int(official.get("numberOfValidCustomers") or 0) if official else int(row[1] or 0),
         "dispatch_customers": int(official.get("numberOfCustomersDispatched") or 0) if official else int(row[2] or 0),
-        "deal_customers": int(row[3] or 0),
-        "deal_amount": float(official.get("amountOfOrdersCreated") or 0) if official else float(row[4] or 0),
-        "deal_orders": int(row[5] or 0),
-        "dispatch_deal_customers": int(row[6] or 0),
+        "new_customer_dispatch_customers": int(row[3] or 0),
+        "deal_customers": int(row[4] or 0),
+        "deal_amount": float(official.get("amountOfOrdersCreated") or 0) if official else float(row[5] or 0),
+        "deal_orders": int(row[6] or 0),
+        "dispatch_deal_customers": int(row[7] or 0),
     }]}
 
 

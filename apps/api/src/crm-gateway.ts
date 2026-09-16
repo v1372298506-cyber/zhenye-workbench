@@ -24,7 +24,7 @@ export function buildGatewayQuery(scope: GatewayScope) {
   return {
     version: '1.0',
     dimensions: [],
-    measures: ['total_customers', 'valid_customers', 'dispatch_customers', 'deal_customers', 'deal_amount'],
+    measures: ['total_customers', 'valid_customers', 'dispatch_customers', 'new_customer_dispatch_customers', 'deal_customers', 'deal_amount'],
     filters,
     limit: 1,
   };
@@ -61,7 +61,7 @@ export class CrmGatewayClient {
     const key = JSON.stringify(scope);
     if (mode !== 'gateway') return this.mock(period, mockSeed);
     if (scope.bindingRequired && !scope.crmEmployeeIds?.length) {
-      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{ total_customers:0, valid_leads:0, dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
+      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{ total_customers:0, valid_leads:0, dispatch_customers:0, new_customer_dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
     }
 
     const url = process.env.CRM_GATEWAY_URL;
@@ -93,6 +93,7 @@ export class CrmGatewayClient {
           total_customers: total,
           valid_leads: valid,
           dispatch_customers: dispatched,
+          new_customer_dispatch_customers: toNumber(row.new_customer_dispatch_customers),
           valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
           dispatch_rate: total ? Math.round(dispatched / total * 10_000) / 100 : 0,
           deal_customers: toNumber(row.deal_customers),

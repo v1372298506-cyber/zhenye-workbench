@@ -5,7 +5,7 @@ describe('CRM gateway adapter', () => {
   it('uses only whitelisted semantic measures', () => {
     expect(buildGatewayQuery({ month:'2026-08', crmEmployeeIds:['1836329200961851392'] })).toEqual({
       version:'1.0', dimensions:[],
-      measures:['total_customers','valid_customers','dispatch_customers','deal_customers','deal_amount'],
+      measures:['total_customers','valid_customers','dispatch_customers','new_customer_dispatch_customers','deal_customers','deal_amount'],
       filters:[{field:'month',op:'eq',value:'2026-08'},{field:'crm_employee_ids',op:'eq',value:'1836329200961851392'}],
       limit:1,
     });
@@ -26,12 +26,12 @@ describe('CRM gateway adapter', () => {
   it('shares and caches concurrent CRM summary reads for five minutes', async () => {
     const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
     process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
-    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({rows:[{total_customers:8,valid_customers:6,dispatch_customers:4,deal_customers:1,deal_amount:1200}]})});
+    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({rows:[{total_customers:8,valid_customers:6,dispatch_customers:4,new_customer_dispatch_customers:2,deal_customers:1,deal_amount:1200}]})});
     globalThis.fetch=fetchMock as unknown as typeof fetch;
     try {
       const client=new CrmGatewayClient(),scope={month:'2026-08'};
       const [first,second]=await Promise.all([client.summary(scope),client.summary(scope)]);
-      expect(first.values.total_customers).toBe(8);expect(second.values.total_customers).toBe(8);expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(first.values.total_customers).toBe(8);expect(first.values.new_customer_dispatch_customers).toBe(2);expect(second.values.total_customers).toBe(8);expect(fetchMock).toHaveBeenCalledTimes(1);
       await client.summary(scope);expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.fetch=originalFetch;
