@@ -32,7 +32,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
   const periodGoals = goals.filter((goal) => goal.month === month);
   const teamGoals = periodGoals.filter((goal) => goal.scope === 'TEAM' && goal.teamId === teamId);
   const periodSummary = summary?.month === month ? summary : undefined;
-  const operators = members.filter((member) => member.teamId === teamId && member.role !== 'SUPER_ADMIN' && memberInMonth(member,month));
+  const operators = members.filter((member) => member.teamId === teamId && member.active && member.employmentStatus !== 'LEFT' && member.role !== 'SUPER_ADMIN' && memberInMonth(member,month));
   const targetEligibleOperators=operators.filter((member)=>memberDate(member.joinedAt)?.slice(0,7)!==month);
   const totals = metrics.map((metric) => {
     const progress = goalProgress(periodSummary?.values[metric.code], teamGoals.find((goal) => goal.metricCode === metric.code)?.target, pace.percent, periodSummary?.syncStatus === 'SUCCESS');
@@ -45,7 +45,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
 
   return <section className="team-goals-board">
     <div className="goal-month-strip">
-      <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>统计期内成员的实际业绩均计入；当月入职成员的个人目标不纳入团队目标合计。</p></div>
+      <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>仅统计当前在职且启用成员；当月入职成员的个人目标不纳入团队目标合计。</p></div>
       <div className="goal-calendar-pace"><span>本月时间进度 <b>{percent(pace.percent)}</b></span><div className="goal-calendar-track"><span style={{ width: `${pace.percent}%` }} /></div><small>已过 {pace.elapsed} / {pace.days} 天 · 剩余 {pace.remaining} 天（北京时间）</small></div>
     </div>
     <div className="team-goal-cards">

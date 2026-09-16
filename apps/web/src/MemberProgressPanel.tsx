@@ -29,7 +29,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const [memberHistoricalValues,setMemberHistoricalValues]=useState<Record<string,MemberHistoricalDispatchValue>>({});const [memberHistoricalLoading,setMemberHistoricalLoading]=useState(false);
   const [query,setQuery]=useState('');const [filter,setFilter]=useState('ALL');const [open,setOpen]=useState(false);const [saving,setSaving]=useState(false);
   const [form]=Form.useForm();const [msg,context]=message.useMessage();
-  const operators=members.filter(m=>(m.teamId??'')===teamId&&m.role!=='SUPER_ADMIN'&&memberInPeriod(m,range[0],range[1]));
+  const operators=members.filter(m=>(m.teamId??'')===teamId&&m.active&&m.employmentStatus!=='LEFT'&&m.role!=='SUPER_ADMIN'&&memberInPeriod(m,range[0],range[1]));
   const operatorIds=operators.map(member=>member.id).sort().join(',');
   useEffect(()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]),[month]);
   useEffect(()=>{let live=true;setBusy(true);setError('');setResult(undefined);
@@ -90,7 +90,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <div className="member-goals-heading"><div><span className="goal-section-kicker">TEAM TARGET OVERVIEW</span><h3>团队目标总览 <small>{operators.length} 人</small></h3><p>{isMonth?'整月实际 / 月目标，按北京时间判断进度。当月入职成员的实际业绩会计入，个人目标不纳入团队目标合计。':'当前展示所选日期的实际数据，不与整月目标比较。'}</p></div>{editable&&<Button type="primary" onClick={()=>startEdit()} disabled={!targetEligibleOperators.length}>设置组员目标</Button>}</div>
       <div className="member-period-toolbar"><Space wrap><Button onClick={()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')])}>所选月份</Button><Button onClick={()=>setRange([today().format('YYYY-MM-DD'),today().format('YYYY-MM-DD')])}>今天</Button><Button onClick={()=>setRange([today().subtract(1,'day').format('YYYY-MM-DD'),today().subtract(1,'day').format('YYYY-MM-DD')])}>昨天</Button><DatePicker.RangePicker allowClear={false} format="YYYY年MM月DD日" value={[dayjs(range[0]),dayjs(range[1])]} onChange={v=>{if(v?.[0]&&v[1])setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')]);}}/></Space><Space><Input allowClear placeholder="搜索组员 / 账号" value={query} onChange={e=>setQuery(e.target.value)}/><Select style={{width:130}} value={filter} onChange={setFilter} options={[{value:'ALL',label:'全部组员'},{value:'BEHIND',label:'存在落后'},{value:'UNSET',label:'目标未齐'},{value:'DONE',label:'全部达标'},{value:'UNAVAILABLE',label:'数据待核验'}]}/></Space></div>
       <div className="member-range-totals">{metrics.map(m=><div key={m.code}><span>团队合计 · {m.name}</span><b>{fmt(current?rows.reduce((sum,r)=>sum+(r.values?.[m.code]??0),0):undefined)} <small>{m.unit}</small></b></div>)}</div>
-      <p className="goal-board-note">{range[0]} 至 {range[1]} · 汇总统计期间在组成员（含本月已离职成员）的实际业绩，不随搜索筛选变化。录入客户仅展示实际数量。{isMonth&&rows.some(row=>row.goalExcludedForNewHire)?' 本月入职成员的客资与成交已计入，个人目标不纳入团队目标合计。':''}{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
+      <p className="goal-board-note">{range[0]} 至 {range[1]} · 仅汇总当前在职且启用成员的实际业绩，不随搜索筛选变化。录入客户仅展示实际数量。{isMonth&&rows.some(row=>row.goalExcludedForNewHire)?' 本月入职成员的客资与成交已计入，个人目标不纳入团队目标合计。':''}{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
       <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {rates(totalValues)}
       {historyValueCard}

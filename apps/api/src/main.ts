@@ -53,6 +53,7 @@ const memberInPeriod = (member:any,startDate:string,endDate:string) => {
   const leftAt=beijingMemberDate(member.leftAt);
   return !!joinedAt&&joinedAt<=endDate&&(!leftAt||leftAt>=startDate);
 };
+const isCurrentTeamMember = (member:any) => member.active && member.employmentStatus !== 'LEFT';
 const mapWithCrmConcurrency = async <T,R>(items:T[],load:(item:T)=>Promise<R>,limit=3):Promise<R[]> => {
   const results:R[]=[];
   for(let index=0;index<items.length;index+=limit) results.push(...await Promise.all(items.slice(index,index+limit).map(load)));
@@ -510,7 +511,7 @@ class ApiController {
     const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
     const periodStart=`${month}-01`,periodEnd=monthEnd(month);
     let selected = user.role === 'OPERATOR' ? [user] : userId ? store.members.filter((m) => m.id === userId) : (user.role === 'MANAGER' || teamId) ? store.members.filter((m) => m.teamId === (user.role === 'MANAGER' ? user.teamId : teamId)) : [];
-    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId && memberInPeriod(m,periodStart,periodEnd) && m.role !== 'SUPER_ADMIN');
+    if (user.role === 'MANAGER') selected = selected.filter((m) => m.teamId === user.teamId && isCurrentTeamMember(m) && memberInPeriod(m,periodStart,periodEnd) && m.role !== 'SUPER_ADMIN');
     if (isBrandScopedAdmin(user)) {
       if (teamId && !canAccessTeamScope(user, teamId)) return { error: 'OUTSIDE_SCOPE' };
       selected = selected.filter((member) => member.role !== 'SUPER_ADMIN' && canAccessMemberScope(user, member) && memberInPeriod(member, periodStart, periodEnd));
@@ -591,7 +592,7 @@ class ApiController {
     if(teamId&&!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
     const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value??'')&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const members=actor.role==='OPERATOR'?[actor]:store.members.filter((member)=>member.teamId===teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
+    const members=actor.role==='OPERATOR'?[actor]:store.members.filter((member)=>member.teamId===teamId&&isCurrentTeamMember(member)&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
     const brand=brandForTeam(store.teams,teamId);
     const rows=await mapWithCrmConcurrency(members,async(member)=>{
       const result=await this.crm.summary({startDate,endDate,brand,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},4);
