@@ -1,5 +1,10 @@
 import {expect,it} from 'vitest';
-import {acquisitionDirections,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,weeklyProjectCategory,weeklyRate} from './weekly-report';
+import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,weeklyProjectCategory,weeklyRate} from './weekly-report';
+
+it('calculates weekly customer price from matching deep-dive GMV and order count',()=>{
+  expect(consistentAverageOrderValue(120000,3)).toBe(40000);
+  expect(consistentAverageOrderValue(120000,0)).toBeNull();
+});
 
 it('groups weekly dispatch projects by the agreed operating categories',()=>{
   expect(weeklyProjectCategory('胶原再生')).toBe('再生/胶原');

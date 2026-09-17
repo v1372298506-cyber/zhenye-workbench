@@ -12,6 +12,12 @@ const numeric=(value:number|undefined|null)=>Number(value??0);
 
 export const weeklyRate=(numerator:number,denominator:number)=>denominator?Math.round(numerator/denominator*10_000)/100:0;
 
+/** Customer price must always divide the GMV and order count from one CRM result. */
+export const consistentAverageOrderValue=(gmv:number|undefined|null,dealOrders:number|undefined|null)=>{
+  const amount=Number(gmv??0),orders=Number(dealOrders??0);
+  return Number.isFinite(amount)&&Number.isFinite(orders)&&orders>0?Math.round(amount/orders*100)/100:null;
+};
+
 /** Maps CRM project names to the agreed operating taxonomy without changing CRM values. */
 export function weeklyProjectCategory(name:string):ProjectCategory{
   const value=name.replace(/\s/g,'');
