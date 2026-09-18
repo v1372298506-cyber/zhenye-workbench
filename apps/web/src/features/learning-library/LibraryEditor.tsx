@@ -3,9 +3,9 @@ import { Alert, Button, Card, DatePicker, Drawer, Input, Modal, Progress, Select
 import { CloudUploadOutlined, DeleteOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
-import type { LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryResourceDetail, LibraryUploadTicket } from '../../types';
+import type { LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
 import { LibraryBodyView, LibraryMediaGallery, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, probeVideoDurationMs, readBodyObject, scopeLabels, statusColor, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, probeVideoDurationMs, readBodyObject, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -56,6 +56,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [bodyReadFailed, setBodyReadFailed] = useState('');
   const [bodyMissing, setBodyMissing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadToken, setLoadToken] = useState(0);
   const [busy, setBusy] = useState<'save' | 'submit' | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [preview, setPreview] = useState(false);
@@ -68,6 +70,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     setDetail(result);
     setCategory(result.category);
     setForm(result.form);
+    // 只能编辑的状态由服务端 canEdit 判定：不可编辑时直接进入只读的「已提交」视图，避免用户白填一屏。
+    setSubmittedStatus(result.canEdit ? undefined : result.status);
     if (fillLocal) {
       setMeta(metaOf(result));
       setSnapshot(metaOf(result));
@@ -75,15 +79,32 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     return result;
   };
 
+  /**
+   * 打开稿件准备编辑。已发布稿件先开一个待审新版本（幂等），
+   * 之后按普通草稿流程编辑、上传、提交；读者在此期间继续看到旧版本。
+   */
+  const prepareEditable = async (targetId: string) => {
+    const current = await api<LibraryResourceDetail>(`/learning-library/resources/${targetId}`);
+    if (!current.canEdit || current.status !== 'PUBLISHED') return current;
+    await api<{ id: string; version: number; status: string }>(`/learning-library/resources/${targetId}/revisions`, { method: 'POST' });
+    return api<LibraryResourceDetail>(`/learning-library/resources/${targetId}`);
+  };
+
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
     setLoading(true);
-    loadDetail(id, true)
+    setLoadError('');
+    prepareEditable(id)
       .then(async (result) => {
         if (cancelled) return;
-        // 已提交或已发布的版本不可编辑，直接进入只读的「已提交」视图，避免用户白填一屏。
-        if (result.status === 'PENDING_REVIEW' || result.status === 'PUBLISHED' || result.status === 'ARCHIVED') setSubmittedStatus(result.status);
+        setDetail(result);
+        setCategory(result.category);
+        setForm(result.form);
+        setSubmittedStatus(result.canEdit ? undefined : result.status);
+        // 本地表单以服务端当前草稿版本（改版时就是复制出来的新版本）为初值。
+        setMeta(metaOf(result));
+        setSnapshot(metaOf(result));
         if (!result.bodyUrl) {
           setBodyMissing(true);
           setBodyReadFailed('');
@@ -103,11 +124,15 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           setBodyReadFailed(libraryErrorText(error, '正文暂时无法读取，请稍后重试。'));
         }
       })
-      .catch((error: unknown) => { if (!cancelled) message.error(libraryErrorText(error, '稿件无法打开，请稍后重试。')); })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setDetail(undefined);
+        setLoadError(libraryErrorText(error, '稿件无法打开，请稍后重试。'));
+      })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
     // 只在打开一篇稿件时初始化本地表单，避免刷新媒体后覆盖正在编辑的内容。
-  }, [id]);
+  }, [id, loadToken]);
 
   const dirty = useMemo(() => metaKey(meta) !== metaKey(snapshot) || bodyText !== savedBody, [meta, snapshot, bodyText, savedBody]);
 
@@ -203,7 +228,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         await uploadBody(bodyText);
         setSavedBody(bodyText);
       }
-      const result = await loadDetail(id, false);
+      await loadDetail(id, false);
       const trimmed: Meta = { ...meta, title: meta.title.trim(), summary: meta.summary.trim() };
       setMeta(trimmed);
       setSnapshot(trimmed);
@@ -211,7 +236,6 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       setBodyReadFailed('');
       if (!silent) message.success('草稿已保存（正文保存在私有对象存储，数据库只留索引）');
       onSaved(id);
-      if (result.status !== 'DRAFT' && result.status !== 'CHANGES_REQUESTED') setSubmittedStatus(result.status);
       return true;
     } catch (error) {
       message.error(libraryErrorText(error, '保存没有成功，请稍后重试。'));
@@ -314,7 +338,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       width={920}
       maskClosable={false}
       title={<Space><span>{title}</span>{dirty && <Tag color="gold">有未保存的修改</Tag>}</Space>}
-      footer={id && !submittedStatus ? <div className="library-editor-footer">
+      footer={id && !submittedStatus && !loadError ? <div className="library-editor-footer">
         <Space>
           <Button icon={<SaveOutlined />} loading={busy === 'save'} onClick={() => void saveDraft()}>保存草稿</Button>
           <Button type="primary" icon={<SendOutlined />} loading={busy === 'submit'} onClick={() => void submit()}>提交审核</Button>
@@ -325,7 +349,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         </Space>
       </div> : undefined}
     >
-      {!id && <Card className="panel library-editor-create" bordered={false}>
+      {!id && <Card className="panel library-editor-create">
         <Alert
           type="info"
           showIcon
@@ -366,7 +390,25 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </>}
       </Card>}
 
-      {id && <Spin spinning={loading}>
+      {id && loadError && <Alert
+        type="error"
+        showIcon
+        message="稿件无法打开"
+        description={<Space direction="vertical" size={8}>
+          <span>{loadError}</span>
+          <span>已发布稿件需要先开启待审新版本才能编辑；如果这一步失败，请不要直接填写，先重试或联系超管核对稿件状态。</span>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => setLoadToken((value) => value + 1)}>重试</Button>
+        </Space>}
+      />}
+
+      {id && !loadError && <Spin spinning={loading}>
+        {detail?.status === 'PUBLISHED' && !submittedStatus && <Alert
+          className="library-editor-submitted"
+          type="info"
+          showIcon
+          message="这是对已发布稿件的改版"
+          description="已开启一个待审新版本，内容以当前已发布版本为底稿复制。提交审核并通过之前，同事看到的仍然是当前已发布版本。"
+        />}
         {bodyReadFailed && <Alert className="library-editor-body-warning" type="warning" showIcon message="正文没有读取出来" description={<Space direction="vertical" size={6}><span>{bodyReadFailed}</span><span>点「重新读取正文」会重新申请读取授权，并覆盖下面尚未保存的正文；如果仍然读不到，可以直接重填后保存。</span><Button size="small" icon={<ReloadOutlined />} loading={busy === 'save'} onClick={() => void reloadBody()}>重新读取正文</Button></Space>} />}
 
         {submittedStatus && <Alert
@@ -380,7 +422,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </Space>}
         />}
 
-        <Card className="panel library-editor-section" bordered={false} title="基本信息">
+        <Card className="panel library-editor-section" title="基本信息">
           <div className="library-editor-facts">
             <span>业务分类<Tag color="purple">{category ? categoryLabels[category] : '—'}</Tag></span>
             <span>内容形式<Tag>{form ? formLabels[form] : '—'}</Tag></span>
@@ -410,7 +452,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </div>}
         </Card>
 
-        <Card className="panel library-editor-section" bordered={false} title="正文">
+        <Card className="panel library-editor-section" title="正文">
           {bodyMissing && <Typography.Text type="secondary" className="library-editor-note">这篇稿件还没有保存过正文：直接写在下面，保存草稿或提交审核时会把正文作为对象上传到私有 OSS。</Typography.Text>}
           <Input.TextArea
             rows={12}
@@ -427,7 +469,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </div>
         </Card>
 
-        <Card className="panel library-editor-section" bordered={false} title="封面与媒体">
+        <Card className="panel library-editor-section" title="封面与媒体">
           <Alert
             className="library-editor-limits"
             type="info"
@@ -489,7 +531,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </Space>}
         />}
 
-        {preview && <Card className="panel library-editor-section library-editor-preview" bordered={false} title="预览：同事看到的样子">
+        {preview && <Card className="panel library-editor-section library-editor-preview" title="预览：同事看到的样子">
           <Space wrap size={6}>
             {category && <Tag color="purple">{categoryLabels[category]}</Tag>}
             {form && <Tag>{formLabels[form]}</Tag>}
@@ -503,8 +545,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           {detail && <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={() => void loadDetail(id, false)} />}
         </Card>}
 
-        {!submittedStatus && <Card className="panel library-editor-section" bordered={false} title="正文阅读效果">
-          <LibraryBodyView bodyUrl={detail?.bodyUrl ?? null} onReauthorize={() => void loadDetail(id, true)} />
+        {!submittedStatus && <Card className="panel library-editor-section" title="已保存正文的阅读效果">
+          <LibraryBodyView bodyUrl={detail?.bodyUrl ?? null} onReauthorize={() => void reloadBody()} />
         </Card>}
       </Spin>}
     </Drawer>

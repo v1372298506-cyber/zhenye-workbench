@@ -344,9 +344,12 @@ class ApiController {
     return {...librarySummary(resource,published??viewing,favoriteIds.has(resource.id)),
       bodyUrl:await readUrl(viewing?.bodyKey),coverUrl:await readUrl(viewing?.coverKey),
       media:await Promise.all((viewing?.mediaKeys??[]).map(async(key,index)=>({index,url:await readUrl(key),mimeType:viewing?.mediaMimeTypes?.[index]??null}))),
-      canEdit:viewerIsAuthor&&isAuthorEditable(working?.status??resource.status),
+      // 可直接改：作者的本稿处于可编辑状态；或已发布稿件可以开新版本改。
+      canEdit:viewerIsAuthor&&(isAuthorEditable(working?.status??resource.status)||(resource.status==='PUBLISHED'&&!!published)),
       canReview:viewerCanReview&&resource.status==='PENDING_REVIEW',
       canArchive:(viewerIsAuthor||viewerCanReview)&&resource.status!=='ARCHIVED',
+      // 品牌超管可以提出转为两品牌通用，但只有总超管能终审发布，两个权限位分开。
+      canProposeShared:isAdmin(actor)&&(viewerCanReview||canManageSharedResource(me)),
       canPromoteShared:canManageSharedResource(me),
       sensitiveHints:sensitiveHints([viewing?.title,viewing?.summary,...(viewing?.tags??[])].join(' '))};
   }
@@ -375,10 +378,37 @@ class ApiController {
     const tags=Array.isArray(body.tags)?body.tags.map(String).slice(0,20):working.tags;
     const title=body.title===undefined?working.title:String(body.title).trim().slice(0,200);
     const summary=body.summary===undefined?working.summary:String(body.summary).trim().slice(0,500);
-    await store.updateLibraryRevision(working.id,{title,summary,tags,statisticDate:body.statisticDate===undefined?working.statisticDate:String(body.statisticDate)});
-    const updated=await store.updateLibraryResource(resourceId,{title,summary,tags,statisticDate:body.statisticDate===undefined?resource.statisticDate:String(body.statisticDate)});
+    // 显式清空统计日期时写入 null；String(null) 会得到字符串 "null" 并被存进库。
+    const statisticDate=body.statisticDate===undefined?working.statisticDate:(body.statisticDate?String(body.statisticDate):null);
+    await store.updateLibraryRevision(working.id,{title,summary,tags,statisticDate});
+    const updated=await store.updateLibraryResource(resourceId,{title,summary,tags,statisticDate});
     await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_RESOURCE_UPDATE'});
     return updated;
+  }
+  /**
+   * 为已发布稿件开一个新版本。
+   * 新版本以当前已发布版本为底稿，读者在此期间继续看到旧版本；
+   * 只有审核通过后 publishedRevisionId 才指向新版本。
+   */
+  @Post('learning-library/resources/:id/revisions') async libraryNewRevision(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    if(resource.status==='ARCHIVED')return {error:'RESOURCE_ARCHIVED'};
+    const revisions=await store.libraryRevisions(resourceId);
+    // 已经在改的版本直接返回，避免重复点击产生一堆空草稿。
+    const working=revisions.find((revision)=>isAuthorEditable(revision.status));
+    if(working)return working;
+    if(resource.status!=='PUBLISHED')return {error:'RESOURCE_NOT_EDITABLE'};
+    const source=revisions.find((revision)=>revision.id===resource.publishedRevisionId);
+    if(!source)return {error:'RESOURCE_NOT_EDITABLE'};
+    const revisionId=randomUUID(),version=await store.nextLibraryRevisionVersion(resourceId);
+    const revision=await store.createLibraryRevision({id:revisionId,resourceId,version,status:'DRAFT',
+      title:source.title,summary:source.summary,tags:source.tags,bodyKey:source.bodyKey,coverKey:source.coverKey,
+      mediaKeys:source.mediaKeys,mediaMimeTypes:source.mediaMimeTypes,statisticDate:source.statisticDate});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_REVISION_CREATE',fromStatus:'PUBLISHED',toStatus:'DRAFT',note:`版本 ${version}`});
+    await this.audit(id,'LIBRARY_REVISION_CREATE','LEARNING_RESOURCE',resourceId,{version});
+    return revision;
   }
   @Post('learning-library/resources/:id/uploads') async libraryUploadTicket(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
     const actor=currentUser(id);
@@ -406,7 +436,9 @@ class ApiController {
     const info=await libraryStorage.verifyObject(objectKey);
     // 对象不存在、体积与类型不符都算上传未完成，不能凭前端回执就认定成功。
     if(!info.exists)return {error:'OBJECT_NOT_FOUND'};
-    if(info.sizeBytes>uploadLimits.maxVideoBytes)return {error:'OBJECT_TOO_LARGE'};
+    // 按类型各自的上限复核。只用一个总上限会让图片和正文都被放到视频的量级。
+    const sizeLimit=kind==='VIDEO'?uploadLimits.maxVideoBytes:kind==='BODY'?uploadLimits.maxTextChars*4:uploadLimits.maxImageBytes;
+    if(info.sizeBytes>sizeLimit)return {error:kind==='VIDEO'?'VIDEO_TOO_LARGE':kind==='BODY'?'BODY_TOO_LARGE':'IMAGE_TOO_LARGE'};
     if(kind==='COVER')await store.updateLibraryRevision(working.id,{coverKey:objectKey});
     else if(kind==='BODY')await store.updateLibraryRevision(working.id,{bodyKey:objectKey});
     else if(kind==='IMAGE'||kind==='VIDEO'){

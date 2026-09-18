@@ -1,9 +1,11 @@
 import dayjs from 'dayjs';
 import { apiUrl } from '../../api';
-import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryStatus, Team, User } from '../../types';
+import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryResourceDetail, LibraryStatus, Team, User } from '../../types';
 
 /** 学习库组件共用的工作台数据切片，与 App 里 useWorkspace() 的返回结构保持一致。 */
 export type LibraryWorkspaceData = { user?: User; teams: Team[]; members: User[] };
+
+export type { LibraryResourceDetail };
 
 /** 服务端会下发中文 label；这里是离线兜底与审核队列等拿不到 options 时的取值。 */
 export const categoryLabels: Record<LibraryCategory, string> = {
@@ -50,6 +52,7 @@ export const auditActionLabels: Record<string, string> = {
   LIBRARY_REQUEST_CHANGES: '退回修改',
   LIBRARY_ARCHIVE: '归档',
   LIBRARY_SHARED_PROPOSED: '提出转为两品牌通用',
+  LIBRARY_REVISION_CREATE: '开启待审新版本',
 };
 
 export const sensitiveHintLabels: Record<string, string> = {
@@ -106,6 +109,7 @@ const errorMessages: Record<string, string> = {
   OBJECT_NOT_FOUND: '文件没有传完（服务端未找到对象），请在列表里点「重试」再传一次。',
   OBJECT_TOO_LARGE: '对象体积超过上限，已被拒绝。',
   RESOURCE_NOT_EDITABLE: '当前状态不可编辑：已提交审核或已发布的稿件需要先退回，已发布内容的改动会形成待审新版本。',
+  RESOURCE_ARCHIVED: '这篇资料已归档，不能再开新版本：归档是终态，如需继续维护请新建一篇投稿。',
   INVALID_STATUS_TRANSITION: '当前状态不允许这一步操作，请刷新后查看最新状态。',
   REVIEW_REASON_REQUIRED: '退回必须写明原因，否则投稿人不知道要改什么。',
   SHARED_REQUIRES_GLOBAL_ADMIN: '转为两品牌通用只能由总超管终审发布，品牌超管可以提出但无法自行发布。',

@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Drawer, Input, Modal, Segmented, Space, Tag, Typography, message } from 'antd';
 import { CheckOutlined, CloseOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '../../api';
-import type { LibraryOptions, LibraryResource, LibraryResourceDetail, LibraryReviewQueues } from '../../types';
+import type { LibraryOptions, LibraryResource, LibraryReviewQueues } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { LibraryCard } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
-import { categoryLabels, formLabels, formatDateTime, libraryErrorText, memberName, reviewBlockers, scopeLabels, statusColor, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateTime, libraryErrorText, memberName, reviewBlockers, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const queueOrder: Array<{ key: keyof LibraryReviewQueues; label: string; hint: string }> = [
@@ -29,6 +29,8 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
   const [decision, setDecision] = useState<Decision>();
   const [feedback, setFeedback] = useState('');
   const [sharedScope, setSharedScope] = useState(false);
+  const [proposeOpen, setProposeOpen] = useState(false);
+  const [proposeReason, setProposeReason] = useState('');
   const [archiveTarget, setArchiveTarget] = useState<LibraryResource>();
   const [archiveReason, setArchiveReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -102,6 +104,22 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
     }
   };
 
+  const proposeShared = async () => {
+    if (!previewDetail) return;
+    setSubmitting(true);
+    try {
+      await api(`/admin/learning-library/resources/${previewDetail.id}/propose-shared`, { method: 'POST', body: JSON.stringify({ reason: proposeReason.trim() || undefined }) });
+      message.success('已提出转为两品牌通用；需要总超管终审发布才会对另一个品牌可见');
+      setProposeOpen(false);
+      setProposeReason('');
+      refresh();
+    } catch (error) {
+      message.error(libraryErrorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const archive = async () => {
     if (!archiveTarget) return;
     setSubmitting(true);
@@ -126,7 +144,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
   const current = queueOrder.find((item) => item.key === active)!;
 
   return <div className="library-review">
-    <Card className="panel library-review-bar" bordered={false}>
+    <Card className="panel library-review-bar">
       <div className="library-review-bar-head">
         <div>
           <Typography.Title level={4}>投稿审核</Typography.Title>
@@ -176,6 +194,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
           <Button danger icon={<CloseOutlined />} disabled={previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('REJECT')}>退回修改</Button>
         </Space>
         <Space>
+          {previewDetail.canProposeShared && previewDetail.brandScope !== 'SHARED' && <Button onClick={() => setProposeOpen(true)}>提出转为两品牌通用</Button>}
           <Button disabled={previewDetail.status === 'ARCHIVED'} onClick={() => setArchiveTarget(previewDetail)}>归档</Button>
           <Button onClick={() => { setPreviewId(undefined); setPreviewDetail(undefined); }}>关闭</Button>
         </Space>
@@ -214,7 +233,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
           onChange={(event) => setFeedback(event.target.value)}
         />
         {decision.mode === 'APPROVE' && previewDetail?.canPromoteShared && decision.item.brandScope !== 'SHARED' && <Checkbox checked={sharedScope} onChange={(event) => setSharedScope(event.target.checked)}>
-          审核后转为「两品牌通用」（仅总超管可终审，本品牌超管仍需总超管放行）
+          审核通过并放开为「两品牌通用」（只有总超管有终审权；品牌超管只能先「提出」，由总超管放行）
         </Checkbox>}
       </Space>}
     </Modal>
@@ -232,6 +251,22 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
         <Typography.Text>{archiveTarget?.title || '未命名资料'}</Typography.Text>
         <Typography.Text type="secondary">归档是终态：不会再出现在列表，也不再向普通用户签发媒体链接，但审核记录与历史版本保留。</Typography.Text>
         <Input.TextArea rows={3} maxLength={200} showCount placeholder="归档原因（可留空）" value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} />
+      </Space>
+    </Modal>
+
+    <Modal
+      open={proposeOpen}
+      title="提出转为两品牌通用"
+      okText="提交给总超管"
+      cancelText="取消"
+      confirmLoading={submitting}
+      onCancel={() => setProposeOpen(false)}
+      onOk={() => void proposeShared()}
+    >
+      <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <Typography.Text>{previewDetail?.title || '未命名资料'}</Typography.Text>
+        <Typography.Text type="secondary">品牌超管只能「提出」：这里会留下提出记录并通知总超管，稿件范围不会立即改变，必须由总超管终审发布后另一个品牌才可见。</Typography.Text>
+        <Input.TextArea rows={3} maxLength={200} showCount placeholder="说明为什么两个品牌都需要这篇资料（可留空）" value={proposeReason} onChange={(event) => setProposeReason(event.target.value)} />
       </Space>
     </Modal>
   </div>;

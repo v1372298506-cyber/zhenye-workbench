@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Button, Card, Empty, Input, Select, Space, Tag, Typography, message } from 'antd';
+import { Button, Card, Empty, Input, Select, Space, Tag, Typography } from 'antd';
 import { CloseCircleOutlined, ReloadOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
 import { api } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource, LibraryResourceDetail } from '../../types';
@@ -178,7 +178,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); };
 
   return <div className="library-browse">
-    <Card className="panel library-toolbar" bordered={false}>
+    <Card className="panel library-toolbar">
       <div className="library-toolbar-row">
         <Input
           className="library-search"

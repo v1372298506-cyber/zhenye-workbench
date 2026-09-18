@@ -8,10 +8,11 @@ import { LibraryBrowse, LibraryCard } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
 import { LibraryEditor } from './LibraryEditor';
 import { LibraryReview } from './LibraryReview';
-import { formatDateTime, libraryErrorText, memberName, scopeLabels, statusColor, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { formatDateTime, libraryErrorText, memberName, scopeLabels, statusLabel, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
-const editableStatuses: LibraryResource['status'][] = ['DRAFT', 'CHANGES_REQUESTED'];
+// 已发布稿件也允许编辑：编辑器会先开一个待审新版本，旧版本在审核期间继续对同事可见。
+const editableStatuses: LibraryResource['status'][] = ['DRAFT', 'CHANGES_REQUESTED', 'PUBLISHED'];
 
 /** 「我的投稿」：自己的草稿、被退回稿与已发布稿。已发布内容只读，改动需要走新版本。 */
 function MySubmissions({ data, refreshToken, onOpen, onEdit, onCreate }: {
@@ -72,7 +73,7 @@ function MySubmissions({ data, refreshToken, onOpen, onEdit, onCreate }: {
         </Space>
         {item.status === 'CHANGES_REQUESTED' && <Alert type="error" showIcon message="被退回" description={item.reviewNote || '审核人没有填写原因，请联系审核人确认。'} />}
         {item.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">已提交，等待超管审核</Typography.Text>}
-        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布 · 发布于 {formatDateTime(item.publishedAt)}；改版需要形成待审新版本，请联系超管协助。</Typography.Text>}
+        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布 · 发布于 {formatDateTime(item.publishedAt)}；点「编辑」会开启待审新版本，审核通过前同事看到的仍是当前版本。</Typography.Text>}
         {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表；审核记录保留。</Typography.Text>}
       </div>}
     />)}

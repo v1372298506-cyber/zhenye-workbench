@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Image, Input, Modal, Skeleton, Space, Tag, Timeline, Tooltip, Typography, message } from 'antd';
 import { EditOutlined, InboxOutlined, ReloadOutlined, ShareAltOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons';
 import { api } from '../../api';
-import type { LibraryAuditEntry, LibraryMediaItem, LibraryOptions, LibraryResource, LibraryResourceDetail } from '../../types';
+import type { LibraryAuditEntry, LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { auditActionLabels, categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, readBodyObject, scopeColors, scopeLabels, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryWorkspaceData } from './library-shared';
+import { auditActionLabels, categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, readBodyObject, scopeColors, scopeLabels, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 /** 敏感信息提示：发布者与审核者都要在发布前核对脱敏。 */
@@ -113,8 +113,9 @@ export function LibraryMediaGallery({ coverUrl, media, form, onReauthorize }: { 
 }
 
 export function LibraryAuditTrail({ entries }: { entries: LibraryAuditEntry[] }) {
-  if (entries.length === 0) return null;
-  return <Card className="panel library-audit" title="审核与操作记录" bordered={false}>
+  // 服务端在无权时返回空数组；这里再挡一次异常结构，避免审计记录读取异常拖垮整个详情页。
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  return <Card className="panel library-audit" title="审核与操作记录">
     <Timeline items={entries.map((entry) => ({
       color: entry.toStatus === 'PUBLISHED' ? 'green' : entry.toStatus === 'CHANGES_REQUESTED' ? 'red' : entry.toStatus === 'ARCHIVED' ? 'gray' : 'blue',
       children: <div className="library-audit-item">
@@ -256,18 +257,18 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
 
     <SensitiveNotice hints={detail.sensitiveHints} />
 
-    <Card className="panel library-summary-card" bordered={false}>
+    <Card className="panel library-summary-card">
       <Typography.Text type="secondary">这篇能解决什么问题</Typography.Text>
       <p>{detail.summary || '作者没有填写摘要。'}</p>
       {detail.tags.length > 0 && <div className="library-detail-tags">{detail.tags.map((tag) => <Tag key={tag}>#{tag}</Tag>)}</div>}
       {detail.category === 'DAILY_LEAD_TOP' && <Alert className="library-statistic" type="info" showIcon message={`统计日期：${detail.statisticDate ?? '未填写'}`} description="每日客资 TOP 分享是经核验的经验文章，不是实时 CRM 榜单；请勿把它当作实时排名引用。" />}
     </Card>
 
-    <Card className="panel" bordered={false} title="正文">
+    <Card className="panel" title="正文">
       <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
     </Card>
 
-    <Card className="panel" bordered={false} title="图片与视频">
+    <Card className="panel" title="图片与视频">
       <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
     </Card>
 
@@ -285,18 +286,20 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         <Button type={detail.favorited ? 'default' : 'primary'} loading={favoritePending} icon={detail.favorited ? <StarFilled /> : <StarOutlined />} onClick={() => void toggleFavorite()}>
           {detail.favorited ? '已收藏（点击取消）' : '收藏到我的书签'}
         </Button>
-        {detail.canEdit && <Button icon={<EditOutlined />} onClick={() => onEdit?.(detail.id)}>编辑这篇稿件</Button>}
-        {detail.canEdit && <Typography.Text type="secondary">草稿与被退回的稿件可以继续修改；已发布内容的改动会形成待审新版本。</Typography.Text>}
-        {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布内容的改版需要形成待审新版本，当前接口不支持直接编辑已发布版本，请联系超管协助改版。</Typography.Text>}
+        {detail.canEdit && <Button icon={<EditOutlined />} onClick={() => onEdit?.(detail.id)}>{detail.status === 'PUBLISHED' ? '编辑（开启待审新版本）' : '编辑这篇稿件'}</Button>}
+        {detail.canEdit && detail.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布内容的改动会形成待审新版本：审核通过前，同事看到的仍是当前已发布版本。</Typography.Text>}
+        {detail.canEdit && detail.status !== 'PUBLISHED' && <Typography.Text type="secondary">草稿与被退回的稿件可以继续修改；提交后进入待审队列。</Typography.Text>}
+        {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">正在审核中：需要审核人退回后才能继续修改。</Typography.Text>}
+        {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档内容不能再编辑或改版；如需继续维护，请新建一篇投稿。</Typography.Text>}
       </Space>
       <Space wrap>
-        {detail.canPromoteShared && detail.brandScope !== 'SHARED' && <Tooltip title="提出后由总超管终审发布，品牌超管不能自行把稿件放开给另一个品牌">
-          <Button icon={<ShareAltOutlined />} onClick={() => setSharedOpen(true)}>转为两品牌通用</Button>
+        {detail.canProposeShared && detail.brandScope !== 'SHARED' && <Tooltip title="这里只是「提出」：品牌超管可以提出转为通用，但只有总超管终审发布后才会对另一个品牌可见">
+          <Button icon={<ShareAltOutlined />} onClick={() => setSharedOpen(true)}>提出转为两品牌通用</Button>
         </Tooltip>}
         {detail.canArchive && <Button danger onClick={() => setArchiveOpen(true)}>归档</Button>}
       </Space>
     </div>}
-    {!showReviewerOnly && !detail.canPromoteShared && detail.brandScope !== 'SHARED' && <Typography.Text type="secondary" className="library-detail-note">需要两个品牌共同阅读时，可请品牌超管提出「转为两品牌通用」，由总超管终审发布。</Typography.Text>}
+    {!showReviewerOnly && !detail.canProposeShared && detail.brandScope !== 'SHARED' && <Typography.Text type="secondary" className="library-detail-note">需要两个品牌共同阅读时，可请品牌超管在审核时提出「转为两品牌通用」，由总超管终审发布。</Typography.Text>}
 
     <Modal
       open={archiveOpen}
@@ -323,7 +326,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       onOk={() => void proposeShared()}
     >
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
-        <Typography.Text>这里只会留下「提出」记录并通知总超管；只有总超管终审发布后，稿件才会对另一个品牌可见。</Typography.Text>
+        <Typography.Text>品牌超管与总超管都可以提出，但只有总超管能终审发布。这里只会留下「提出」记录并通知总超管，稿件范围不会立即改变，另一个品牌在终审通过前看不到它。</Typography.Text>
         <Input.TextArea rows={3} maxLength={200} showCount placeholder="说明为什么两个品牌都需要这篇资料（可留空）" value={sharedReason} onChange={(event) => setSharedReason(event.target.value)} />
       </Space>
     </Modal>

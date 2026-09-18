@@ -89,6 +89,7 @@
 .library-editor-field{display:grid;gap:7px;margin-bottom:16px}
 .library-editor-field .ant-typography{font-size:13px}
 .library-editor-hint{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:9px;font-size:12px}
+.library-editor-note{display:block;margin-bottom:8px;font-size:12px}
 .library-editor-limits ul{margin:0;padding-left:18px}
 .library-editor-limits li{line-height:1.8}
 .library-editor-upload-row{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 6px}
