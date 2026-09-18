@@ -1,0 +1,95 @@
+import { adminBrand, isGlobalAdmin } from '../access-scope';
+import type { Brand } from '../access-scope';
+import type { ResourceBrandScope, ResourceStatus } from './types';
+
+export type LibraryActor = { id: string; role: string; teamId: string | null };
+export type LibraryTeam = { id: string; brand?: string };
+export type LibraryResourceLike = {
+  id: string;
+  authorId: string;
+  brandScope: ResourceBrandScope;
+  status: ResourceStatus;
+};
+
+/**
+ * 团队品牌兜底与 access-scope 保持一致。历史 Team 记录没有 brand 时必须按帧颜处理，
+ * 否则老数据会整片漏掉可见性判断。
+ */
+export const teamBrand = (team: LibraryTeam | undefined): Brand | null =>
+  team ? ((team.brand ?? 'ZHENYAN') as Brand) : null;
+
+/** 账号的有效品牌：品牌超管按角色判定，其余按所属团队判定。没有归属时返回 null。 */
+export const actorBrand = (actor: LibraryActor, teams: LibraryTeam[]): Brand | null =>
+  adminBrand(actor) ?? teamBrand(teams.find((team) => team.id === actor.teamId));
+
+/**
+ * 该账号可阅读的发布范围。
+ * 总超管看全部；品牌超管看本品牌 + 通用；组员组长看自己团队品牌 + 通用。
+ * 没有有效团队归属的普通账号只保留通用内容——宁可少看，不可越权。
+ */
+export const readableBrandScopes = (actor: LibraryActor, teams: LibraryTeam[]): ResourceBrandScope[] => {
+  if (isGlobalAdmin(actor)) return ['ZHENYAN', 'YEMEI', 'SHARED'];
+  const brand = actorBrand(actor, teams);
+  return brand ? [brand, 'SHARED'] : ['SHARED'];
+};
+
+/**
+ * 投稿范围：只能投自己所属品牌，不能自行发布通用。
+ * 通用稿件必须由总超管终审，因此这里永远不返回 SHARED。
+ */
+export const writableBrandScope = (actor: LibraryActor, teams: LibraryTeam[]): Brand | null => {
+  if (isGlobalAdmin(actor)) return null;
+  return actorBrand(actor, teams);
+};
+
+/**
+ * 是否具备审核该稿件的权限。
+ * 品牌超管只审本品牌（通用稿件不属于任何单品牌，必须留给总超管终审）；
+ * 任何人都不能审核自己的稿件，避免自投自批。
+ */
+export const canReviewResource = (
+  actor: LibraryActor,
+  _teams: LibraryTeam[],
+  resource: LibraryResourceLike,
+): boolean => {
+  if (resource.authorId === actor.id) return false;
+  if (isGlobalAdmin(actor)) return true;
+  const brand = adminBrand(actor);
+  return !!brand && resource.brandScope === brand;
+};
+
+/** 已发布的通用稿件只有总超管能改判或归档。 */
+export const canManageSharedResource = (actor: LibraryActor): boolean => isGlobalAdmin(actor);
+
+/**
+ * 能否读取稿件正文与媒体。
+ * 必须同时满足「发布范围可读」和「状态可读」；无权一律返回 false，
+ * 由调用方统一转成 NOT_FOUND，不泄露稿件是否存在。
+ */
+export const canReadResource = (
+  actor: LibraryActor,
+  teams: LibraryTeam[],
+  resource: LibraryResourceLike,
+): boolean => {
+  if (!readableBrandScopes(actor, teams).includes(resource.brandScope)) return false;
+  if (resource.status === 'PUBLISHED') return true;
+  if (resource.authorId === actor.id) return true;
+  // 待审、退回、归档内容仅对该稿件的审核者可见，用于审核队列。
+  return resource.status !== 'DRAFT' && canReviewResource(actor, teams, resource);
+};
+
+/**
+ * 列表与搜索的服务端过滤条件。
+ * 直接下推到 Prisma，避免把整表读进内存再过滤；语义与 canReadResource 完全对应。
+ */
+export const readableResourceFilter = (actor: LibraryActor, teams: LibraryTeam[]) => {
+  const scopes = readableBrandScopes(actor, teams);
+  const visible: Array<Record<string, unknown>> = [{ status: 'PUBLISHED' }, { authorId: actor.id }];
+  if (isGlobalAdmin(actor)) {
+    visible.push({ status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED', 'ARCHIVED'] } });
+  } else {
+    const brand = adminBrand(actor);
+    if (brand) visible.push({ brandScope: brand, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED', 'ARCHIVED'] } });
+  }
+  return { brandScope: { in: scopes }, OR: visible };
+};
