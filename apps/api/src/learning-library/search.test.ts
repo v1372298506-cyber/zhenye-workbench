@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { defaultCoverFor, filterResources, matchesQuery, sortByPublishedDesc } from './search';
 import type { LibraryResourceSummary } from './types';
 
-const summary = (overrides: Partial<LibraryResourceSummary> = {}): LibraryResourceSummary => ({
+const summary = (
+  overrides: Partial<LibraryResourceSummary> & { updatedAt?: string } = {},
+): LibraryResourceSummary & { updatedAt?: string } => ({
   id: 'r1',
   authorId: 'u1',
   brandScope: 'ZHENYAN',

@@ -61,6 +61,41 @@ export class WorkbenchStore {
   async learningSubmissions(input:{teamId?:string;userId?:string}){return this.prisma.learningSubmission.findMany({where:{teamId:input.teamId,userId:input.userId},orderBy:{submittedAt:'desc'}});}
   async upsertLearningSubmission(input:{id:string;userId:string;moduleId:string;teamId:string;answer:string}){return this.prisma.learningSubmission.upsert({where:{userId_moduleId:{userId:input.userId,moduleId:input.moduleId}},create:input,update:{answer:input.answer,status:'SUBMITTED',reviewerId:null,feedback:null,submittedAt:new Date(),reviewedAt:null}});}
   async reviewLearningSubmission(id:string,input:{status:string;reviewerId:string;feedback:string}){return this.prisma.learningSubmission.update({where:{id},data:{...input,reviewedAt:new Date()}});}
+  // 学习库全部走 Prisma 直写，不进入 StoreData 内存镜像。
+  // 稿件与版本会持续增长，走 persistDatabase 的 deleteMany + createMany 全表重写会丢数据。
+  async libraryResource(id:string){return this.prisma.learningResource.findUnique({where:{id}});}
+  async libraryResources(where:any,options?:{take?:number;skip?:number;orderBy?:any}){return this.prisma.learningResource.findMany({where,...options});}
+  async createLibraryResource(input:{id:string;authorId:string;teamId:string|null;brandScope:string;category:string;form:string;status:string;title:string;summary:string;tags:string[];statisticDate?:string|null}){
+    return this.prisma.learningResource.create({data:{...input,brandScope:input.brandScope as any,category:input.category as any,form:input.form as any,status:input.status as any,statisticDate:input.statisticDate??null}});
+  }
+  async updateLibraryResource(id:string,input:Record<string,unknown>){
+    const data:any={...input};
+    if(data.status!==undefined)data.status=data.status as any;
+    if(data.brandScope!==undefined)data.brandScope=data.brandScope as any;
+    return this.prisma.learningResource.update({where:{id},data});
+  }
+  async libraryRevisions(resourceId:string){return this.prisma.learningResourceRevision.findMany({where:{resourceId},orderBy:{version:'desc'}});}
+  async libraryRevision(id:string){return this.prisma.learningResourceRevision.findUnique({where:{id}});}
+  async createLibraryRevision(input:{id:string;resourceId:string;version:number;status:string;title:string;summary:string;tags:string[];bodyKey?:string|null;coverKey?:string|null;mediaKeys?:string[];mediaMimeTypes?:string[];statisticDate?:string|null;submittedAt?:Date|null}){
+    return this.prisma.learningResourceRevision.create({data:{...input,status:input.status as any,bodyKey:input.bodyKey??null,coverKey:input.coverKey??null,mediaKeys:input.mediaKeys??[],mediaMimeTypes:input.mediaMimeTypes??[],statisticDate:input.statisticDate??null,submittedAt:input.submittedAt??null}});
+  }
+  async updateLibraryRevision(id:string,input:Record<string,unknown>){
+    const data:any={...input};
+    if(data.status!==undefined)data.status=data.status as any;
+    return this.prisma.learningResourceRevision.update({where:{id},data});
+  }
+  /** 下一个版本号。已发布稿件改版时旧版本保留，因此版本号只增不减。 */
+  async nextLibraryRevisionVersion(resourceId:string){const latest=await this.prisma.learningResourceRevision.findFirst({where:{resourceId},orderBy:{version:'desc'}});return (latest?.version??0)+1;}
+  async libraryFavorites(userId:string){return this.prisma.learningResourceFavorite.findMany({where:{userId},orderBy:{createdAt:'desc'}});}
+  async setLibraryFavorite(resourceId:string,userId:string,favorited:boolean){
+    if(favorited)return this.prisma.learningResourceFavorite.upsert({where:{resourceId_userId:{resourceId,userId}},create:{id:randomUUID(),resourceId,userId},update:{}});
+    await this.prisma.learningResourceFavorite.deleteMany({where:{resourceId,userId}});
+    return null;
+  }
+  async libraryAudit(input:{id:string;resourceId:string;revisionId?:string|null;actorId:string;actorName:string;action:string;fromStatus?:string|null;toStatus?:string|null;note?:string|null}){
+    return this.prisma.learningResourceAudit.create({data:{...input,revisionId:input.revisionId??null,fromStatus:input.fromStatus??null,toStatus:input.toStatus??null,note:input.note??null}});
+  }
+  async libraryAuditTrail(resourceId:string){return this.prisma.learningResourceAudit.findMany({where:{resourceId},orderBy:{createdAt:'desc'},take:100});}
   async operatingAccounts(userIds:string[]){return this.prisma.operatingAccount.findMany({where:{userId:{in:userIds}},orderBy:[{userId:'asc'},{createdAt:'asc'}]});}
   async upsertDailyReport(input:StoredDailyReport){
     const payload:any={accountCount:input.accountCount,activeAccounts:input.activeAccounts,privateMessages:input.privateMessages,accountDetails:input.accountDetails as any,evidenceUrl:input.evidenceUrl??null,evidenceNote:input.evidenceNote??null,status:input.status,reviewerId:input.reviewerId??null,reviewNote:input.reviewNote??null,reviewedAt:input.reviewedAt?new Date(input.reviewedAt):null,updatedAt:new Date(input.updatedAt)};
