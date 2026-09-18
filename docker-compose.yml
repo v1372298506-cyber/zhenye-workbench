@@ -41,6 +41,15 @@ services:
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD}
       CASDOOR_ISSUER: ${CASDOOR_ISSUER:-}
       CASDOOR_AUDIENCE: ${CASDOOR_AUDIENCE:-}
+      # 学习库存储。compose 只把这里显式列出的变量传进容器，
+      # 漏掉一项就会出现「.env 里写了但容器读不到」的静默失效。
+      LEARNING_LIBRARY_STORAGE: ${LEARNING_LIBRARY_STORAGE:-local}
+      OSS_REGION: ${OSS_REGION:-}
+      OSS_BUCKET: ${OSS_BUCKET:-}
+      OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
+      OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
+      OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+      OSS_SECURE: ${OSS_SECURE:-}
     volumes:
       - workbench_data:/app/data
       - ./backups:/app/backups:ro
