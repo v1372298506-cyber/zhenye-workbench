@@ -21,4 +21,28 @@ describe('工作台模块配置', () => {
     expect(canViewFeature(operator, 'DATA_CENTER')).toBe(false);
     expect(canViewHomeModule(operator, 'HOME_LEARNING')).toBe(false);
   });
+
+  it('学习库复用 LEARNING 权限，不新增编码', () => {
+    // /learning 路由守卫用的就是 canViewFeature(user,'LEARNING')，
+    // 因此打开权限即可同时进入学习地图与学习库，未开通则直达 URL 也会被重定向。
+    const withLearning = user('OPERATOR', ['LEARNING', 'HOME_LEARNING']);
+    expect(canViewFeature(withLearning, 'LEARNING')).toBe(true);
+    expect(canViewHomeModule(withLearning, 'HOME_LEARNING')).toBe(true);
+  });
+
+  it('未开通 LEARNING 时学习入口与直达路由一并关闭', () => {
+    const withoutLearning = user('OPERATOR', ['TASKS', 'HOME_PERSONAL_DIMENSIONS']);
+    expect(canViewFeature(withoutLearning, 'LEARNING')).toBe(false);
+  });
+
+  it('超管不依赖 permissions 字段，始终可进入', () => {
+    for (const role of ['SUPER_ADMIN', 'ZHENYAN_ADMIN', 'YEMEI_ADMIN'] as const) {
+      expect(canViewFeature(user(role, []), 'LEARNING')).toBe(true);
+    }
+  });
+
+  it('未配置权限时按角色默认值放行学习入口', () => {
+    expect(canViewFeature(user('OPERATOR', []), 'LEARNING')).toBe(true);
+    expect(canViewFeature(user('MANAGER', []), 'LEARNING')).toBe(true);
+  });
 });

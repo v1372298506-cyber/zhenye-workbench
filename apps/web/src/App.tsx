@@ -61,6 +61,7 @@ import {
   Spin,
   Statistic,
   Switch,
+  Tabs,
   Tag,
   Timeline,
   Typography,
@@ -128,6 +129,7 @@ const { RangePicker } = DatePicker;
 const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
 const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
+const LearningLibraryPage=lazy(()=>import('./features/learning-library/LearningLibraryPage'));
 const roleLabel = {
   OPERATOR: "业务专员",
   MANAGER: "组长",
@@ -1706,7 +1708,7 @@ function MemberProfilePage({data}:{data:ReturnType<typeof useWorkspace>}) {
   </div>;
 }
 
-function LearningPage({data}:{data:ReturnType<typeof useWorkspace>}) {
+function LearningMapPage({data}:{data:ReturnType<typeof useWorkspace>}) {
   const [items,setItems]=useState<LearningModule[]>([]);const [submissions,setSubmissions]=useState<LearningSubmission[]>([]);const [selected,setSelected]=useState<LearningModule>();const [open,setOpen]=useState(false);const [editing,setEditing]=useState<LearningModule>();const [form]=Form.useForm();const [answerForm]=Form.useForm();const [msg,ctx]=message.useMessage();const admin=data.user?.role==='SUPER_ADMIN',manager=data.user?.role==='MANAGER'||isBrandAdminRole(data.user?.role);
   const load=async()=>{setItems(await api<LearningModule[]>(admin?'/admin/learning/modules':'/learning/modules'));if(manager)setSubmissions(await api<LearningSubmission[]>('/learning/submissions'));};
   useEffect(()=>{void load();},[admin,manager]);
@@ -1720,6 +1722,17 @@ function LearningPage({data}:{data:ReturnType<typeof useWorkspace>}) {
   if(admin)return <div className="page">{ctx}<Flex justify="space-between" align="center"><div><Typography.Title level={2}>学习中心</Typography.Title><Typography.Paragraph type="secondary">由超管统一配置课程、适用团队与通过标准；阅读不再等于掌握。</Typography.Paragraph></div><Button type="primary" onClick={()=>show()}>新增课程</Button></Flex><Table rowKey="id" dataSource={items} pagination={false} columns={[{title:'顺序',dataIndex:'sort',width:72},{title:'阶段',dataIndex:'stage',render:(value)=><Tag color="purple">{value}</Tag>},{title:'课程',render:(_,item)=><div><b>{item.title}</b><br/><Typography.Text type="secondary">{item.description}</Typography.Text></div>},{title:'通过标准',dataIndex:'passStandard'},{title:'状态',render:(_,item)=><Tag color={item.enabled?'green':'default'}>{item.enabled?'启用':'停用'}</Tag>},{title:'操作',render:(_,item)=><Space><Button onClick={()=>show(item)}>编辑</Button><Button danger onClick={()=>remove(item)}>删除</Button></Space>}]}/><Modal width={700} title={editing?'编辑课程':'新增课程'} open={open} onCancel={()=>setOpen(false)} onOk={()=>void save()} okText="保存"><Form form={form} layout="vertical"><Row gutter={16}><Col span={12}><Form.Item label="学习阶段" name="stage" rules={[{required:true}]}><Input/></Form.Item></Col><Col span={12}><Form.Item label="课程名称" name="title" rules={[{required:true}]}><Input/></Form.Item></Col></Row><Form.Item label="课程简介" name="description"><Input/></Form.Item><Form.Item label="操作教程" name="content" rules={[{required:true}]}><Input.TextArea rows={5}/></Form.Item><Form.Item label="实操通过标准" name="passStandard" rules={[{required:true,message:'请定义组长可验收的通过标准'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item name="assessmentType" initialValue="REVIEW" hidden><Input/></Form.Item><Row gutter={16}><Col span={12}><Form.Item label="关联工具" name="appId"><Select allowClear options={data.apps.map((app)=>({value:app.id,label:app.name}))}/></Form.Item></Col><Col span={12}><Form.Item label="适用团队" name="teamIds"><Select mode="multiple" options={data.teams.map((team)=>({value:team.id,label:team.name}))}/></Form.Item></Col></Row><Row gutter={16}><Col span={12}><Form.Item label="顺序" name="sort"><InputNumber min={1}/></Form.Item></Col><Col span={12}><Form.Item label="启用" name="enabled" valuePropName="checked"><Switch/></Form.Item></Col></Row></Form></Modal></div>;
   if(manager)return <div className="page">{ctx}<Typography.Title level={2}>学习验收</Typography.Title><Typography.Paragraph type="secondary">只有通过组长验收的实操结果，才计入员工学习完成率。</Typography.Paragraph><Table rowKey="id" dataSource={submissions} columns={[{title:'成员',render:(_,item)=>data.members.find((member)=>member.id===item.userId)?.name??item.userId},{title:'课程',render:(_,item)=>items.find((module)=>module.id===item.moduleId)?.title??item.moduleId},{title:'提交内容',dataIndex:'answer',ellipsis:true},{title:'状态',render:(_,item)=><Tag color={item.status==='APPROVED'?'green':item.status==='REJECTED'?'red':'orange'}>{item.status==='APPROVED'?'已通过':item.status==='REJECTED'?'已退回':'待验收'}</Tag>},{title:'操作',render:(_,item)=>item.status==='SUBMITTED'?<Space><Button type="primary" onClick={()=>void review(item,true)}>通过</Button><Button danger onClick={()=>void review(item,false)}>退回</Button></Space>:item.feedback??'—'}]}/></div>;
   return <div className="page learning-page">{ctx}<div className="learning-hero"><div><Tag color="purple">新人学习地图</Tag><Typography.Title>学完必须会做，通过才算掌握</Typography.Title><Typography.Paragraph>阅读标准、完成实操、提交组长验收，把知识变成真实能力。</Typography.Paragraph></div><Progress type="circle" percent={percent} size={112}/></div><div className="section-title"><Typography.Title level={3}>我的学习路径</Typography.Title><Typography.Text type="secondary">通过 {completed}/{items.length} 节</Typography.Text></div><Row gutter={[18,18]} className="desktop-scroll-list" tabIndex={0} aria-label="可滚动列表">{items.map((item,index)=><Col xs={24} md={12} xl={8} key={item.id}><Card hoverable className={`learning-card ${item.completedAt?'completed':''}`} onClick={()=>setSelected(item)}><Flex justify="space-between"><span className="learning-number">{String(index+1).padStart(2,'0')}</span>{item.completedAt?<Tag color="green">已通过</Tag>:item.submission?.status==='SUBMITTED'?<Tag color="orange">待验收</Tag>:item.submission?.status==='REJECTED'?<Tag color="red">需重做</Tag>:<Tag>{item.stage}</Tag>}</Flex><Typography.Title level={4}>{item.title}</Typography.Title><Typography.Paragraph>{item.description}</Typography.Paragraph></Card></Col>)}</Row><Drawer width={560} title={selected?.title} open={!!selected} onClose={()=>setSelected(undefined)}><Typography.Paragraph className="lesson-content">{selected?.content}</Typography.Paragraph><Card size="small" title="通过标准">{selected?.passStandard}</Card>{selected?.submission?.feedback&&<Typography.Paragraph type="danger">组长反馈：{selected.submission.feedback}</Typography.Paragraph>}<Flex vertical gap={12} style={{marginTop:18}}>{selected?.appId&&<Button onClick={()=>selected&&launch(selected)}>打开工具练习</Button>}{selected&&!selected.completedAt&&selected.submission?.status!=='SUBMITTED'&&<Form form={answerForm} layout="vertical"><Form.Item label="提交实操结果或案例说明" name="answer" rules={[{required:true,min:10,message:'请至少填写10个字'}]}><Input.TextArea rows={6}/></Form.Item><Button type="primary" block onClick={()=>void submit(selected)}>提交组长验收</Button></Form>}{selected?.submission?.status==='SUBMITTED'&&<Button disabled>等待组长验收</Button>}{selected?.completedAt&&<Button disabled icon={<CheckCircleOutlined/>}>已通过验收</Button>}</Flex></Drawer></div>;
+}
+
+/**
+ * 学习中心入口。原学习地图保持不变，学习库作为并列页签，
+ * 内容全部懒加载自 features/learning-library/，不再往这个文件里堆业务正文。
+ */
+function LearningPage({data}:{data:ReturnType<typeof useWorkspace>}) {
+  return <Tabs defaultActiveKey="map" items={[
+    {key:'map',label:'学习地图',children:<LearningMapPage data={data}/>},
+    {key:'library',label:'学习库',children:<Suspense fallback={<FeedbackState kind="loading" title="正在打开学习库" detail="首次打开会加载资料列表"/>}><LearningLibraryPage data={data}/></Suspense>},
+  ]}/>;
 }
 
 function BattleStepsAdminPage({data}:{data:ReturnType<typeof useWorkspace>}) {

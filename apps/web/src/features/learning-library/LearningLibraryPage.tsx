@@ -1,0 +1,196 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Card, Drawer, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
+import { EditOutlined, PlusOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
+import { api } from '../../api';
+import type { LibraryOptions, LibraryResource } from '../../types';
+import { FeedbackState } from '../../shared/components/FeedbackState';
+import { LibraryBrowse, LibraryCard } from './LibraryBrowse';
+import { LibraryDetail } from './LibraryDetail';
+import { LibraryEditor } from './LibraryEditor';
+import { LibraryReview } from './LibraryReview';
+import { formatDateTime, libraryErrorText, memberName, scopeLabels, statusColor, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import './learning-library.css';
+
+const editableStatuses: LibraryResource['status'][] = ['DRAFT', 'CHANGES_REQUESTED'];
+
+/** 「我的投稿」：自己的草稿、被退回稿与已发布稿。已发布内容只读，改动需要走新版本。 */
+function MySubmissions({ data, refreshToken, onOpen, onEdit, onCreate }: {
+  data: LibraryWorkspaceData;
+  refreshToken: number;
+  onOpen: (id: string) => void;
+  onEdit: (id: string) => void;
+  onCreate: () => void;
+}) {
+  const [items, setItems] = useState<LibraryResource[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
+  const [submittingId, setSubmittingId] = useState<string>();
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    api<{ items: LibraryResource[] }>('/learning-library/my-submissions')
+      .then((result) => { if (!cancelled) setItems(result.items); })
+      .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '我的投稿暂时无法读取，请稍后重试。')); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [reloadToken, refreshToken]);
+
+  const submitForReview = async (item: LibraryResource) => {
+    setSubmittingId(item.id);
+    try {
+      const updated = await api<LibraryResource>(`/learning-library/resources/${item.id}/submit`, { method: 'POST' });
+      message.success(`已提交审核，当前状态：${statusLabel(updated.status)}`);
+      setReloadToken((value) => value + 1);
+    } catch (reason) {
+      message.error(libraryErrorText(reason, '提交审核没有成功，请稍后重试。'));
+    } finally {
+      setSubmittingId(undefined);
+    }
+  };
+
+  if (error) return <Card className="panel"><FeedbackState kind="error" title="我的投稿读取失败" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card>;
+  if (loading && items.length === 0) return <Card className="panel"><FeedbackState kind="loading" title="正在读取我的投稿" /></Card>;
+  if (items.length === 0) return <Card className="panel library-empty">
+    <FeedbackState kind="empty" title="还没有投过稿" detail="把你验证过的做法写下来，审核通过后全品牌（或两品牌通用）的同事都能用。" />
+    <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>写第一篇投稿</Button>
+  </Card>;
+
+  return <div className="library-grid">
+    {items.map((item) => <LibraryCard
+      key={item.id}
+      item={item}
+      onOpen={onOpen}
+      author={memberName(data.members, item.authorId, data.user?.id)}
+      footnote={<div className="library-card-actions" onClick={(event) => event.stopPropagation()} role="presentation">
+        <Space wrap size={6}>
+          <Button size="small" onClick={() => onOpen(item.id)}>查看</Button>
+          {editableStatuses.includes(item.status) && <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(item.id)}>编辑</Button>}
+          {editableStatuses.includes(item.status) && <Button size="small" type="primary" icon={<SendOutlined />} loading={submittingId === item.id} onClick={() => void submitForReview(item)}>提交审核</Button>}
+        </Space>
+        {item.status === 'CHANGES_REQUESTED' && <Alert type="error" showIcon message="被退回" description={item.reviewNote || '审核人没有填写原因，请联系审核人确认。'} />}
+        {item.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">已提交，等待超管审核</Typography.Text>}
+        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布 · 发布于 {formatDateTime(item.publishedAt)}；改版需要形成待审新版本，请联系超管协助。</Typography.Text>}
+        {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表；审核记录保留。</Typography.Text>}
+      </div>}
+    />)}
+  </div>;
+}
+
+export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceData }) {
+  const [options, setOptions] = useState<LibraryOptions>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
+  const [activeTab, setActiveTab] = useState('BROWSE');
+  // 页签内容按需挂载：没打开过的页签不发请求，打开过的保持挂载以保留滚动位置。
+  const [visitedTabs, setVisitedTabs] = useState<string[]>(['BROWSE']);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [detailId, setDetailId] = useState<string>();
+  const [editor, setEditor] = useState<{ resourceId?: string }>();
+
+  const switchTab = (key: string) => {
+    setActiveTab(key);
+    setVisitedTabs((list) => (list.includes(key) ? list : [...list, key]));
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    api<LibraryOptions>('/learning-library/options')
+      .then((result) => { if (!cancelled) setOptions(result); })
+      .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '学习库暂时无法打开，请稍后重试。')); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [reloadToken]);
+
+  const bumpRefresh = useCallback(() => setRefreshToken((value) => value + 1), []);
+
+  const openEditor = (resourceId?: string) => {
+    // 只有新建时才受投稿范围限制：打开已存在的草稿不受影响。
+    if (!resourceId && options && options.writableScope === null) {
+      message.warning('当前账号没有可投稿的品牌范围（总超管账号不归属单一品牌），无法新建投稿。');
+      return;
+    }
+    setDetailId(undefined);
+    setEditor({ resourceId });
+  };
+
+  if (loading) return <div className="page"><FeedbackState kind="loading" title="正在打开学习库" detail="按你的品牌与权限加载可读资料" /></div>;
+  if (error || !options) return <div className="page"><Card className="panel"><FeedbackState kind="error" title="学习库暂时无法打开" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card></div>;
+
+  return <div className="page library-page">
+    <section className="library-hero">
+      <div>
+        <Typography.Text className="library-eyebrow">LEARNING LIBRARY</Typography.Text>
+        <Typography.Title level={2}>学习库</Typography.Title>
+        <Typography.Paragraph>按业务问题找可复用的经验：分类浏览、搜索筛选、图文与视频资料。阅读与收藏只是参考资料，不计入课程进度与学习完成率。</Typography.Paragraph>
+        <Space wrap size={6}>
+          <Typography.Text className="library-hero-note">你可阅读：</Typography.Text>
+          {options.scopes.map((scope) => <Tag key={scope.code} color="blue">{scope.label}</Tag>)}
+        </Space>
+      </div>
+      <div className="library-hero-actions">
+        {options.writableScope
+          ? <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => openEditor()}>新建投稿</Button>
+          : <Tooltip title="投稿只能写到自己所属品牌，由服务端按团队归属判定；总超管账号不归属单一品牌，因此不能新建投稿。">
+            <Button size="large" icon={<PlusOutlined />} disabled>新建投稿</Button>
+          </Tooltip>}
+        <Button size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</Button>
+        <Typography.Text className="library-hero-note">
+          {options.writableScope ? `你的投稿范围：${scopeLabels[options.writableScope]}` : '你的账号没有可投稿的品牌范围，请联系管理员核对团队归属'}
+        </Typography.Text>
+      </div>
+    </section>
+
+    <Tabs
+      activeKey={activeTab}
+      onChange={switchTab}
+      items={[
+        {
+          key: 'BROWSE',
+          label: '浏览',
+          children: visitedTabs.includes('BROWSE') ? <LibraryBrowse data={data} options={options} refreshToken={refreshToken} onOpen={setDetailId} /> : null,
+        },
+        {
+          key: 'MINE',
+          label: '我的投稿',
+          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} refreshToken={refreshToken} onOpen={setDetailId} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
+        },
+        ...(options.canReview ? [{
+          key: 'REVIEW',
+          label: '投稿审核',
+          children: visitedTabs.includes('REVIEW') ? <LibraryReview data={data} options={options} onChanged={bumpRefresh} /> : null,
+        }] : []),
+      ]}
+    />
+
+    <Drawer
+      open={!!detailId}
+      onClose={() => setDetailId(undefined)}
+      width={920}
+      title="资料详情"
+    >
+      {detailId && <LibraryDetail
+        resourceId={detailId}
+        data={data}
+        options={options}
+        onEdit={(id) => openEditor(id)}
+        onChanged={bumpRefresh}
+      />}
+    </Drawer>
+
+    {editor && <LibraryEditor
+      data={data}
+      options={options}
+      resourceId={editor.resourceId}
+      open
+      onClose={() => setEditor(undefined)}
+      onSaved={() => bumpRefresh()}
+      onOpenDetail={(id) => { setEditor(undefined); setDetailId(id); }}
+    />}
+  </div>;
+}

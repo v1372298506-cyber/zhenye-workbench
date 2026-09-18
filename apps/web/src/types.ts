@@ -44,3 +44,17 @@ export type EffectivenessMember = { memberId:string;name:string;joinedAt:string;
 export type EffectivenessTeam = { teamId:string;teamName:string;managerId:string|null;managerName:string;benchmarks:{validLeads:number;dispatchCustomers:number;gmv:number};memberCount:number;newcomerCount:number;reachedCount:number;atRiskCount:number;management:{score:number;goalCoverage:number;interventionCoverage:number;taskClosure:number};trend:Array<{date:string;managementScore:number;goalCoverage:number;interventionCoverage:number;taskClosure:number}>;members:EffectivenessMember[] };
 export type Effectiveness = { month:string;date:string;snapshotSaved:boolean;teams:EffectivenessTeam[] };
 export type ManagementReview = { id:string;date:string;managerId:string;teamId:string;issueSummary:string;actions:string;followUpMemberIds:string[];tomorrowPlan:string;submittedAt:string;updatedAt:string };
+export type LibraryBrandScope = 'ZHENYAN'|'YEMEI'|'SHARED';
+export type LibraryStatus = 'DRAFT'|'PENDING_REVIEW'|'CHANGES_REQUESTED'|'PUBLISHED'|'ARCHIVED';
+export type LibraryCategory = 'PRIVATE_MESSAGE'|'CONTENT_SHARING'|'DAILY_LEAD_TOP'|'CONSULTATION_FEEDBACK';
+export type LibraryForm = 'TEXT'|'IMAGE_TEXT'|'VIDEO';
+/** 列表与详情共用的稿件字段。服务端不下发 object key 与正文。 */
+export type LibraryResource = { id:string;brandScope:LibraryBrandScope;status:LibraryStatus;category:LibraryCategory;form:LibraryForm;title:string;summary:string;tags:string[];publishedAt:string|null;updatedAt:string;authorId:string;statisticDate:string|null;reviewNote:string|null;hasCover:boolean;favorited:boolean;revisionVersion:number|null };
+export type LibraryMediaItem = { index:number;url:string|null;mimeType:string|null };
+/** 详情额外带回按权限签发的短期读取地址；无权读取的字段为 null。 */
+export type LibraryResourceDetail = LibraryResource & { bodyUrl:string|null;coverUrl:string|null;media:LibraryMediaItem[];canEdit:boolean;canReview:boolean;canArchive:boolean;canPromoteShared:boolean;sensitiveHints:string[] };
+export type LibraryOptions = { categories:Array<{code:LibraryCategory;label:string}>;forms:Array<{code:LibraryForm;label:string}>;scopes:Array<{code:LibraryBrandScope;label:string}>;writableScope:LibraryBrandScope|null;limits:{maxImages:number;maxImageBytes:number;maxVideos:number;maxVideoBytes:number;maxVideoMs:number;maxTextChars:number};canReview:boolean };
+export type LibraryUploadTicket = { objectKey:string;uploadUrl:string;method:'PUT';headers:Record<string,string>;expiresAt:string };
+export type LibraryListResult = { items:LibraryResource[];total:number };
+export type LibraryReviewQueues = Record<'PENDING_REVIEW'|'CHANGES_REQUESTED'|'PUBLISHED'|'ARCHIVED',LibraryResource[]>;
+export type LibraryAuditEntry = { id:string;resourceId:string;revisionId:string|null;actorId:string;actorName:string;action:string;fromStatus:string|null;toStatus:string|null;note:string|null;createdAt:string };

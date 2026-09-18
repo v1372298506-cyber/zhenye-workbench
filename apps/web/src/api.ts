@@ -17,3 +17,16 @@ export async function api<T>(path:string, init?:RequestInit):Promise<T> {
 }
 export async function uploadEvidence(file:File):Promise<{id:string;name:string;url:string}> {const body=new FormData();body.append('file',file);const response=await fetch(`${base}/evidence-files`,{method:'POST',headers:accessToken?{Authorization:`Bearer ${accessToken}`}:{},body});if(!response.ok)throw new Error(`上传失败 ${response.status}`);const payload=await response.json();if(payload?.error)throw new Error(payload.error);return payload;}
 export async function downloadEvidence(path:string,name='证据文件'){const response=await fetch(`${base}${path}`,{headers:accessToken?{Authorization:`Bearer ${accessToken}`}:{}});if(!response.ok)throw new Error(`下载失败 ${response.status}`);const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=name;link.click();URL.revokeObjectURL(url);}
+/** 服务端在存储层返回的是 /api 开头的相对地址；统一按当前 base 重新拼接，避免部署在子路径时取不到资源。 */
+export const apiUrl=(path:string)=>`${base}${path.replace(/^\/api/,'')}`;
+/**
+ * 按上传授权直传对象存储。走不了 api()——那是 JSON 通道，这里要发原始文件。
+ * 令牌短期有效且只覆盖单个对象，过期后重新申请授权即可，不需要用户重选文件。
+ */
+export async function uploadToTicket(ticket:{uploadUrl:string;headers?:Record<string,string>},file:File):Promise<{sizeBytes?:number}>{
+  const response=await fetch(apiUrl(ticket.uploadUrl),{method:'PUT',headers:{...(ticket.headers??{}),...(accessToken?{Authorization:`Bearer ${accessToken}`}:{})},body:file});
+  if(!response.ok)throw new Error(`上传失败 ${response.status}`);
+  const payload=await response.json().catch(()=>({}));
+  if(payload?.error)throw new Error(payload.error);
+  return payload;
+}
