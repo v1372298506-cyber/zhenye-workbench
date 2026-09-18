@@ -36,12 +36,39 @@ export const readableBrandScopes = (actor: LibraryActor, teams: LibraryTeam[]): 
 };
 
 /**
- * 投稿范围：只能投自己所属品牌，不能自行发布通用。
- * 通用稿件必须由总超管终审，因此这里永远不返回 SHARED。
+ * 可投稿的发布范围。
+ * 组员组长只能投自己所属品牌；总超管是终审人，可以自行选择任一范围，含两品牌通用。
  */
-export const writableBrandScope = (actor: LibraryActor, teams: LibraryTeam[]): Brand | null => {
-  if (isGlobalAdmin(actor)) return null;
-  return actorBrand(actor, teams);
+export const writableBrandScopes = (actor: LibraryActor, teams: LibraryTeam[]): ResourceBrandScope[] => {
+  if (isGlobalAdmin(actor)) return ['ZHENYAN', 'YEMEI', 'SHARED'];
+  const brand = actorBrand(actor, teams);
+  return brand ? [brand] : [];
+};
+
+/** 是否由投稿人自行指定发布范围。只有总超管是。 */
+export const choosesBrandScope = (actor: LibraryActor): boolean => isGlobalAdmin(actor);
+
+/**
+ * 总超管是终审人，自己审自己没有意义，其投稿直接发布。
+ * 其他角色的投稿一律先进入待审队列。
+ */
+export const publishesDirectly = (actor: LibraryActor): boolean => isGlobalAdmin(actor);
+
+/**
+ * 硬删除只对总超管开放。
+ * 文档要求已发布内容只归档不删除，这是经确认后开的一个明确例外，
+ * 删除动作本身仍会写入审计，保证事后可追溯。
+ */
+export const canHardDeleteResource = (actor: LibraryActor): boolean => isGlobalAdmin(actor);
+
+/** 能否编辑指定稿件：作者本人，或总超管代管他人稿件。 */
+export const canEditResource = (
+  actor: LibraryActor,
+  teams: LibraryTeam[],
+  resource: LibraryResourceLike,
+): boolean => {
+  if (resource.authorId === actor.id) return true;
+  return isGlobalAdmin(actor) && readableBrandScopes(actor, teams).includes(resource.brandScope);
 };
 
 /**

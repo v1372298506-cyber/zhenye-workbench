@@ -27,7 +27,7 @@ import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope
 import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
-import { actorBrand, canManageSharedResource, canReadResource, canReviewResource, readableBrandScopes, readableResourceFilter, writableBrandScope } from './learning-library/visibility';
+import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
 import { canTransition, isAuthorEditable, reviewDecisionError } from './learning-library/resource-status';
 import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
@@ -305,9 +305,15 @@ class ApiController {
   // 仅在前端隐藏选项不算隔离，因此这里不依赖页面传来的品牌或权限参数。
   @Get('learning-library/options') libraryOptions(@Headers('x-demo-user') id?:string) {
     const actor=currentUser(id),me=libraryActorOf(actor);
+    const writable=writableBrandScopes(me,store.teams);
     return {categories:resourceCategories,forms:resourceForms,
       scopes:readableBrandScopes(me,store.teams).map((code)=>({code,label:brandScopeLabels[code]})),
-      writableScope:writableBrandScope(me,store.teams),limits:uploadLimits,canReview:isAdmin(actor)};
+      // writableScope 是单值时代的兼容字段：只有一个可投范围时给出它，多选时交给 writableScopes。
+      writableScope:writable.length===1?writable[0]:null,
+      writableScopes:writable.map((code)=>({code,label:brandScopeLabels[code]})),
+      choosesBrandScope:choosesBrandScope(me),
+      publishesDirectly:publishesDirectly(me),
+      limits:uploadLimits,canReview:isAdmin(actor)};
   }
   @Get('learning-library/resources') async libraryResourceList(@Headers('x-demo-user') id:string|undefined,@Query() query:any) {
     const actor=currentUser(id),me=libraryActorOf(actor);
@@ -344,8 +350,10 @@ class ApiController {
     return {...librarySummary(resource,published??viewing,favoriteIds.has(resource.id)),
       bodyUrl:await readUrl(viewing?.bodyKey),coverUrl:await readUrl(viewing?.coverKey),
       media:await Promise.all((viewing?.mediaKeys??[]).map(async(key,index)=>({index,url:await readUrl(key),mimeType:viewing?.mediaMimeTypes?.[index]??null}))),
-      // 可直接改：作者的本稿处于可编辑状态；或已发布稿件可以开新版本改。
-      canEdit:viewerIsAuthor&&(isAuthorEditable(working?.status??resource.status)||(resource.status==='PUBLISHED'&&!!published)),
+      // 作者本人或总超管可改：稿件处于可编辑状态，或已发布稿件可以开新版本改。
+      isAuthor:viewerIsAuthor,
+      canEdit:canEditResource(me,store.teams,resource)&&(isAuthorEditable(working?.status??resource.status)||(resource.status==='PUBLISHED'&&!!published)),
+      canHardDelete:canHardDeleteResource(me),
       canReview:viewerCanReview&&resource.status==='PENDING_REVIEW',
       canArchive:(viewerIsAuthor||viewerCanReview)&&resource.status!=='ARCHIVED',
       // 品牌超管可以提出转为两品牌通用，但只有总超管能终审发布，两个权限位分开。
@@ -355,11 +363,15 @@ class ApiController {
   }
   @Post('learning-library/resources') async libraryCreateResource(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
     const actor=currentUser(id),me=libraryActorOf(actor);
-    const scope=writableBrandScope(me,store.teams);
-    if(!scope)return {error:'NO_BRAND_SCOPE'};
+    const writable=writableBrandScopes(me,store.teams);
+    if(!writable.length)return {error:'NO_BRAND_SCOPE'};
     const category=String(body.category??''),form=String(body.form??'');
     if(!resourceCategories.some((item)=>item.code===category))return {error:'INVALID_CATEGORY'};
     if(!resourceForms.some((item)=>item.code===form))return {error:'INVALID_FORM'};
+    // 只有总超管能自行指定发布范围；其余账号即使传了 brandScope 也一律覆盖成自己品牌。
+    const requested=String(body.brandScope??'');
+    const scope=choosesBrandScope(me)&&requested?requested:writable[0];
+    if(!writable.some((code)=>code===scope))return {error:'INVALID_BRAND_SCOPE'};
     const resourceId=randomUUID(),revisionId=randomUUID();
     const resource=await store.createLibraryResource({id:resourceId,authorId:actor.id,teamId:actor.teamId??null,brandScope:scope,category,form,status:'DRAFT',title:String(body.title??'').trim().slice(0,200),summary:String(body.summary??'').trim().slice(0,500),tags:Array.isArray(body.tags)?body.tags.map(String).slice(0,20):[],statisticDate:body.statisticDate?String(body.statisticDate):null});
     await store.createLibraryRevision({id:revisionId,resourceId,version:1,status:'DRAFT',title:resource.title,summary:resource.summary,tags:resource.tags});
@@ -368,10 +380,10 @@ class ApiController {
     return {...resource,revisionId};
   }
   @Patch('learning-library/resources/:id') async libraryUpdateResource(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
-    const actor=currentUser(id);
+    const actor=currentUser(id),me=libraryActorOf(actor);
     const resource=await store.libraryResource(resourceId);
-    // 非作者一律 NOT_FOUND，不区分「不存在」与「无权」。
-    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    // 无权一律 NOT_FOUND，不区分「不存在」与「无权」。总超管可代管他人稿件。
+    if(!resource||!canEditResource(me,store.teams,resource))return LIBRARY_NOT_FOUND;
     const revisions=await store.libraryRevisions(resourceId);
     const working=revisions.find((revision)=>isAuthorEditable(revision.status));
     if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
@@ -391,9 +403,9 @@ class ApiController {
    * 只有审核通过后 publishedRevisionId 才指向新版本。
    */
   @Post('learning-library/resources/:id/revisions') async libraryNewRevision(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
-    const actor=currentUser(id);
+    const actor=currentUser(id),me=libraryActorOf(actor);
     const resource=await store.libraryResource(resourceId);
-    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    if(!resource||!canEditResource(me,store.teams,resource))return LIBRARY_NOT_FOUND;
     if(resource.status==='ARCHIVED')return {error:'RESOURCE_ARCHIVED'};
     const revisions=await store.libraryRevisions(resourceId);
     // 已经在改的版本直接返回，避免重复点击产生一堆空草稿。
@@ -449,16 +461,24 @@ class ApiController {
     return {success:true,objectKey,sizeBytes:info.sizeBytes,mimeType:info.mimeType};
   }
   @Post('learning-library/resources/:id/submit') async librarySubmit(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
-    const actor=currentUser(id);
+    const actor=currentUser(id),me=libraryActorOf(actor);
     const resource=await store.libraryResource(resourceId);
-    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    if(!resource||!canEditResource(me,store.teams,resource))return LIBRARY_NOT_FOUND;
     const working=(await store.libraryRevisions(resourceId)).find((revision)=>isAuthorEditable(revision.status));
     if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
-    if(!canTransition(working.status, 'PENDING_REVIEW'))return {error:'INVALID_STATUS_TRANSITION'};
     const error=validateDraft({category:resource.category,form:resource.form,title:working.title,summary:working.summary,tags:working.tags??[],
       body:working.bodyKey??'',imageCount:working.mediaKeys.filter((key)=>!key.endsWith('.mp4')).length,
       videoCount:working.mediaKeys.filter((key)=>key.endsWith('.mp4')).length,statisticDate:working.statisticDate});
     if(error)return {error};
+    // 总超管是终审人，自己审自己没有意义，其投稿直接发布；其余角色一律进入待审队列。
+    if(publishesDirectly(me)){
+      await store.updateLibraryRevision(working.id,{status:'PUBLISHED',submittedAt:new Date(),reviewerId:actor.id,reviewNote:null,reviewedAt:new Date()});
+      const published=await store.updateLibraryResource(resourceId,{status:'PUBLISHED',publishedRevisionId:working.id,reviewerId:actor.id,reviewNote:null,publishedAt:resource.publishedAt??new Date()});
+      await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_PUBLISH',fromStatus:working.status,toStatus:'PUBLISHED',note:'总超管直接发布'});
+      await this.audit(id,'LIBRARY_PUBLISH','LEARNING_RESOURCE',resourceId,{direct:true});
+      return published;
+    }
+    if(!canTransition(working.status, 'PENDING_REVIEW'))return {error:'INVALID_STATUS_TRANSITION'};
     await store.updateLibraryRevision(working.id,{status:'PENDING_REVIEW',submittedAt:new Date(),reviewerId:null,reviewNote:null,reviewedAt:null});
     const updated=await store.updateLibraryResource(resourceId,{status:'PENDING_REVIEW',reviewNote:null});
     await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_SUBMIT',fromStatus:working.status,toStatus:'PENDING_REVIEW'});
@@ -491,6 +511,26 @@ class ApiController {
     await store.libraryAudit({id:randomUUID(),resourceId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_ARCHIVE',fromStatus:resource.status,toStatus:'ARCHIVED',note:String(body.reason??'').slice(0,200)||null});
     await this.audit(id,'LIBRARY_ARCHIVE','LEARNING_RESOURCE',resourceId);
     return updated;
+  }
+  /**
+   * 彻底删除稿件，仅总超管可用。
+   * 这是「已发布内容只归档不删除」的一个明确例外：稿件、版本、收藏与存储对象一并清除。
+   * 删除动作本身仍写入审计，保证事后可追溯，不留下无据可查的空白。
+   */
+  @Delete('admin/learning-library/resources/:id') async libraryHardDelete(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    if(!canHardDeleteResource(me))return LIBRARY_NOT_FOUND;
+    const resource=await store.libraryResource(resourceId);
+    if(!resource)return LIBRARY_NOT_FOUND;
+    if(body?.confirm!==true)return {error:'DELETE_CONFIRM_REQUIRED'};
+    const revisions=await store.libraryRevisions(resourceId);
+    const keys=revisions.flatMap((revision)=>[revision.bodyKey,revision.coverKey,...revision.mediaKeys]).filter((key):key is string=>!!key);
+    // 存储对象清理尽力而为：对象缺失不应阻断数据库记录的删除。
+    for(const key of keys)await libraryStorage.deleteObject(key).catch(()=>undefined);
+    await store.deleteLibraryResource(resourceId);
+    await store.libraryAudit({id:randomUUID(),resourceId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_HARD_DELETE',fromStatus:resource.status,note:`删除稿件「${resource.title}」及 ${revisions.length} 个版本、${keys.length} 个存储对象`});
+    await this.audit(id,'LIBRARY_HARD_DELETE','LEARNING_RESOURCE',resourceId,{title:resource.title,revisions:revisions.length,objects:keys.length});
+    return {success:true,deletedRevisions:revisions.length,deletedObjects:keys.length};
   }
   @Get('admin/learning-library/review-queue') async libraryReviewQueue(@Headers('x-demo-user') id:string|undefined) {
     const actor=currentUser(id),me=libraryActorOf(actor);

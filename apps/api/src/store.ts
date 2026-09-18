@@ -98,6 +98,17 @@ export class WorkbenchStore {
     return this.prisma.learningResourceAudit.create({data:{...input,revisionId:input.revisionId??null,fromStatus:input.fromStatus??null,toStatus:input.toStatus??null,note:input.note??null}});
   }
   async libraryAuditTrail(resourceId:string){return this.prisma.learningResourceAudit.findMany({where:{resourceId},orderBy:{createdAt:'desc'},take:100});}
+  /**
+   * 彻底删除稿件。版本表有外键级联，收藏表没有，必须手动清理。
+   * 审计记录刻意保留：内容删除后仍需能追溯「谁在什么时候删了哪一篇」。
+   */
+  async deleteLibraryResource(id:string){
+    return this.prisma.$transaction(async(tx)=>{
+      await tx.learningResourceFavorite.deleteMany({where:{resourceId:id}});
+      await tx.learningResourceRevision.deleteMany({where:{resourceId:id}});
+      return tx.learningResource.delete({where:{id}});
+    });
+  }
   async operatingAccounts(userIds:string[]){return this.prisma.operatingAccount.findMany({where:{userId:{in:userIds}},orderBy:[{userId:'asc'},{createdAt:'asc'}]});}
   async upsertDailyReport(input:StoredDailyReport){
     const payload:any={accountCount:input.accountCount,activeAccounts:input.activeAccounts,privateMessages:input.privateMessages,accountDetails:input.accountDetails as any,evidenceUrl:input.evidenceUrl??null,evidenceNote:input.evidenceNote??null,status:input.status,reviewerId:input.reviewerId??null,reviewNote:input.reviewNote??null,reviewedAt:input.reviewedAt?new Date(input.reviewedAt):null,updatedAt:new Date(input.updatedAt)};

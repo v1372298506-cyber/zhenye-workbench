@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   actorBrand,
+  canEditResource,
+  canHardDeleteResource,
   canManageSharedResource,
   canReadResource,
   canReviewResource,
+  choosesBrandScope,
+  publishesDirectly,
   readableBrandScopes,
   readableResourceFilter,
   teamBrand,
-  writableBrandScope,
+  writableBrandScopes,
 } from './visibility';
 import type { LibraryActor, LibraryResourceLike, LibraryTeam } from './visibility';
 
@@ -159,16 +163,63 @@ describe('审核权限', () => {
 
 describe('投稿范围', () => {
   it('组员组长只能投自己品牌，不能自行发布通用', () => {
-    expect(writableBrandScope(zhenyanOperator, teams)).toBe('ZHENYAN');
-    expect(writableBrandScope(yemeiOperator, teams)).toBe('YEMEI');
+    expect(writableBrandScopes(zhenyanOperator, teams)).toEqual(['ZHENYAN']);
+    expect(writableBrandScopes(yemeiOperator, teams)).toEqual(['YEMEI']);
   });
 
-  it('没有有效团队归属时拒绝投稿，交由管理员核对归属', () => {
-    expect(writableBrandScope(homelessOperator, teams)).toBeNull();
+  it('没有有效团队归属时无可投范围，交由管理员核对归属', () => {
+    expect(writableBrandScopes(homelessOperator, teams)).toEqual([]);
   });
 
-  it('总超管不投稿，只做终审', () => {
-    expect(writableBrandScope(superAdmin, teams)).toBeNull();
+  it('总超管可以自行选择任一范围，含两品牌通用', () => {
+    expect(writableBrandScopes(superAdmin, teams)).toEqual(['ZHENYAN', 'YEMEI', 'SHARED']);
+  });
+
+  it('只有总超管能自行指定发布范围', () => {
+    expect(choosesBrandScope(superAdmin)).toBe(true);
+    expect(choosesBrandScope(zhenyanAdmin)).toBe(false);
+    expect(choosesBrandScope(zhenyanOperator)).toBe(false);
+  });
+});
+
+describe('总超管直接发布', () => {
+  it('总超管的投稿不进入待审队列', () => {
+    expect(publishesDirectly(superAdmin)).toBe(true);
+  });
+
+  it('品牌超管与组员组长仍需审核', () => {
+    expect(publishesDirectly(zhenyanAdmin)).toBe(false);
+    expect(publishesDirectly(zhenyanOperator)).toBe(false);
+    expect(publishesDirectly(zhenyanManager)).toBe(false);
+  });
+});
+
+describe('代管他人稿件', () => {
+  const othersPublished = (brandScope: LibraryResourceLike['brandScope']) =>
+    resource(brandScope, 'PUBLISHED', 'someone-else');
+
+  it('总超管可以编辑任意品牌的他人稿件', () => {
+    expect(canEditResource(superAdmin, teams, othersPublished('ZHENYAN'))).toBe(true);
+    expect(canEditResource(superAdmin, teams, othersPublished('YEMEI'))).toBe(true);
+    expect(canEditResource(superAdmin, teams, othersPublished('SHARED'))).toBe(true);
+  });
+
+  it('品牌超管只能编辑自己的稿件，不能代管他人', () => {
+    expect(canEditResource(zhenyanAdmin, teams, othersPublished('ZHENYAN'))).toBe(false);
+    expect(canEditResource(zhenyanAdmin, teams, resource('ZHENYAN', 'PUBLISHED', 'za'))).toBe(true);
+  });
+
+  it('组员组长只能编辑自己的稿件', () => {
+    expect(canEditResource(zhenyanOperator, teams, othersPublished('ZHENYAN'))).toBe(false);
+    expect(canEditResource(zhenyanOperator, teams, resource('ZHENYAN', 'PUBLISHED', 'zo'))).toBe(true);
+  });
+});
+
+describe('硬删除', () => {
+  it('只有总超管能彻底删除稿件', () => {
+    expect(canHardDeleteResource(superAdmin)).toBe(true);
+    expect(canHardDeleteResource(zhenyanAdmin)).toBe(false);
+    expect(canHardDeleteResource(zhenyanOperator)).toBe(false);
   });
 });
 
