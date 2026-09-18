@@ -38,6 +38,35 @@ enum LeaveRequestStatus {
   REJECTED
 }
 
+/// 学习库稿件的发布范围。SHARED 表示两品牌都可阅读，不代表两个品牌互相可见对方专属内容。
+enum ResourceBrandScope {
+  ZHENYAN
+  YEMEI
+  SHARED
+}
+
+/// 学习库稿件与版本状态。已发布内容改版时新版本进入 PENDING_REVIEW，旧版本继续可读。
+enum ResourceStatus {
+  DRAFT
+  PENDING_REVIEW
+  CHANGES_REQUESTED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ResourceCategory {
+  PRIVATE_MESSAGE
+  CONTENT_SHARING
+  DAILY_LEAD_TOP
+  CONSULTATION_FEEDBACK
+}
+
+enum ResourceForm {
+  TEXT
+  IMAGE_TEXT
+  VIDEO
+}
+
 model Team {
   id        String @id
   companyId String
@@ -367,6 +396,94 @@ model LearningSubmission {
   updatedAt DateTime @updatedAt
   @@unique([userId, moduleId])
   @@index([teamId, status])
+}
+
+/// 学习库稿件。正文与媒体不进数据库，只保留业务索引与对象存储 key。
+model LearningResource {
+  id                String             @id
+  authorId          String
+  teamId            String?
+  brandScope        ResourceBrandScope
+  category          ResourceCategory
+  form              ResourceForm
+  /// 当前工作版本的状态。改版待审期间为 PENDING_REVIEW，但只要 publishedRevisionId 存在，读者仍能看到旧版本。
+  status            ResourceStatus     @default(DRAFT)
+  /// 对读者可见的版本。为空表示从未发布过。
+  publishedRevisionId String?
+  title             String             @default("")
+  summary           String             @default("")
+  tags              String[]           @default([])
+  statisticDate     String?
+  reviewerId        String?
+  reviewNote        String?
+  publishedAt       DateTime?
+  archivedAt        DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  revisions LearningResourceRevision[]
+
+  @@index([brandScope, status, publishedAt])
+  @@index([category, publishedAt])
+  @@index([authorId, status])
+  @@index([status, updatedAt])
+}
+
+/// 稿件版本。旧版本在改版待审期间继续可读，因此正文与媒体 key 必须逐版本记录。
+model LearningResourceRevision {
+  id            String         @id
+  resourceId    String
+  version       Int            @default(1)
+  status        ResourceStatus @default(DRAFT)
+  title         String         @default("")
+  summary       String         @default("")
+  tags          String[]       @default([])
+  /// OSS object key。只存 key，不持久化短期签名地址，也不持久化正文副本。
+  bodyKey       String?
+  coverKey      String?
+  mediaKeys     String[]       @default([])
+  mediaMimeTypes String[]      @default([])
+  statisticDate String?
+  submittedAt   DateTime?
+  reviewerId    String?
+  reviewNote    String?
+  reviewedAt    DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  resource LearningResource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  @@unique([resourceId, version])
+  @@index([resourceId, status])
+  @@index([status, submittedAt])
+}
+
+/// 收藏仅是个人书签，不影响课程进度或学习完成率。
+model LearningResourceFavorite {
+  id         String   @id
+  resourceId String
+  userId     String
+  createdAt  DateTime @default(now())
+
+  @@unique([resourceId, userId])
+  @@index([userId, createdAt])
+}
+
+/// 投稿、审核、改版、归档的完整留痕。已发布内容只归档不硬删，靠这张表保留审计。
+model LearningResourceAudit {
+  id         String   @id
+  resourceId String
+  revisionId String?
+  actorId    String
+  actorName  String   @default("")
+  action     String
+  fromStatus String?
+  toStatus   String?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@index([resourceId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model Task {
