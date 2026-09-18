@@ -172,6 +172,73 @@ describe('投稿范围', () => {
   });
 });
 
+/**
+ * 极简的 Prisma where 求值器，只覆盖 readableResourceFilter 会产出的形状。
+ * 它的存在是为了验证「判定函数」与「查询条件下推」两套独立实现语义一致——
+ * 二者若不一致，就会出现判定说不可见、列表却把它查出来的越权。
+ */
+const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean => {
+  for (const [key, condition] of Object.entries(where)) {
+    if (key === 'OR') {
+      if (!(condition as Array<Record<string, unknown>>).some((clause) => matches(row, clause))) return false;
+      continue;
+    }
+    const value = row[key];
+    if (condition && typeof condition === 'object') {
+      const clause = condition as { in?: unknown[]; not?: unknown };
+      if (clause.in && !clause.in.includes(value)) return false;
+      if ('not' in clause && value === clause.not) return false;
+      continue;
+    }
+    if (value !== condition) return false;
+  }
+  return true;
+};
+
+describe('列表过滤条件与可见性判定必须一致', () => {
+  const actors: Array<[string, LibraryActor]> = [
+    ['总超管', superAdmin],
+    ['帧颜超管', zhenyanAdmin],
+    ['野美超管', yemeiAdmin],
+    ['帧颜组员', zhenyanOperator],
+    ['野美组员', yemeiOperator],
+    ['帧颜组长', zhenyanManager],
+    ['无团队组员', homelessOperator],
+  ];
+  const scopes = ['ZHENYAN', 'YEMEI', 'SHARED'] as const;
+  const statuses = ['DRAFT', 'PENDING_REVIEW', 'CHANGES_REQUESTED', 'PUBLISHED', 'ARCHIVED'] as const;
+
+  // 覆盖 品牌 × 状态 × 是否本人 的完整矩阵
+  const matrix: LibraryResourceLike[] = [];
+  for (const brandScope of scopes) {
+    for (const status of statuses) {
+      for (const authorId of ['someone-else', 'zo', 'yo']) {
+        for (const publishedRevisionId of status === 'PUBLISHED' ? ['v1'] : [null, 'v1']) {
+          matrix.push({ id: `${brandScope}-${status}-${authorId}-${publishedRevisionId}`, authorId, brandScope, status, publishedRevisionId });
+        }
+      }
+    }
+  }
+
+  it('每一个账号 × 每一篇稿件，查询条件与判定函数结果一致', () => {
+    for (const [label, actor] of actors) {
+      const filter = readableResourceFilter(actor, teams) as Record<string, unknown>;
+      for (const row of matrix) {
+        const expected = canReadResource(actor, teams, row);
+        const actual = matches(row as unknown as Record<string, unknown>, filter);
+        expect(actual, `${label} 对 ${row.id} 的判定不一致`).toBe(expected);
+      }
+    }
+  });
+
+  it('矩阵确实覆盖了跨品牌与全部状态，避免测试空转', () => {
+    // 3 品牌 × 3 作者 × (已发布 1 种版本取值 + 其余 4 个状态各 2 种)
+    expect(matrix.length).toBe(3 * 3 * (1 + 4 * 2));
+    expect(new Set(matrix.map((row) => row.brandScope)).size).toBe(3);
+    expect(new Set(matrix.map((row) => row.status)).size).toBe(statuses.length);
+  });
+});
+
 describe('列表过滤条件下推', () => {
   it('组员的过滤条件限定在可读范围，且不包含另一品牌', () => {
     const filter = readableResourceFilter(zhenyanOperator, teams);
