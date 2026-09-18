@@ -107,6 +107,11 @@
 .library-editor-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 
 .library-review{display:grid;gap:16px}
+.library-danger-zone{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 16px;border:1px solid #f0c9c9;border-radius:16px;background:linear-gradient(120deg,#fff9f9,#fff3f3)}
+.library-danger-zone>div{display:grid;gap:4px;max-width:720px}
+.library-danger-zone b{color:#b53b3b;font-size:13px}
+.library-danger-zone .ant-typography{font-size:12px}
+.library-danger-facts{margin:0;padding-left:18px;color:#5d5560;line-height:1.9;font-size:13px}
 .library-review-bar .ant-card-body{display:grid;gap:12px}
 .library-review-bar-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
 .library-review-bar-head h4{margin:0!important}

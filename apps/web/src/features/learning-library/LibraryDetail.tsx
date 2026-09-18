@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Image, Input, Modal, Skeleton, Space, Tag, Timeline, Tooltip, Typography, message } from 'antd';
-import { EditOutlined, InboxOutlined, ReloadOutlined, ShareAltOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, InboxOutlined, ReloadOutlined, ShareAltOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons';
 import { api } from '../../api';
 import type { LibraryAuditEntry, LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { auditActionLabels, categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, readBodyObject, scopeColors, scopeLabels, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { auditActionLabels, categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyObject, scopeColors, scopeLabels, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 /** 敏感信息提示：发布者与审核者都要在发布前核对脱敏。 */
@@ -127,7 +127,7 @@ export function LibraryAuditTrail({ entries }: { entries: LibraryAuditEntry[] })
   </Card>;
 }
 
-export function LibraryDetail({ resourceId, data, options, variant = 'reader', onEdit, onChanged, onLoaded }: {
+export function LibraryDetail({ resourceId, data, options, variant = 'reader', onEdit, onChanged, onLoaded, onDeleted }: {
   resourceId: string;
   data: LibraryWorkspaceData;
   options: LibraryOptions;
@@ -135,6 +135,8 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   onEdit?: (id: string) => void;
   onChanged?: () => void;
   onLoaded?: (detail: LibraryResourceDetail) => void;
+  /** 彻底删除成功后回调：容器据此关闭详情并刷新列表。 */
+  onDeleted?: (id: string) => void;
 }) {
   const [detail, setDetail] = useState<LibraryResourceDetail>();
   const [loading, setLoading] = useState(true);
@@ -146,6 +148,8 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   const [archiveReason, setArchiveReason] = useState('');
   const [sharedOpen, setSharedOpen] = useState(false);
   const [sharedReason, setSharedReason] = useState('');
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -176,6 +180,9 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
 
   const reauthorize = useCallback(() => setReloadToken((value) => value + 1), []);
 
+  // 删除前能说清楚的只有「当前版本引用到的对象」；历史版本引用的对象会一并清除，删除后由接口回报实际数量。
+  const mediaObjectCount = detail ? (detail.bodyUrl ? 1 : 0) + (detail.coverUrl ? 1 : 0) + detail.media.length : 0;
+
   const toggleFavorite = async () => {
     if (!detail) return;
     const next = !detail.favorited;
@@ -200,6 +207,31 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       setArchiveOpen(false);
       setArchiveReason('');
       reauthorize();
+      onChanged?.();
+    } catch (reason) {
+      message.error(libraryErrorText(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  /** 彻底删除：只对总超管开放，不可恢复，因此要求输入完整标题二次确认。 */
+  const hardDelete = async () => {
+    if (!detail) return;
+    if (deleteConfirmText.trim() !== detail.title.trim()) {
+      message.warning('请输入完整的稿件标题以确认删除。');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await api<{ success: boolean; deletedRevisions: number; deletedObjects: number }>(`/admin/learning-library/resources/${resourceId}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirm: true }),
+      });
+      message.success(`已彻底删除「${detail.title || '未命名资料'}」：${result.deletedRevisions} 个版本、${result.deletedObjects} 个存储对象，不可恢复`);
+      setDeleteOpen(false);
+      setDeleteConfirmText('');
+      onDeleted?.(resourceId);
       onChanged?.();
     } catch (reason) {
       message.error(libraryErrorText(reason));
@@ -286,9 +318,14 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         <Button type={detail.favorited ? 'default' : 'primary'} loading={favoritePending} icon={detail.favorited ? <StarFilled /> : <StarOutlined />} onClick={() => void toggleFavorite()}>
           {detail.favorited ? '已收藏（点击取消）' : '收藏到我的书签'}
         </Button>
-        {detail.canEdit && <Button icon={<EditOutlined />} onClick={() => onEdit?.(detail.id)}>{detail.status === 'PUBLISHED' ? '编辑（开启待审新版本）' : '编辑这篇稿件'}</Button>}
-        {detail.canEdit && detail.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布内容的改动会形成待审新版本：审核通过前，同事看到的仍是当前已发布版本。</Typography.Text>}
-        {detail.canEdit && detail.status !== 'PUBLISHED' && <Typography.Text type="secondary">草稿与被退回的稿件可以继续修改；提交后进入待审队列。</Typography.Text>}
+        {detail.canEdit && <Button icon={<EditOutlined />} onClick={() => onEdit?.(detail.id)}>
+          {detail.isAuthor === false
+            ? '代管编辑'
+            : detail.status === 'PUBLISHED' ? (options.publishesDirectly ? '编辑（提交后直接发布）' : '编辑（开启待审新版本）') : '编辑这篇稿件'}
+        </Button>}
+        {detail.canEdit && !detail.isAuthor && <Typography.Text type="warning">这篇稿件由 {memberNameOrId(data.members, detail.authorId)} 发布，你正在以总超管身份代管：改动会直接影响线上内容。</Typography.Text>}
+        {detail.canEdit && detail.isAuthor && detail.status === 'PUBLISHED' && <Typography.Text type="secondary">{options.publishesDirectly ? '改动会开启新版本，提交后立即发布，同事马上看到新内容。' : '已发布内容的改动会形成待审新版本：审核通过前，同事看到的仍是当前已发布版本。'}</Typography.Text>}
+        {detail.canEdit && detail.isAuthor && detail.status !== 'PUBLISHED' && <Typography.Text type="secondary">{options.publishesDirectly ? '草稿可以继续修改；提交后直接发布，不经过审核。' : '草稿与被退回的稿件可以继续修改；提交后进入待审队列。'}</Typography.Text>}
         {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">正在审核中：需要审核人退回后才能继续修改。</Typography.Text>}
         {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档内容不能再编辑或改版；如需继续维护，请新建一篇投稿。</Typography.Text>}
       </Space>
@@ -300,6 +337,14 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       </Space>
     </div>}
     {!showReviewerOnly && !detail.canProposeShared && detail.brandScope !== 'SHARED' && <Typography.Text type="secondary" className="library-detail-note">需要两个品牌共同阅读时，可请品牌超管在审核时提出「转为两品牌通用」，由总超管终审发布。</Typography.Text>}
+
+    {detail.canHardDelete && <div className="library-danger-zone">
+      <div>
+        <b>危险操作（仅总超管）</b>
+        <Typography.Text type="secondary">彻底删除会连同所有版本、收藏和 OSS 上的存储对象一起清除，且不可恢复。已发布内容正常情况下应当「归档」而不是删除。</Typography.Text>
+      </div>
+      <Button danger icon={<DeleteOutlined />} onClick={() => { setDeleteConfirmText(''); setDeleteOpen(true); }}>彻底删除</Button>
+    </div>}
 
     <Modal
       open={archiveOpen}
@@ -328,6 +373,33 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
         <Typography.Text>品牌超管与总超管都可以提出，但只有总超管能终审发布。这里只会留下「提出」记录并通知总超管，稿件范围不会立即改变，另一个品牌在终审通过前看不到它。</Typography.Text>
         <Input.TextArea rows={3} maxLength={200} showCount placeholder="说明为什么两个品牌都需要这篇资料（可留空）" value={sharedReason} onChange={(event) => setSharedReason(event.target.value)} />
+      </Space>
+    </Modal>
+
+    <Modal
+      open={deleteOpen}
+      title="彻底删除这篇资料"
+      okText="确认彻底删除"
+      cancelText="取消"
+      okButtonProps={{ danger: true, disabled: deleteConfirmText.trim() !== detail.title.trim() || !detail.title.trim() }}
+      confirmLoading={submitting}
+      onCancel={() => setDeleteOpen(false)}
+      onOk={() => void hardDelete()}
+    >
+      <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <Alert
+          type="error"
+          showIcon
+          message="删除后不可恢复，也没有回收站"
+          description="稿件、全部历史版本、所有同事的收藏记录，以及 OSS 上的正文、封面、图片、视频对象都会被清除。如果只是不想让人再看到，请改用「归档」。"
+        />
+        <ul className="library-danger-facts">
+          <li>稿件：{detail.title || '未命名资料'}（当前状态 {statusLabel(detail.status)}）</li>
+          <li>版本：当前是第 {detail.revisionVersion ?? 1} 版，包括历史版本与待审版本在内的所有版本都会被删除。</li>
+          <li>存储对象：当前版本引用的正文、封面与媒体共 {mediaObjectCount} 个，历史版本引用的对象也会一并清除。</li>
+        </ul>
+        <Typography.Text>请输入稿件标题「{detail.title || '未命名资料'}」以确认：</Typography.Text>
+        <Input value={deleteConfirmText} onChange={(event) => setDeleteConfirmText(event.target.value)} placeholder="输入完整标题后才能删除" />
       </Space>
     </Modal>
   </div>;

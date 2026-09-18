@@ -15,8 +15,9 @@ import './learning-library.css';
 const editableStatuses: LibraryResource['status'][] = ['DRAFT', 'CHANGES_REQUESTED', 'PUBLISHED'];
 
 /** 「我的投稿」：自己的草稿、被退回稿与已发布稿。已发布内容只读，改动需要走新版本。 */
-function MySubmissions({ data, refreshToken, onOpen, onEdit, onCreate }: {
+function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }: {
   data: LibraryWorkspaceData;
+  options: LibraryOptions;
   refreshToken: number;
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
@@ -73,7 +74,11 @@ function MySubmissions({ data, refreshToken, onOpen, onEdit, onCreate }: {
         </Space>
         {item.status === 'CHANGES_REQUESTED' && <Alert type="error" showIcon message="被退回" description={item.reviewNote || '审核人没有填写原因，请联系审核人确认。'} />}
         {item.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">已提交，等待超管审核</Typography.Text>}
-        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">已发布 · 发布于 {formatDateTime(item.publishedAt)}；点「编辑」会开启待审新版本，审核通过前同事看到的仍是当前版本。</Typography.Text>}
+        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">
+          已发布 · 发布于 {formatDateTime(item.publishedAt)}；{options.publishesDirectly
+            ? '点「编辑」会开启新版本，提交后直接发布，同事立即看到新内容。'
+            : '点「编辑」会开启待审新版本，审核通过前同事看到的仍是当前版本。'}
+        </Typography.Text>}
         {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表；审核记录保留。</Typography.Text>}
       </div>}
     />)}
@@ -111,9 +116,10 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
   const bumpRefresh = useCallback(() => setRefreshToken((value) => value + 1), []);
 
   const openEditor = (resourceId?: string) => {
-    // 只有新建时才受投稿范围限制：打开已存在的草稿不受影响。
-    if (!resourceId && options && options.writableScope === null) {
-      message.warning('当前账号没有可投稿的品牌范围（总超管账号不归属单一品牌），无法新建投稿。');
+    // 只有新建时才受投稿范围限制：打开已存在的稿件不受影响。
+    // writableScope 是单值时代的兼容字段，多选（总超管）时为 null，不能用它判断「不能投稿」。
+    if (!resourceId && options && options.writableScopes.length === 0) {
+      message.warning('当前账号没有可投稿的品牌范围，请联系管理员核对团队归属后再投稿。');
       return;
     }
     setDetailId(undefined);
@@ -135,15 +141,20 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         </Space>
       </div>
       <div className="library-hero-actions">
-        {options.writableScope
+        {options.writableScopes.length > 0
           ? <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => openEditor()}>新建投稿</Button>
-          : <Tooltip title="投稿只能写到自己所属品牌，由服务端按团队归属判定；总超管账号不归属单一品牌，因此不能新建投稿。">
+          : <Tooltip title="投稿只能写到自己所属品牌，由服务端按团队归属判定。没有可投稿范围通常是团队归属没配置，请联系管理员核对。">
             <Button size="large" icon={<PlusOutlined />} disabled>新建投稿</Button>
           </Tooltip>}
         <Button size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</Button>
         <Typography.Text className="library-hero-note">
-          {options.writableScope ? `你的投稿范围：${scopeLabels[options.writableScope]}` : '你的账号没有可投稿的品牌范围，请联系管理员核对团队归属'}
+          {options.writableScopes.length === 0
+            ? '你的账号没有可投稿的品牌范围，请联系管理员核对团队归属'
+            : options.choosesBrandScope
+              ? `你可以投稿到：${options.writableScopes.map((scope) => scope.label).join(' / ')}（在新建时选择）`
+              : `你的投稿范围：${scopeLabels[options.writableScopes[0].code]}`}
         </Typography.Text>
+        {options.publishesDirectly && options.writableScopes.length > 0 && <Typography.Text className="library-hero-note">总超管投稿不经审核：提交后直接发布。</Typography.Text>}
       </div>
     </section>
 
@@ -159,7 +170,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         {
           key: 'MINE',
           label: '我的投稿',
-          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} refreshToken={refreshToken} onOpen={setDetailId} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
+          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} options={options} refreshToken={refreshToken} onOpen={setDetailId} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
         },
         ...(options.canReview ? [{
           key: 'REVIEW',
@@ -181,6 +192,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         options={options}
         onEdit={(id) => openEditor(id)}
         onChanged={bumpRefresh}
+        onDeleted={() => { setDetailId(undefined); bumpRefresh(); }}
       />}
     </Drawer>
 

@@ -3,9 +3,9 @@ import { Alert, Button, Card, DatePicker, Drawer, Input, Modal, Progress, Select
 import { CloudUploadOutlined, DeleteOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
-import type { LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
+import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
 import { LibraryBodyView, LibraryMediaGallery, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, probeVideoDurationMs, readBodyObject, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -47,6 +47,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [id, setId] = useState(resourceId);
   const [category, setCategory] = useState<LibraryCategory>();
   const [form, setForm] = useState<LibraryForm>();
+  // 只有总超管能自选发布范围；其他人由服务端按团队归属写死。
+  const [brandScope, setBrandScope] = useState<LibraryBrandScope | undefined>(options.writableScopes[0]?.code);
   const [creating, setCreating] = useState(false);
   const [detail, setDetail] = useState<LibraryResourceDetail>();
   const [meta, setMeta] = useState<Meta>(emptyMeta);
@@ -63,6 +65,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [preview, setPreview] = useState(false);
   const [submittedStatus, setSubmittedStatus] = useState<LibraryResource['status']>();
   const [confirmClose, setConfirmClose] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const limits = options.limits;
 
   const loadDetail = async (targetId: string, fillLocal: boolean) => {
@@ -70,8 +73,10 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     setDetail(result);
     setCategory(result.category);
     setForm(result.form);
-    // 只能编辑的状态由服务端 canEdit 判定：不可编辑时直接进入只读的「已提交」视图，避免用户白填一屏。
-    setSubmittedStatus(result.canEdit ? undefined : result.status);
+    setBrandScope(result.brandScope);
+    // 只能编辑的状态由服务端 canEdit 判定：不可编辑时进入只读的「已提交」视图，避免用户白填一屏。
+    // 已经进入终态（例如总超管直接发布）时保持只读，不因为 canEdit 重新为真而解锁。
+    setSubmittedStatus((current) => (result.canEdit ? current : result.status));
     if (fillLocal) {
       setMeta(metaOf(result));
       setSnapshot(metaOf(result));
@@ -101,6 +106,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         setDetail(result);
         setCategory(result.category);
         setForm(result.form);
+        setBrandScope(result.brandScope);
         setSubmittedStatus(result.canEdit ? undefined : result.status);
         // 本地表单以服务端当前草稿版本（改版时就是复制出来的新版本）为初值。
         setMeta(metaOf(result));
@@ -154,14 +160,17 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
 
   const createDraft = async () => {
     if (!category || !form) { message.info('请先选择业务分类和内容形式'); return; }
+    if (options.choosesBrandScope && !brandScope) { message.info('请选择这篇稿件的发布范围'); return; }
     setCreating(true);
     try {
       const created = await api<LibraryResource & { revisionId: string }>('/learning-library/resources', {
         method: 'POST',
-        body: JSON.stringify({ category, form, title: '', summary: '', tags: [] }),
+        // brandScope 只有总超管传了才生效；其他角色即使传了也会被服务端覆盖成自己品牌。
+        body: JSON.stringify({ category, form, brandScope: options.choosesBrandScope ? brandScope : undefined, title: '', summary: '', tags: [] }),
       });
       setId(created.id);
-      message.success('草稿已建立：可以继续填写内容并上传媒体');
+      setBrandScope(created.brandScope);
+      message.success(options.publishesDirectly ? '草稿已建立：填完后提交会直接发布' : '草稿已建立：可以继续填写内容并上传媒体');
       onSaved(created.id);
     } catch (error) {
       message.error(libraryErrorText(error, '草稿建立失败，请稍后重试。'));
@@ -262,16 +271,25 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     if (!id) return;
     const blocker = submitBlockers();
     if (blocker) { message.warning(blocker); return; }
+    // 总超管的投稿直接发布、不可撤回，先让他确认一次。
+    if (options.publishesDirectly) { setConfirmPublish(true); return; }
+    await runSubmit();
+  };
+
+  const runSubmit = async () => {
+    if (!id) return false;
     const saved = await saveDraft(true);
-    if (!saved) return;
+    if (!saved) return false;
     setBusy('submit');
     try {
       const updated = await api<LibraryResource>(`/learning-library/resources/${id}/submit`, { method: 'POST' });
       setSubmittedStatus(updated.status);
-      message.success('已提交审核：通过后才会对同事可见');
+      message.success(options.publishesDirectly ? '已直接发布：同事现在就能看到这篇资料' : '已提交审核：通过后才会对同事可见');
       onSaved(id);
+      return true;
     } catch (error) {
-      message.error(libraryErrorText(error, '提交审核没有成功，请稍后重试。'));
+      message.error(libraryErrorText(error, options.publishesDirectly ? '发布没有成功，请稍后重试。' : '提交审核没有成功，请稍后重试。'));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -328,8 +346,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     return { server, local };
   }, [detail, bodyText]);
 
-  const writableScope = options.writableScope;
-  const title = submittedStatus ? '投稿已提交审核' : id ? '编辑投稿' : '新建投稿';
+  const delegated = !!detail && detail.isAuthor === false && detail.canEdit;
+  const authorLabel = detail ? memberNameOrId(data.members, detail.authorId) : '';
+  const title = submittedStatus
+    ? (submittedStatus === 'PUBLISHED' ? '已直接发布' : '投稿已提交审核')
+    : id ? (delegated ? '代管编辑' : '编辑投稿') : '新建投稿';
 
   return <>
     <Drawer
@@ -341,7 +362,9 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       footer={id && !submittedStatus && !loadError ? <div className="library-editor-footer">
         <Space>
           <Button icon={<SaveOutlined />} loading={busy === 'save'} onClick={() => void saveDraft()}>保存草稿</Button>
-          <Button type="primary" icon={<SendOutlined />} loading={busy === 'submit'} onClick={() => void submit()}>提交审核</Button>
+          <Button type="primary" icon={<SendOutlined />} loading={busy === 'submit'} onClick={() => void submit()}>
+            {options.publishesDirectly ? '提交并直接发布' : '提交审核'}
+          </Button>
         </Space>
         <Space>
           <Button icon={<EyeOutlined />} onClick={() => setPreview((value) => !value)}>{preview ? '收起预览' : '预览效果'}</Button>
@@ -353,11 +376,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         <Alert
           type="info"
           showIcon
-          message="投稿前先确定分类与内容形式"
-          description="分类与内容形式在草稿建立后不能再修改（接口只允许修改标题、摘要、标签、统计日期与正文媒体），请确认后再创建。"
+          message="投稿前先确定分类、内容形式与发布范围"
+          description="这三项在草稿建立后不能再修改（接口只允许修改标题、摘要、标签、统计日期与正文媒体），请确认后再创建。"
         />
-        {writableScope === null
-          ? <Alert className="library-editor-blocked" type="warning" showIcon message="当前账号没有可投稿的品牌范围" description="投稿只能写到你自己所属的品牌，由服务端根据团队归属判定。总超管账号不归属单一品牌，因此不能新建投稿；如果这是误判，请联系管理员核对你的团队归属。" />
+        {options.writableScopes.length === 0
+          ? <Alert className="library-editor-blocked" type="warning" showIcon message="当前账号没有可投稿的品牌范围" description="投稿只能写到你自己所属的品牌，由服务端根据团队归属判定。如果这是误判（例如你的团队归属没有配置），请联系管理员核对后再投稿。" />
           : <>
             <div className="library-editor-create-row">
               <Typography.Text>业务分类</Typography.Text>
@@ -383,8 +406,21 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
               />
             </div>
             <div className="library-editor-create-row">
-              <Typography.Text>适用品牌</Typography.Text>
-              <Typography.Text><Tag color="purple">{scopeLabels[writableScope]}</Tag>品牌由服务端按你的团队归属判定，前端不能自行指定；需要两品牌通用时由总超管终审。</Typography.Text>
+              <Typography.Text>发布范围</Typography.Text>
+              {options.choosesBrandScope
+                ? <>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={brandScope}
+                    onChange={setBrandScope}
+                    options={options.writableScopes.map((item) => ({
+                      value: item.code,
+                      label: item.code === 'SHARED' ? '两品牌通用（帧颜与野美都能看到）' : item.label,
+                    }))}
+                  />
+                  <Typography.Text type="secondary">你是总超管，可以自己决定发布范围：「两品牌通用」在发布后对两个品牌的所有同事可见。范围建立后不能再改，需要更换请新建投稿。</Typography.Text>
+                </>
+                : <Typography.Text><Tag color="purple">{options.writableScopes[0] ? scopeLabels[options.writableScopes[0].code] : '未确定'}</Tag>品牌由服务端按你的团队归属判定，不能自行指定；需要两品牌通用时由总超管终审发布。</Typography.Text>}
             </div>
             <Button type="primary" size="large" loading={creating} onClick={() => void createDraft()}>建立草稿并继续</Button>
           </>}
@@ -402,22 +438,36 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       />}
 
       {id && !loadError && <Spin spinning={loading}>
+        {delegated && !submittedStatus && <Alert
+          className="library-editor-submitted"
+          type="warning"
+          showIcon
+          message={`你正在修改 ${authorLabel} 发布的稿件（总超管代管）`}
+          description={<Space direction="vertical" size={6}>
+            <span>这篇稿件的原作者是 {authorLabel}。作为总超管，你可以修改任何品牌的他人稿件，但这里的改动会直接影响线上内容。</span>
+            <span>{options.publishesDirectly ? '提交后会立即替换线上版本，同事马上看到你改过的内容，请确认无误再提交。' : '提交后会进入审核队列，通过后才替换线上版本。'}</span>
+          </Space>}
+        />}
         {detail?.status === 'PUBLISHED' && !submittedStatus && <Alert
           className="library-editor-submitted"
           type="info"
           showIcon
-          message="这是对已发布稿件的改版"
-          description="已开启一个待审新版本，内容以当前已发布版本为底稿复制。提交审核并通过之前，同事看到的仍然是当前已发布版本。"
+          message={delegated ? '已为这篇已发布稿件开启新版本' : '这是对已发布稿件的改版'}
+          description={options.publishesDirectly
+            ? '已开启一个新版本，内容以当前已发布版本为底稿复制。提交后立即发布，线上内容会变成你修改后的版本。'
+            : '已开启一个待审新版本，内容以当前已发布版本为底稿复制。提交审核并通过之前，同事看到的仍然是当前已发布版本。'}
         />}
         {bodyReadFailed && <Alert className="library-editor-body-warning" type="warning" showIcon message="正文没有读取出来" description={<Space direction="vertical" size={6}><span>{bodyReadFailed}</span><span>点「重新读取正文」会重新申请读取授权，并覆盖下面尚未保存的正文；如果仍然读不到，可以直接重填后保存。</span><Button size="small" icon={<ReloadOutlined />} loading={busy === 'save'} onClick={() => void reloadBody()}>重新读取正文</Button></Space>} />}
 
         {submittedStatus && <Alert
           className="library-editor-submitted"
-          type="success"
+          type={submittedStatus === 'PUBLISHED' ? 'success' : 'info'}
           showIcon
           message={`当前状态：${statusLabel(submittedStatus)}`}
           description={<Space direction="vertical" size={6}>
-            <span>稿件已进入审核队列，审核通过后其他同事才能看到。审核期间如需修改，需要先由审核人退回。</span>
+            {submittedStatus === 'PUBLISHED'
+              ? <span>{options.publishesDirectly ? '你的投稿不经过审核：提交即发布，同事现在就能看到这篇资料。' : '稿件已发布。'}{delegated ? '（本次为代管修改，线上内容已是修改后的版本。）' : ''}</span>
+              : <span>稿件已进入审核队列，审核通过后其他同事才能看到。审核期间如需修改，需要先由审核人退回。</span>}
             <Space><Tag color={statusColor(submittedStatus)}>{statusLabel(submittedStatus)}</Tag><Button size="small" onClick={() => { onOpenDetail(id); }}>查看详情与审核记录</Button></Space>
           </Space>}
         />}
@@ -426,7 +476,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           <div className="library-editor-facts">
             <span>业务分类<Tag color="purple">{category ? categoryLabels[category] : '—'}</Tag></span>
             <span>内容形式<Tag>{form ? formLabels[form] : '—'}</Tag></span>
-            <span>适用品牌<Tag color="purple">{writableScope ? scopeLabels[writableScope] : '未确定'}</Tag></span>
+            <span>发布范围<Tag color="purple">{brandScope ? scopeLabels[brandScope] : '未确定'}</Tag></span>
           </div>
           <div className="library-editor-field">
             <Typography.Text>标题（必填）</Typography.Text>
@@ -535,10 +585,10 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           <Space wrap size={6}>
             {category && <Tag color="purple">{categoryLabels[category]}</Tag>}
             {form && <Tag>{formLabels[form]}</Tag>}
-            {writableScope && <Tag color="purple">{scopeLabels[writableScope]}</Tag>}
+            {brandScope && <Tag color="purple">{scopeLabels[brandScope]}</Tag>}
           </Space>
           <Typography.Title level={4}>{meta.title || '未命名资料'}</Typography.Title>
-          <Typography.Text type="secondary">投稿人：{data.user?.name ?? '我'} · 尚未发布</Typography.Text>
+          <Typography.Text type="secondary">投稿人：{detail ? memberName(data.members, detail.authorId, data.user?.id) : (data.user?.name ?? '我')} · 尚未发布</Typography.Text>
           <p className="library-editor-preview-summary">{meta.summary || '还没有填写摘要。'}</p>
           {meta.tags.length > 0 && <div className="library-detail-tags">{meta.tags.map((tag) => <Tag key={tag}>#{tag}</Tag>)}</div>}
           {bodyText.trim() ? <div className="library-body-text">{bodyText}</div> : <Alert type="info" showIcon message="正文还是空的" />}
@@ -550,6 +600,25 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         </Card>}
       </Spin>}
     </Drawer>
+
+    <Modal
+      open={confirmPublish}
+      title="确认直接发布"
+      okText="确认发布"
+      cancelText="再检查一下"
+      okButtonProps={{ danger: true }}
+      confirmLoading={busy === 'submit'}
+      onCancel={() => setConfirmPublish(false)}
+      onOk={() => { void runSubmit().then((ok) => { if (ok) setConfirmPublish(false); }); }}
+    >
+      <Space direction="vertical" size={8}>
+        <Typography.Text>你的投稿不进入审核队列：提交后立即发布，同事马上就能看到。</Typography.Text>
+        <Typography.Text type="secondary">发布范围：{brandScope ? scopeLabels[brandScope] : '未确定'}。</Typography.Text>
+        {delegated && <Typography.Text type="warning">这篇稿件由 {authorLabel} 发布，你正在代管修改，发布会直接替换线上内容。</Typography.Text>}
+        {detail?.status === 'PUBLISHED' && <Typography.Text type="secondary">当前已发布版本会被这次提交的内容替换，旧版本保留在审计记录里。</Typography.Text>}
+        <Typography.Text type="secondary">发布后如需调整，可以再次编辑并提交，新的改动同样会直接生效。</Typography.Text>
+      </Space>
+    </Modal>
 
     <Modal
       open={confirmClose}

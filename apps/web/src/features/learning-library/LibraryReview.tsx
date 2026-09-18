@@ -206,6 +206,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
         options={options}
         variant="review"
         onLoaded={setPreviewDetail}
+        onDeleted={() => { setPreviewId(undefined); setPreviewDetail(undefined); refresh(); }}
       />}
     </Drawer>
 
