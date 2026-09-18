@@ -32,7 +32,8 @@ import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatu
 import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
 import { filterResources, sortByPublishedDesc } from './learning-library/search';
-import { LocalLibraryStorage, createLibraryStorage, verifyLocalToken } from './learning-library/storage';
+import { LocalLibraryStorage, verifyLocalToken } from './learning-library/storage';
+import { createLibraryStorage } from './learning-library/create-storage';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];

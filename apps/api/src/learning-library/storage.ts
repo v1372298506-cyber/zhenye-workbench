@@ -152,13 +152,5 @@ export class LocalLibraryStorage implements LibraryStorage {
   }
 }
 
-/**
- * 选择存储实现。
- * 默认 local；配置为 oss 但凭据不完整时直接报错，不静默回落到本地磁盘——
- * 否则生产环境会以为内容进了对象存储，实际落在了服务器上。
- */
-export const createLibraryStorage = (): LibraryStorage => {
-  const mode = (process.env.LEARNING_LIBRARY_STORAGE ?? 'local').toLowerCase();
-  if (mode === 'oss') throw new Error('OSS_STORAGE_NOT_IMPLEMENTED');
-  return new LocalLibraryStorage();
-};
+// 存储实现的选择在 create-storage.ts：那里同时依赖本文件与 oss-storage.ts，
+// 放在这里会形成循环依赖。
