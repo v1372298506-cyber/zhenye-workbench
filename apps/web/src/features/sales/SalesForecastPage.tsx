@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import { Alert, Card, Col, DatePicker, Descriptions, InputNumber, Row, Select, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
-import { api } from './api';
+import { api } from '../../api';
 import './sales-forecast.css';
 
 type ForecastParameter = {

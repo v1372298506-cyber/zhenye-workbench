@@ -2,9 +2,9 @@ import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {RightOutlined} from '@ant-design/icons';
 import {Button,DatePicker,Drawer,Empty,Progress,Skeleton,Space,Tag,Typography} from 'antd';
 import dayjs from 'dayjs';
-import type {ManagerDashboard,ManagementFollowUp,Summary} from './types';
-import {FeedbackState} from './FeedbackState';
-import {NewcomerTag} from './NewcomerTag';
+import type {ManagerDashboard,ManagementFollowUp,Summary} from '../../types';
+import {FeedbackState} from '../../shared/components/FeedbackState';
+import {NewcomerTag} from '../../shared/components/NewcomerTag';
 import './manager-core-workspace.css';
 import './manager-mobile-feed.css';
 

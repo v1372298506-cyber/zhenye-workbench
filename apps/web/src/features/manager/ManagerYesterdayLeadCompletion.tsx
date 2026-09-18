@@ -1,9 +1,9 @@
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Button,Card,Empty,Progress,Skeleton,Space,Tag,Typography } from 'antd';
-import type { YesterdayLeadCompletion } from './types';
-import { FeedbackState } from './FeedbackState';
-import { NewcomerTag } from './NewcomerTag';
+import type { YesterdayLeadCompletion } from '../../types';
+import { FeedbackState } from '../../shared/components/FeedbackState';
+import { NewcomerTag } from '../../shared/components/NewcomerTag';
 import './manager-yesterday-lead-completion.css';
 
 const streakTag=(days:number|null)=>{

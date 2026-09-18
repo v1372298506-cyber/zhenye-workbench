@@ -3,10 +3,10 @@ import {createPortal} from 'react-dom';
 import {Button,Progress,Skeleton,Tag} from 'antd';
 import {CloseOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
-import {api} from './api';
-import {NewcomerTag} from './NewcomerTag';
-import {newcomerInfo} from './newcomer';
-import type {AdminYesterdayBriefing,Goal,ManagerDashboard,NewcomerStatus,Summary,User,YesterdayLeadCompletion} from './types';
+import {api} from '../../api';
+import {NewcomerTag} from '../../shared/components/NewcomerTag';
+import {newcomerInfo} from '../../newcomer';
+import type {AdminYesterdayBriefing,Goal,ManagerDashboard,NewcomerStatus,Summary,User,YesterdayLeadCompletion} from '../../types';
 import './mobile-daily-briefing.css';
 
 type MonthlyValues={validLeads:number;dispatchCustomers:number;gmv:number};

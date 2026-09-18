@@ -2,12 +2,12 @@ import {useEffect,useState} from 'react';
 import {Alert,Button,DatePicker,Drawer,Empty,Input,Segmented,Select,Space,Tag} from 'antd';
 import type {ColumnsType} from 'antd/es/table';
 import dayjs from 'dayjs';
-import {api} from './api';
-import {BoundedTable} from './BoundedTable';
-import {comparison,ratio} from './sales-metrics';
+import {api} from '../../api';
+import {BoundedTable} from '../../shared/components/BoundedTable';
+import {comparison,ratio} from '../../sales-metrics';
 import './sales-board.css';
-import {FeedbackState} from './FeedbackState';
-import {CrmDataStatus} from './CrmDataStatus';
+import {FeedbackState} from '../../shared/components/FeedbackState';
+import {CrmDataStatus} from '../../shared/components/CrmDataStatus';
 
 type Project={id:string;name:string;gmv:number;deal_orders:number;deal_customers:number;dispatch_customers?:number;share?:number;cycle_days?:number|null;cycle_samples?:number;focus?:'MAJOR'|'REGENERATIVE';children?:Project[]};
 type Overview={gmv:number;deal_orders:number;deal_customers:number;average_order_value:number;cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[];dispatch_projects:Project[];deal_projects:Project[]};

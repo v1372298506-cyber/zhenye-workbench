@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
-import { BoundedTable as Table } from './BoundedTable';
+import { BoundedTable as Table } from '../../shared/components/BoundedTable';
 import dayjs from 'dayjs';
-import { api } from './api';
-import type { Goal, Summary, User } from './types';
-import { goalProgress, monthPace, paceLabels } from './goal-progress';
-import { conversionMetrics, memberGoalState } from './member-metrics';
-import { CrmDataStatus } from './CrmDataStatus';
-import { NewcomerTag } from './NewcomerTag';
-import { newcomerInfo } from './newcomer';
+import { api } from '../../api';
+import type { Goal, Summary, User } from '../../types';
+import { goalProgress, monthPace, paceLabels } from '../../goal-progress';
+import { conversionMetrics, memberGoalState } from '../../member-metrics';
+import { CrmDataStatus } from '../../shared/components/CrmDataStatus';
+import { NewcomerTag } from '../../shared/components/NewcomerTag';
+import { newcomerInfo } from '../../newcomer';
 import './personal-goals.css';
 
 const metrics=[{code:'total_customers',name:'录入客户',unit:'人'},{code:'valid_leads',name:'有效客资',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}];

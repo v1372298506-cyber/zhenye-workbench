@@ -1,5 +1,5 @@
 import { Tag } from 'antd';
-import type { NewcomerInfo } from './newcomer';
+import type { NewcomerInfo } from '../../newcomer';
 
 /** Small, literal identity marker used next to a member name in data views. */
 export function NewcomerTag({value}:{value?:NewcomerInfo|null}){

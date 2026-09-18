@@ -1,10 +1,10 @@
 import { Card, Tag, Tooltip } from 'antd';
-import type { Effectiveness, Goal, Summary, User } from './types';
-import { goalProgress, monthPace, paceLabels, type PaceState } from './goal-progress';
+import type { Effectiveness, Goal, Summary, User } from '../../types';
+import { goalProgress, monthPace, paceLabels, type PaceState } from '../../goal-progress';
 import './team-goals-board.css';
 import { MemberProgressPanel } from './MemberProgressPanel';
-import { FeedbackState } from './FeedbackState';
-import { CrmDataStatus } from './CrmDataStatus';
+import { FeedbackState } from '../../shared/components/FeedbackState';
+import { CrmDataStatus } from '../../shared/components/CrmDataStatus';
 
 const metrics = [
   { code: 'valid_leads', field: 'validLeads', name: '有效客资', unit: '人', color: '#7361e8', caption: '获客质量' },

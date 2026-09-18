@@ -48,5 +48,6 @@ docker compose up -d --build
 - [项目总蓝图](docs/project-blueprint.md)：产品框架、角色、功能完成度、问题和优先级
 - [后续路线](docs/roadmap.md)：产品北极星、实施记录和阶段计划
 - [CRM 网关契约](docs/crm-gateway-contract.md)：真实数据请求、口径和安全边界
+- [前端项目结构](docs/project-structure.md)：模块目录、公共组件与新增功能落位规则
 - [独立模块接入规范](docs/module-integration.md)：现有工具如何注册和后续统一身份
 - [运行保障](docs/operations.md)：备份、监控和恢复流程

@@ -1,17 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
-import { ManagerTodayChecklist, type ManagerChecklistItem } from './ManagerTodayChecklist';
-import { ManagerBoardTabs, ManagerCoreWorkspace } from './ManagerCoreWorkspace';
+import { ManagerTodayChecklist, type ManagerChecklistItem } from './features/manager/ManagerTodayChecklist';
+import { ManagerBoardTabs, ManagerCoreWorkspace } from './features/manager/ManagerCoreWorkspace';
 import { normalizeAccountUsername } from './account-username';
-import { ManagerYesterdayLeadCompletion } from './ManagerYesterdayLeadCompletion';
-import { MobileDailyBriefing } from './MobileDailyBriefing';
-import { FeedbackState } from './FeedbackState';
-import { CrmDataStatus } from './CrmDataStatus';
-import { NewcomerTag } from './NewcomerTag';
+import { ManagerYesterdayLeadCompletion } from './features/manager/ManagerYesterdayLeadCompletion';
+import { MobileDailyBriefing } from './features/daily-briefing/MobileDailyBriefing';
+import { FeedbackState } from './shared/components/FeedbackState';
+import { CrmDataStatus } from './shared/components/CrmDataStatus';
+import { NewcomerTag } from './shared/components/NewcomerTag';
 import { newcomerInfo } from './newcomer';
-import { SalesForecastPage } from './SalesForecastPage';
-import { BoundedTable as Table } from './BoundedTable';
-import './desktop-scroll.css';
+import { SalesForecastPage } from './features/sales/SalesForecastPage';
+import { BoundedTable as Table } from './shared/components/BoundedTable';
+import './shared/components/desktop-scroll.css';
 import { monthPace } from './goal-progress';
 import { submissionTiming } from './report-status';
 import {
@@ -77,7 +77,9 @@ import {
 } from "react-router-dom";
 import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
-import { useRegisterSW } from "virtual:pwa-register/react";
+import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
+import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
+export { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 import type {
   Goal,
   DailyGoal,
@@ -123,9 +125,9 @@ const dailyReportSaveMessage=(error:unknown)=>{const code=error instanceof Error
 
 const { Header, Sider, Content } = Layout;
 const { RangePicker } = DatePicker;
-const TeamGoalsBoard=lazy(()=>import('./TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
-const SalesBoard=lazy(()=>import('./SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
-const PersonalBoards=lazy(()=>import('./PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
+const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
+const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
+const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
 const roleLabel = {
   OPERATOR: "业务专员",
   MANAGER: "组长",
@@ -136,24 +138,11 @@ const roleLabel = {
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const isBrandAdminRole=(role:Role|undefined)=>role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const roleBrand=(role:Role|undefined):BrandKey|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
-export const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习中心'},{value:'TASKS',label:'任务中心'},{value:'TEAM',label:'团队成员'},{value:'FOLLOW_UPS',label:'管理跟进'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
-export const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'},{value:'HOME_LEARNING',label:'学习中心'}];
-export const operatorFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'DATA_CENTER',label:'数据中心（我的周报）'}];
-export const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_PERSONAL_SALES',label:'我的成交看板'},{value:'HOME_LEARNING',label:'学习地图'}];
-const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:managerFeatureOptions.map(item=>item.value),OPERATOR:operatorFeatureOptions.map(item=>item.value)};
-const defaultHomeModulesByRole:Partial<Record<Role,string[]>>={MANAGER:managerHomeModuleOptions.map(item=>item.value),OPERATOR:operatorHomeModuleOptions.map(item=>item.value)};
-export const canViewFeature=(user:User|undefined,feature:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS');return configured.length?configured.includes(feature):(defaultFeaturesByRole[user.role]??[]).includes(feature);};
-export const canViewHomeModule=(user:User|undefined,module:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>item.startsWith('HOME_'));return configured.length?configured.includes(module):(defaultHomeModulesByRole[user.role]??[]).includes(module);};
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
   ThunderboltOutlined: <ThunderboltOutlined />,
 };
-
-function PwaUpdatePrompt() {
-  const {needRefresh:[needRefresh,setNeedRefresh],offlineReady:[offlineReady,setOfflineReady],updateServiceWorker}=useRegisterSW();
-  return <>{needRefresh&&<Modal open title="全站运营工作台有新版本" okText="立即更新" cancelText="稍后" onOk={()=>void updateServiceWorker(true)} onCancel={()=>setNeedRefresh(false)}>更新后会自动重新打开，账号和业务数据不会丢失。</Modal>}{offlineReady&&<Modal open title="工作台已准备完成" footer={<Button type="primary" onClick={()=>setOfflineReady(false)}>知道了</Button>} closable={false}>基础页面已缓存；网络短暂波动时仍可打开工作台，CRM 实时数据需要联网。</Modal>}</>;
-}
 
 function useWorkspace() {
   const [selectedMonth,setSelectedMonth]=useState(dayjs().format('YYYY-MM'));

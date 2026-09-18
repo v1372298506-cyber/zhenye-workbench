@@ -1,6 +1,6 @@
 import { Tag } from 'antd';
 import dayjs from 'dayjs';
-import type { Summary } from './types';
+import type { Summary } from '../../types';
 import './crm-data-status.css';
 
 type CrmState = Omit<Pick<Summary,'syncStatus'|'syncedAt'|'warning'|'source'|'cacheValidUntil'|'cacheTtlSeconds'>,'warning'|'syncedAt'> & {syncedAt?:string;warning?:string|null};
