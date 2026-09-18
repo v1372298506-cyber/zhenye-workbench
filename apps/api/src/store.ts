@@ -75,6 +75,8 @@ export class WorkbenchStore {
     return this.prisma.learningResource.update({where:{id},data});
   }
   async libraryRevisions(resourceId:string){return this.prisma.learningResourceRevision.findMany({where:{resourceId},orderBy:{version:'desc'}});}
+  /** 列表页一次取回所有已发布版本，避免逐条查询。 */
+  async libraryRevisionsByIds(ids:string[]){return ids.length?this.prisma.learningResourceRevision.findMany({where:{id:{in:ids}}}):[];}
   async libraryRevision(id:string){return this.prisma.learningResourceRevision.findUnique({where:{id}});}
   async createLibraryRevision(input:{id:string;resourceId:string;version:number;status:string;title:string;summary:string;tags:string[];bodyKey?:string|null;coverKey?:string|null;mediaKeys?:string[];mediaMimeTypes?:string[];statisticDate?:string|null;submittedAt?:Date|null}){
     return this.prisma.learningResourceRevision.create({data:{...input,status:input.status as any,bodyKey:input.bodyKey??null,coverKey:input.coverKey??null,mediaKeys:input.mediaKeys??[],mediaMimeTypes:input.mediaMimeTypes??[],statisticDate:input.statisticDate??null,submittedAt:input.submittedAt??null}});

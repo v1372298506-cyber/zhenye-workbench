@@ -30,7 +30,8 @@ const resource = (
   brandScope: LibraryResourceLike['brandScope'],
   status: LibraryResourceLike['status'],
   authorId = 'someone-else',
-): LibraryResourceLike => ({ id: `r-${brandScope}-${status}`, authorId, brandScope, status });
+  publishedRevisionId: string | null = status === 'PUBLISHED' ? 'v1' : null,
+): LibraryResourceLike => ({ id: `r-${brandScope}-${status}`, authorId, brandScope, status, publishedRevisionId });
 
 describe('团队品牌兜底', () => {
   it('历史团队没有 brand 时按帧颜处理，避免老数据整片漏掉', () => {
@@ -113,6 +114,19 @@ describe('状态可见性', () => {
   it('归档后普通读者不可读，仍保留在审核队列供查阅', () => {
     expect(canReadResource(zhenyanOperator, teams, resource('ZHENYAN', 'ARCHIVED'))).toBe(false);
     expect(canReadResource(zhenyanAdmin, teams, resource('ZHENYAN', 'ARCHIVED'))).toBe(true);
+  });
+
+  it('已发布稿件改版待审时旧版本继续可读，审核通过后才替换', () => {
+    const revising = resource('ZHENYAN', 'PENDING_REVIEW', 'other', 'v1');
+    expect(canReadResource(zhenyanOperator, teams, revising)).toBe(true);
+  });
+
+  it('从未发布过的待审稿件对读者不可见', () => {
+    expect(canReadResource(zhenyanOperator, teams, resource('ZHENYAN', 'PENDING_REVIEW', 'other', null))).toBe(false);
+  });
+
+  it('改版待审期间归档，旧版本随之撤下', () => {
+    expect(canReadResource(zhenyanOperator, teams, resource('ZHENYAN', 'ARCHIVED', 'other', 'v1'))).toBe(false);
   });
 });
 

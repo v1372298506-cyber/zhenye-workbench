@@ -3,7 +3,7 @@ import { canReadGoal, canWriteGoal } from './goal-access';
 import { conversionSample, teamConversion, memberLight, followUpAchieved } from './dashboard-status';
 import { salesPeriod } from './sales-period';
 import { boardMembers, visibleTeams } from './board-scope';
-import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Query, RequestMethod, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, MiddlewareConsumer, Module, NestMiddleware, Param, Patch, Post, Put, Query, Req, RequestMethod, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
@@ -27,6 +27,12 @@ import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope
 import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
+import { actorBrand, canManageSharedResource, canReadResource, canReviewResource, readableBrandScopes, readableResourceFilter, writableBrandScope } from './learning-library/visibility';
+import { canTransition, isAuthorEditable, reviewDecisionError } from './learning-library/resource-status';
+import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
+import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
+import { filterResources, sortByPublishedDesc } from './learning-library/search';
+import { LocalLibraryStorage, createLibraryStorage, verifyLocalToken } from './learning-library/storage';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -37,6 +43,22 @@ const scopedTeamIds = (actor:any) => new Set(teamsForActor(actor).map(team=>team
 const canAccessTeamScope = (actor:any,teamId:string|null|undefined) => canAccessTeam(actor,teamId,store.teams);
 const canAccessMemberScope = (actor:any,member:any) => canAccessMember(actor,member,store.teams);
 const isBrandScopedAdmin = (actor:any) => isBrandAdmin(actor);
+const libraryStorage = createLibraryStorage();
+const libraryActorOf = (member:any) => ({id:member.id,role:member.role,teamId:member.teamId??null});
+/**
+ * 无权内容的统一返回。用 NOT_FOUND 而不是 FORBIDDEN，
+ * 否则错误码本身就泄露了稿件是否存在。
+ */
+const LIBRARY_NOT_FOUND = {error:'NOT_FOUND'} as const;
+/** 列表与详情共用的对外字段。只暴露业务索引，不含 object key 与正文。 */
+const librarySummary = (resource:any,revision:any,favorited:boolean)=>({
+  id:resource.id,brandScope:resource.brandScope,status:resource.status,category:resource.category,form:resource.form,
+  title:resource.title,summary:resource.summary,tags:resource.tags??[],
+  publishedAt:resource.publishedAt?resource.publishedAt.toISOString():null,
+  updatedAt:resource.updatedAt.toISOString(),authorId:resource.authorId,
+  statisticDate:resource.statisticDate??null,reviewNote:resource.reviewNote??null,
+  hasCover:!!revision?.coverKey,favorited,revisionVersion:revision?.version??null,
+});
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=false) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
@@ -277,6 +299,248 @@ class ApiController {
   }
   @Delete('admin/learning/modules/:id') async deleteLearningModule(@Headers('x-demo-user') id:string|undefined,@Param('id') moduleId:string) {
     if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.learningModules.findIndex((item)=>item.id===moduleId);if(index<0)return {error:'NOT_FOUND'};const [item]=store.learningModules.splice(index,1);for(let i=store.learningProgress.length-1;i>=0;i--)if(store.learningProgress[i].moduleId===moduleId)store.learningProgress.splice(i,1);await store.save();await this.audit(id,'LEARNING_MODULE_DELETE','LEARNING_MODULE',moduleId,{title:item.title});return {success:true};
+  }
+  // ---------- 学习库 ----------
+  // 每一步都独立校验品牌与状态：列表、搜索、详情、收藏、审核、上传授权、媒体读取地址。
+  // 仅在前端隐藏选项不算隔离，因此这里不依赖页面传来的品牌或权限参数。
+  @Get('learning-library/options') libraryOptions(@Headers('x-demo-user') id?:string) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    return {categories:resourceCategories,forms:resourceForms,
+      scopes:readableBrandScopes(me,store.teams).map((code)=>({code,label:brandScopeLabels[code]})),
+      writableScope:writableBrandScope(me,store.teams),limits:uploadLimits,canReview:isAdmin(actor)};
+  }
+  @Get('learning-library/resources') async libraryResourceList(@Headers('x-demo-user') id:string|undefined,@Query() query:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const [rows,favorites]=await Promise.all([
+      store.libraryResources(readableResourceFilter(me,store.teams) as any,{orderBy:{updatedAt:'desc'},take:300}),
+      store.libraryFavorites(actor.id)]);
+    const revisions=await store.libraryRevisionsByIds(rows.map((row)=>row.publishedRevisionId).filter((value):value is string=>!!value));
+    const revisionById=new Map(revisions.map((revision)=>[revision.id,revision]));
+    const favoriteIds=new Set(favorites.map((item)=>item.resourceId));
+    const shaped=rows.map((row)=>librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,favoriteIds.has(row.id)));
+    const filtered=filterResources(shaped as any,{query:query?.q,category:query?.category||null,form:query?.form||null,brandScope:query?.scope||null});
+    return {items:sortByPublishedDesc(filtered as any),total:filtered.length};
+  }
+  @Get('learning-library/my-submissions') async libraryMySubmissions(@Headers('x-demo-user') id:string|undefined) {
+    const actor=currentUser(id);
+    const rows=await store.libraryResources({authorId:actor.id},{orderBy:{updatedAt:'desc'},take:200});
+    const revisions=await store.libraryRevisionsByIds(rows.map((row)=>row.publishedRevisionId).filter((value):value is string=>!!value));
+    const revisionById=new Map(revisions.map((revision)=>[revision.id,revision]));
+    const favoriteIds=new Set((await store.libraryFavorites(actor.id)).map((item)=>item.resourceId));
+    return {items:sortByPublishedDesc(rows.map((row)=>librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,favoriteIds.has(row.id))) as any)};
+  }
+  @Get('learning-library/resources/:id') async libraryResourceDetail(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||!canReadResource(me,store.teams,resource))return LIBRARY_NOT_FOUND;
+    const revisions=await store.libraryRevisions(resourceId);
+    const published=revisions.find((revision)=>revision.id===resource.publishedRevisionId)??null;
+    const working=revisions.find((revision)=>isAuthorEditable(revision.status)||revision.status==='PENDING_REVIEW')??null;
+    const viewerIsAuthor=resource.authorId===actor.id,viewerCanReview=canReviewResource(me,store.teams,resource);
+    // 作者与审核者看到正在编辑/待审的版本，其他读者只看到已发布版本。
+    const viewing=(viewerIsAuthor||viewerCanReview)&&working?working:published;
+    const readUrl=(key:string|null|undefined)=>key?libraryStorage.createReadUrl(key):Promise.resolve(null);
+    const favoriteIds=new Set((await store.libraryFavorites(actor.id)).map((item)=>item.resourceId));
+    return {...librarySummary(resource,published??viewing,favoriteIds.has(resource.id)),
+      bodyUrl:await readUrl(viewing?.bodyKey),coverUrl:await readUrl(viewing?.coverKey),
+      media:await Promise.all((viewing?.mediaKeys??[]).map(async(key,index)=>({index,url:await readUrl(key),mimeType:viewing?.mediaMimeTypes?.[index]??null}))),
+      canEdit:viewerIsAuthor&&isAuthorEditable(working?.status??resource.status),
+      canReview:viewerCanReview&&resource.status==='PENDING_REVIEW',
+      canArchive:(viewerIsAuthor||viewerCanReview)&&resource.status!=='ARCHIVED',
+      canPromoteShared:canManageSharedResource(me),
+      sensitiveHints:sensitiveHints([viewing?.title,viewing?.summary,...(viewing?.tags??[])].join(' '))};
+  }
+  @Post('learning-library/resources') async libraryCreateResource(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const scope=writableBrandScope(me,store.teams);
+    if(!scope)return {error:'NO_BRAND_SCOPE'};
+    const category=String(body.category??''),form=String(body.form??'');
+    if(!resourceCategories.some((item)=>item.code===category))return {error:'INVALID_CATEGORY'};
+    if(!resourceForms.some((item)=>item.code===form))return {error:'INVALID_FORM'};
+    const resourceId=randomUUID(),revisionId=randomUUID();
+    const resource=await store.createLibraryResource({id:resourceId,authorId:actor.id,teamId:actor.teamId??null,brandScope:scope,category,form,status:'DRAFT',title:String(body.title??'').trim().slice(0,200),summary:String(body.summary??'').trim().slice(0,500),tags:Array.isArray(body.tags)?body.tags.map(String).slice(0,20):[],statisticDate:body.statisticDate?String(body.statisticDate):null});
+    await store.createLibraryRevision({id:revisionId,resourceId,version:1,status:'DRAFT',title:resource.title,summary:resource.summary,tags:resource.tags});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_RESOURCE_CREATE',toStatus:'DRAFT'});
+    await this.audit(id,'LIBRARY_RESOURCE_CREATE','LEARNING_RESOURCE',resourceId,{brandScope:scope});
+    return {...resource,revisionId};
+  }
+  @Patch('learning-library/resources/:id') async libraryUpdateResource(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    // 非作者一律 NOT_FOUND，不区分「不存在」与「无权」。
+    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    const revisions=await store.libraryRevisions(resourceId);
+    const working=revisions.find((revision)=>isAuthorEditable(revision.status));
+    if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
+    const tags=Array.isArray(body.tags)?body.tags.map(String).slice(0,20):working.tags;
+    const title=body.title===undefined?working.title:String(body.title).trim().slice(0,200);
+    const summary=body.summary===undefined?working.summary:String(body.summary).trim().slice(0,500);
+    await store.updateLibraryRevision(working.id,{title,summary,tags,statisticDate:body.statisticDate===undefined?working.statisticDate:String(body.statisticDate)});
+    const updated=await store.updateLibraryResource(resourceId,{title,summary,tags,statisticDate:body.statisticDate===undefined?resource.statisticDate:String(body.statisticDate)});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_RESOURCE_UPDATE'});
+    return updated;
+  }
+  @Post('learning-library/resources/:id/uploads') async libraryUploadTicket(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    const working=(await store.libraryRevisions(resourceId)).find((revision)=>isAuthorEditable(revision.status));
+    if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
+    const kind=String(body.kind??''),mimeType=String(body.mimeType??'');
+    const intent={form:resource.form,kind,mimeType,sizeBytes:Number(body.sizeBytes??0),durationMs:body.durationMs??null,
+      existingImages:working.mediaKeys.filter((key)=>!key.endsWith('.mp4')).length,
+      existingVideos:working.mediaKeys.filter((key)=>key.endsWith('.mp4')).length};
+    const error=validateUploadIntent(intent as any);
+    if(error)return {error};
+    const ticket=await libraryStorage.createUploadTicket({brandScope:resource.brandScope,resourceId,revisionId:working.id,kind:kind as any,mimeType,sizeBytes:intent.sizeBytes});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_UPLOAD_TICKET',note:kind});
+    return ticket;
+  }
+  @Post('learning-library/resources/:id/uploads/complete') async libraryUploadComplete(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    const working=(await store.libraryRevisions(resourceId)).find((revision)=>isAuthorEditable(revision.status));
+    if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
+    const objectKey=String(body.objectKey??''),kind=String(body.kind??'');
+    const info=await libraryStorage.verifyObject(objectKey);
+    // 对象不存在、体积与类型不符都算上传未完成，不能凭前端回执就认定成功。
+    if(!info.exists)return {error:'OBJECT_NOT_FOUND'};
+    if(info.sizeBytes>uploadLimits.maxVideoBytes)return {error:'OBJECT_TOO_LARGE'};
+    if(kind==='COVER')await store.updateLibraryRevision(working.id,{coverKey:objectKey});
+    else if(kind==='BODY')await store.updateLibraryRevision(working.id,{bodyKey:objectKey});
+    else if(kind==='IMAGE'||kind==='VIDEO'){
+      const mediaKeys=[...working.mediaKeys,objectKey],mediaMimeTypes=[...working.mediaMimeTypes,info.mimeType??'application/octet-stream'];
+      await store.updateLibraryRevision(working.id,{mediaKeys,mediaMimeTypes});
+    } else return {error:'INVALID_UPLOAD_KIND'};
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_UPLOAD_COMPLETE',note:kind});
+    return {success:true,objectKey,sizeBytes:info.sizeBytes,mimeType:info.mimeType};
+  }
+  @Post('learning-library/resources/:id/submit') async librarySubmit(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    const working=(await store.libraryRevisions(resourceId)).find((revision)=>isAuthorEditable(revision.status));
+    if(!working)return {error:'RESOURCE_NOT_EDITABLE'};
+    if(!canTransition(working.status, 'PENDING_REVIEW'))return {error:'INVALID_STATUS_TRANSITION'};
+    const error=validateDraft({category:resource.category,form:resource.form,title:working.title,summary:working.summary,tags:working.tags??[],
+      body:working.bodyKey??'',imageCount:working.mediaKeys.filter((key)=>!key.endsWith('.mp4')).length,
+      videoCount:working.mediaKeys.filter((key)=>key.endsWith('.mp4')).length,statisticDate:working.statisticDate});
+    if(error)return {error};
+    await store.updateLibraryRevision(working.id,{status:'PENDING_REVIEW',submittedAt:new Date(),reviewerId:null,reviewNote:null,reviewedAt:null});
+    const updated=await store.updateLibraryResource(resourceId,{status:'PENDING_REVIEW',reviewNote:null});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_SUBMIT',fromStatus:working.status,toStatus:'PENDING_REVIEW'});
+    await this.audit(id,'LIBRARY_SUBMIT','LEARNING_RESOURCE',resourceId);
+    return updated;
+  }
+  @Post('learning-library/resources/:id/favorite') async libraryFavorite(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    // 收藏也必须先过可见性，否则收藏接口会变成探测稿件是否存在的旁路。
+    if(!resource||!canReadResource(libraryActorOf(actor),store.teams,resource))return LIBRARY_NOT_FOUND;
+    await store.setLibraryFavorite(resourceId,actor.id,true);
+    return {favorited:true};
+  }
+  @Delete('learning-library/resources/:id/favorite') async libraryUnfavorite(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||!canReadResource(libraryActorOf(actor),store.teams,resource))return LIBRARY_NOT_FOUND;
+    await store.setLibraryFavorite(resourceId,actor.id,false);
+    return {favorited:false};
+  }
+  @Post('learning-library/resources/:id/archive') async libraryArchive(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource)return LIBRARY_NOT_FOUND;
+    const allowed=resource.authorId===actor.id||canReviewResource(me,store.teams,resource);
+    if(!allowed)return LIBRARY_NOT_FOUND;
+    if(!canTransition(resource.status,'ARCHIVED'))return {error:'INVALID_STATUS_TRANSITION'};
+    const updated=await store.updateLibraryResource(resourceId,{status:'ARCHIVED',archivedAt:new Date()});
+    await store.libraryAudit({id:randomUUID(),resourceId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_ARCHIVE',fromStatus:resource.status,toStatus:'ARCHIVED',note:String(body.reason??'').slice(0,200)||null});
+    await this.audit(id,'LIBRARY_ARCHIVE','LEARNING_RESOURCE',resourceId);
+    return updated;
+  }
+  @Get('admin/learning-library/review-queue') async libraryReviewQueue(@Headers('x-demo-user') id:string|undefined) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    if(!isAdmin(actor))return {error:'FORBIDDEN'};
+    const rows=await store.libraryResources(readableResourceFilter(me,store.teams) as any,{orderBy:{updatedAt:'desc'},take:300});
+    const revisions=await store.libraryRevisionsByIds(rows.map((row)=>row.publishedRevisionId).filter((value):value is string=>!!value));
+    const revisionById=new Map(revisions.map((revision)=>[revision.id,revision]));
+    const queues:{PENDING_REVIEW:any[];CHANGES_REQUESTED:any[];PUBLISHED:any[];ARCHIVED:any[]}={PENDING_REVIEW:[],CHANGES_REQUESTED:[],PUBLISHED:[],ARCHIVED:[]};
+    for(const row of rows){
+      const bucket=queues[row.status as keyof typeof queues];
+      if(!bucket)continue;
+      // 只能由本人审核的稿件才进入队列，避免看到无权处理的条目。
+      if(row.status==='PENDING_REVIEW'&&!canReviewResource(me,store.teams,row))continue;
+      bucket.push({...librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,false),authorId:row.authorId,teamId:row.teamId});
+    }
+    return queues;
+  }
+  @Patch('admin/learning-library/resources/:id/review') async libraryReview(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource)return LIBRARY_NOT_FOUND;
+    if(!canReviewResource(me,store.teams,resource))return LIBRARY_NOT_FOUND;
+    if(resource.status!=='PENDING_REVIEW')return {error:'INVALID_STATUS_TRANSITION'};
+    const approved=body.approved===true,reason=String(body.feedback??'').trim();
+    const decisionError=reviewDecisionError(approved,reason);
+    if(decisionError)return {error:decisionError};
+    const revisions=await store.libraryRevisions(resourceId);
+    const pending=revisions.find((revision)=>revision.status==='PENDING_REVIEW');
+    if(!pending)return {error:'INVALID_STATUS_TRANSITION'};
+    // 转为两品牌通用只能由总超管终审，品牌超管不能自行把本品牌稿件放开给另一个品牌。
+    const requestedScope=body.brandScope?String(body.brandScope):null;
+    if(requestedScope&&requestedScope!==resource.brandScope){
+      if(requestedScope!=='SHARED')return {error:'INVALID_BRAND_SCOPE'};
+      if(!canManageSharedResource(me))return {error:'SHARED_REQUIRES_GLOBAL_ADMIN'};
+    }
+    const brandScope=requestedScope&&requestedScope!==resource.brandScope?requestedScope:resource.brandScope;
+    if(approved){
+      await store.updateLibraryRevision(pending.id,{status:'PUBLISHED',reviewerId:actor.id,reviewNote:reason||null,reviewedAt:new Date()});
+      const updated=await store.updateLibraryResource(resourceId,{status:'PUBLISHED',brandScope:brandScope as any,publishedRevisionId:pending.id,reviewerId:actor.id,reviewNote:reason||null,publishedAt:resource.publishedAt??new Date()});
+      await store.libraryAudit({id:randomUUID(),resourceId,revisionId:pending.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_PUBLISH',fromStatus:'PENDING_REVIEW',toStatus:'PUBLISHED',note:reason||null});
+      await this.audit(id,'LIBRARY_PUBLISH','LEARNING_RESOURCE',resourceId,{brandScope});
+      return updated;
+    }
+    await store.updateLibraryRevision(pending.id,{status:'CHANGES_REQUESTED',reviewerId:actor.id,reviewNote:reason,reviewedAt:new Date()});
+    const updated=await store.updateLibraryResource(resourceId,{status:'CHANGES_REQUESTED',reviewerId:actor.id,reviewNote:reason});
+    await store.libraryAudit({id:randomUUID(),resourceId,revisionId:pending.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_REQUEST_CHANGES',fromStatus:'PENDING_REVIEW',toStatus:'CHANGES_REQUESTED',note:reason});
+    await this.audit(id,'LIBRARY_REQUEST_CHANGES','LEARNING_RESOURCE',resourceId);
+    return updated;
+  }
+  @Post('admin/learning-library/resources/:id/propose-shared') async libraryProposeShared(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource)return LIBRARY_NOT_FOUND;
+    // 品牌超管可以提出通用，但只能由总超管终审发布，这里只留痕不改范围。
+    if(!isAdmin(actor))return LIBRARY_NOT_FOUND;
+    if(!canReviewResource(me,store.teams,resource)&&!canManageSharedResource(me))return LIBRARY_NOT_FOUND;
+    await store.libraryAudit({id:randomUUID(),resourceId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_SHARED_PROPOSED',note:String(body.reason??'').slice(0,200)||null});
+    await this.audit(id,'LIBRARY_SHARED_PROPOSED','LEARNING_RESOURCE',resourceId);
+    return {proposed:true};
+  }
+  @Get('learning-library/resources/:id/audit') async libraryAuditTrail(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const resource=await store.libraryResource(resourceId);
+    if(!resource||!canReadResource(me,store.teams,resource)&&resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
+    const trail=await store.libraryAuditTrail(resourceId);
+    // 审核记录只在有权限时披露，普通读者拿不到审核人与退回原因。
+    return isAdmin(actor)||resource.authorId===actor.id?trail:[];
+  }
+  @Put('learning-library/local-objects') async libraryLocalUpload(@Query('key') key:string,@Query('expires') expires:string,@Query('token') token:string,@Req() req:any,@Res() res:Response) {
+    if(!(libraryStorage instanceof LocalLibraryStorage))return res.status(404).json({error:'NOT_FOUND'});
+    if(!key||!verifyLocalToken(key,Number(expires),token))return res.status(403).json({error:'INVALID_UPLOAD_TICKET'});
+    const chunks:Buffer[]=[];
+    for await (const chunk of req)chunks.push(Buffer.from(chunk));
+    libraryStorage.writeObject(key,Buffer.concat(chunks));
+    return res.json({success:true,sizeBytes:Buffer.concat(chunks).length});
+  }
+  @Get('learning-library/local-objects') async libraryLocalRead(@Query('key') key:string,@Query('expires') expires:string,@Query('token') token:string,@Res() res:Response) {
+    if(!(libraryStorage instanceof LocalLibraryStorage))return res.status(404).json({error:'NOT_FOUND'});
+    if(!key||!verifyLocalToken(key,Number(expires),token))return res.status(403).json({error:'INVALID_READ_TICKET'});
+    const info=await libraryStorage.verifyObject(key);
+    if(!info.exists)return res.status(404).json({error:'NOT_FOUND'});
+    return res.type(info.mimeType??'application/octet-stream').send(libraryStorage.readObject(key));
   }
   @Get('admin/apps') adminApps(@Headers('x-demo-user') id?: string) {
     return currentUser(id).role === 'SUPER_ADMIN' ? [...store.apps].sort((a,b) => a.sort-b.sort) : { error: 'FORBIDDEN' };

@@ -9,6 +9,8 @@ export type LibraryResourceLike = {
   authorId: string;
   brandScope: ResourceBrandScope;
   status: ResourceStatus;
+  /** 当前对读者可见的版本。已发布稿件改版待审期间 status 会是 PENDING_REVIEW，但旧版本仍须可读。 */
+  publishedRevisionId?: string | null;
 };
 
 /**
@@ -62,6 +64,13 @@ export const canReviewResource = (
 export const canManageSharedResource = (actor: LibraryActor): boolean => isGlobalAdmin(actor);
 
 /**
+ * 稿件是否有对普通读者可见的版本。
+ * 归档后即使曾经发布过也不再对读者可见。
+ */
+export const hasReadableVersion = (resource: LibraryResourceLike): boolean =>
+  resource.status !== 'ARCHIVED' && (resource.status === 'PUBLISHED' || resource.publishedRevisionId != null);
+
+/**
  * 能否读取稿件正文与媒体。
  * 必须同时满足「发布范围可读」和「状态可读」；无权一律返回 false，
  * 由调用方统一转成 NOT_FOUND，不泄露稿件是否存在。
@@ -72,9 +81,9 @@ export const canReadResource = (
   resource: LibraryResourceLike,
 ): boolean => {
   if (!readableBrandScopes(actor, teams).includes(resource.brandScope)) return false;
-  if (resource.status === 'PUBLISHED') return true;
+  if (hasReadableVersion(resource)) return true;
   if (resource.authorId === actor.id) return true;
-  // 待审、退回、归档内容仅对该稿件的审核者可见，用于审核队列。
+  // 待审、退回内容仅对该稿件的审核者可见，用于审核队列。
   return resource.status !== 'DRAFT' && canReviewResource(actor, teams, resource);
 };
 
@@ -84,12 +93,18 @@ export const canReadResource = (
  */
 export const readableResourceFilter = (actor: LibraryActor, teams: LibraryTeam[]) => {
   const scopes = readableBrandScopes(actor, teams);
-  const visible: Array<Record<string, unknown>> = [{ status: 'PUBLISHED' }, { authorId: actor.id }];
+  const queueStatuses = ['PENDING_REVIEW', 'CHANGES_REQUESTED', 'ARCHIVED'];
+  const visible: Array<Record<string, unknown>> = [
+    // 有已发布版本的稿件对读者可见，包括改版待审期间——旧版本继续可读，归档后才撤下。
+    { status: { not: 'ARCHIVED' }, OR: [{ status: 'PUBLISHED' }, { publishedRevisionId: { not: null } }] },
+    // 作者始终能看到自己的稿件，含草稿与被退回稿。
+    { authorId: actor.id },
+  ];
   if (isGlobalAdmin(actor)) {
-    visible.push({ status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED', 'ARCHIVED'] } });
+    visible.push({ status: { in: queueStatuses } });
   } else {
     const brand = adminBrand(actor);
-    if (brand) visible.push({ brandScope: brand, status: { in: ['PENDING_REVIEW', 'CHANGES_REQUESTED', 'ARCHIVED'] } });
+    if (brand) visible.push({ brandScope: brand, status: { in: queueStatuses } });
   }
   return { brandScope: { in: scopes }, OR: visible };
 };

@@ -75,7 +75,7 @@ describe('本地适配器', () => {
     const url = await storage.createReadUrl(ticket.objectKey);
     expect(url).toContain('expires=');
     expect(url).toContain('token=');
-    expect(url).toContain(ticket.objectKey);
+    expect(decodeURIComponent(url)).toContain(ticket.objectKey);
   });
 
   it('删除对象是幂等的，缺失不报错，便于清理孤儿草稿', async () => {

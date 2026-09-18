@@ -114,7 +114,7 @@ export class LocalLibraryStorage implements LibraryStorage {
     const token = signLocalToken(objectKey, expiresAt);
     return {
       objectKey,
-      uploadUrl: `/api/learning-library/local-objects/${objectKey}?expires=${expiresAt}&token=${token}`,
+      uploadUrl: `/api/learning-library/local-objects?key=${encodeURIComponent(objectKey)}&expires=${expiresAt}&token=${token}`,
       method: 'PUT',
       headers: { 'Content-Type': input.mimeType },
       expiresAt: new Date(expiresAt).toISOString(),
@@ -131,7 +131,8 @@ export class LocalLibraryStorage implements LibraryStorage {
   }
   async createReadUrl(objectKey: string, expiresInSeconds = 300): Promise<string> {
     const expiresAt = Date.now() + expiresInSeconds * 1000;
-    return `/api/learning-library/local-objects/${objectKey}?expires=${expiresAt}&token=${signLocalToken(objectKey, expiresAt)}`;
+    const token = signLocalToken(objectKey, expiresAt);
+    return `/api/learning-library/local-objects?key=${encodeURIComponent(objectKey)}&expires=${expiresAt}&token=${token}`;
   }
   async deleteObject(objectKey: string): Promise<void> {
     try {
