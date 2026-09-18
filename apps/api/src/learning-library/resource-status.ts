@@ -38,3 +38,12 @@ export const reviewDecisionError = (approved: boolean, reason: string): string |
   if (approved) return null;
   return reason.trim() ? null : 'REVIEW_REASON_REQUIRED';
 };
+
+/**
+ * 提交审核后的落点状态。
+ * 总超管是终审人，自己审自己没有意义，其投稿直接落到 PUBLISHED——
+ * 这是对上面迁移表的一处有意绕过（DRAFT 本不能直接到 PUBLISHED），
+ * 单独抽出来是为了让这条例外显式、可测，而不是藏在接口分支里。
+ */
+export const submitTargetStatus = (directPublish: boolean): ResourceStatus =>
+  directPublish ? 'PUBLISHED' : 'PENDING_REVIEW';

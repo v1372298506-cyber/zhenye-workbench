@@ -28,7 +28,7 @@ import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, v
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
 import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
-import { canTransition, isAuthorEditable, reviewDecisionError } from './learning-library/resource-status';
+import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatus } from './learning-library/resource-status';
 import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
 import { filterResources, sortByPublishedDesc } from './learning-library/search';
@@ -471,7 +471,8 @@ class ApiController {
       videoCount:working.mediaKeys.filter((key)=>key.endsWith('.mp4')).length,statisticDate:working.statisticDate});
     if(error)return {error};
     // 总超管是终审人，自己审自己没有意义，其投稿直接发布；其余角色一律进入待审队列。
-    if(publishesDirectly(me)){
+    const target=submitTargetStatus(publishesDirectly(me));
+    if(target==='PUBLISHED'){
       await store.updateLibraryRevision(working.id,{status:'PUBLISHED',submittedAt:new Date(),reviewerId:actor.id,reviewNote:null,reviewedAt:new Date()});
       const published=await store.updateLibraryResource(resourceId,{status:'PUBLISHED',publishedRevisionId:working.id,reviewerId:actor.id,reviewNote:null,publishedAt:resource.publishedAt??new Date()});
       await store.libraryAudit({id:randomUUID(),resourceId,revisionId:working.id,actorId:actor.id,actorName:actor.name,action:'LIBRARY_PUBLISH',fromStatus:working.status,toStatus:'PUBLISHED',note:'总超管直接发布'});

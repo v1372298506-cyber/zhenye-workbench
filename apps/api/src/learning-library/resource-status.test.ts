@@ -7,6 +7,7 @@ import {
   isReviewQueueStatus,
   nextStatuses,
   reviewDecisionError,
+  submitTargetStatus,
 } from './resource-status';
 
 describe('状态迁移', () => {
@@ -52,6 +53,18 @@ describe('状态语义', () => {
     expect(isAuthorEditable('CHANGES_REQUESTED')).toBe(true);
     expect(isAuthorEditable('PENDING_REVIEW')).toBe(false);
     expect(isAuthorEditable('PUBLISHED')).toBe(false);
+  });
+});
+
+describe('提交落点', () => {
+  it('普通投稿进入待审队列', () => {
+    expect(submitTargetStatus(false)).toBe('PENDING_REVIEW');
+  });
+
+  it('总超管的投稿直接发布，这是对迁移表的一处有意绕过', () => {
+    expect(submitTargetStatus(true)).toBe('PUBLISHED');
+    // 绕过是刻意的：按迁移表 DRAFT 本不能直接到 PUBLISHED。
+    expect(canTransition('DRAFT', 'PUBLISHED')).toBe(false);
   });
 });
 
