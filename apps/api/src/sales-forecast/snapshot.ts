@@ -16,7 +16,18 @@ import type { ProjectParams } from './formula';
 
 export const MODEL_VERSION = 'v2.0.0';
 
-/** 网关返回的单项目单 lag 的原始统计。 */
+/**
+ * 网关返回的单项目单 lag 的原始统计。
+ *
+ * **`mature_customers` 是池化后的历史累计样本**（所有已完整走完该 lag 的历史队列之和），
+ * 与基准月的派单客户数**不是同一批人**：某个项目基准月可能只派了四千人，
+ * 而它在 lag1 上的成熟样本有三万人。因此
+ *
+ *   成交率 = first_customers ÷ mature_customers
+ *   客单价 = first_amount ÷ first_customers
+ *
+ * 分母永远是这个字段，绝不能拿基准月的派单数去除这里的分子。
+ */
 export type RawLagStats = {
   mature_customers: number;
   first_customers: number;
@@ -34,6 +45,7 @@ export type RawProjectCohort = {
 
 /** 快照里单项目单 lag 的参数，含来源与样本量。 */
 export type LagParams = ProjectParams & {
+  /** 池化历史累计成熟样本量（见 RawLagStats 的说明），不是基准月派单数。 */
   matureCustomers: number;
   firstCustomers: number;
   /** 参数是否达到可用标准；未达标时 firstRate/firstTicket 为 null。 */
@@ -87,7 +99,12 @@ export const projectSnapshotFrom = (raw: RawProjectCohort): ProjectSnapshot => (
 export type PoolBand = {
   band: string;
   label: string;
+  /** 该层的派单客户数，只用于展示池子规模。 */
   customers: number;
+  /** 该层**尚未首次成交**的客户数：池子金额的基数（规格 4.3 只把未成交客户放进池子）。 */
+  unconvertedCustomers?: number;
+  /** true 表示网关没有给未成交数，金额基数退化成全部客户数——页面要标明会偏高。 */
+  unconvertedEstimated?: boolean;
   /** 该层的条件成交率与客单价；样本不足时为 null。 */
   rate: number | null;
   ticket: number | null;
@@ -96,14 +113,24 @@ export type PoolBand = {
 
 export type PoolSnapshot = {
   bands: PoolBand[];
+  /** 池子规模：各层派单客户数之和。 */
   totalCustomers: number;
-  /** 有客户但缺参数的层，页面必须显式提示，不能静默当作 0。 */
+  /** 金额基数：各层未成交客户数之和（缺失时退化为 totalCustomers，由 unconvertedEstimated 标注）。 */
+  pendingCustomers?: number;
+  /** 有未成交客户但缺参数的层，页面必须显式提示，不能静默当作 0。 */
   unresolvedBands: string[];
 };
 
 export type RawPoolBand = {
   band: string;
-  customers: number;
+  /** 该层派单客户数（池子规模）。 */
+  dispatch_customers: number;
+  /**
+   * 该层未成交客户数（金额基数）。网关暂时可能没有这个字段，
+   * 缺失时按全部客户数估算并把 `unconvertedEstimated` 标出来——
+   * 不能静默当成两者相等，那会让池子金额系统性地偏高而看不出来。
+   */
+  unconverted_customers?: number;
   mature_customers: number;
   first_customers: number;
   first_amount: number;
@@ -113,17 +140,28 @@ export const poolSnapshotFrom = (raw: RawPoolBand[], labels: Record<string, stri
   const unresolvedBands: string[] = [];
   const bands: PoolBand[] = raw.map((item) => {
     const usable = item.mature_customers > 0 && item.first_customers > 0;
-    if (item.customers > 0 && !usable) unresolvedBands.push(item.band);
+    const estimated = item.unconverted_customers == null;
+    // 金额基数：优先未成交客户数；网关没给时退化为全部客户数并标注。
+    const unconverted = estimated ? item.dispatch_customers : (item.unconverted_customers as number);
+    if (unconverted > 0 && !usable) unresolvedBands.push(item.band);
     return {
       band: item.band,
       label: labels[item.band] ?? item.band,
-      customers: item.customers,
+      // payload 字段名沿用 customers，历史快照照常读得出来。
+      customers: item.dispatch_customers,
+      unconvertedCustomers: unconverted,
+      unconvertedEstimated: estimated,
       rate: item.mature_customers > 0 && item.first_customers > 0 ? item.first_customers / item.mature_customers : null,
       ticket: item.first_customers > 0 ? item.first_amount / item.first_customers : null,
       matureCustomers: item.mature_customers,
     };
   });
-  return { bands, totalCustomers: bands.reduce((sum, item) => sum + item.customers, 0), unresolvedBands };
+  return {
+    bands,
+    totalCustomers: bands.reduce((sum, item) => sum + item.customers, 0),
+    pendingCustomers: bands.reduce((sum, item) => sum + (item.unconvertedCustomers ?? item.customers), 0),
+    unresolvedBands,
+  };
 };
 
 /** 城市只作方向参考，不参与任何金额计算（规格第 5 节）。 */

@@ -10,3 +10,5 @@ apps/api/prisma/dev.db
 data/workbench.json
 data/workbench.json.tmp
 secrets/
+__pycache__/
+*.pyc

@@ -34,6 +34,7 @@ import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } fro
 import { filterResources, sortByPublishedDesc } from './learning-library/search';
 import { LocalLibraryStorage, verifyLocalToken } from './learning-library/storage';
 import { createLibraryStorage } from './learning-library/create-storage';
+import { SalesForecastController } from './sales-forecast/api';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -1200,7 +1201,9 @@ class ApiController {
   @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId)||isBrandScopedAdmin(actor)&&!canAccessTeamScope(actor,task.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
-@Module({ controllers: [ApiController] })
+// 成交预估用独立控制器（独占目录 sales-forecast/），但共用同一个 WorkbenchStore 实例：
+// 它要读成员与团队做范围判定，另建一个实例会多开一份 Prisma 连接与内存镜像。
+@Module({ controllers: [ApiController, SalesForecastController], providers: [{ provide: WorkbenchStore, useValue: store }] })
 class AppModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
 }

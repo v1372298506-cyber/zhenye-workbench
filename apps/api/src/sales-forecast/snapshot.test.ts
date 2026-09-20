@@ -58,7 +58,8 @@ describe('历史待转化分层', () => {
   const labels = { D0_30: '0—30 天', D365_PLUS: '365 天以上（沉睡客户）' };
   const band = (overrides: Partial<RawPoolBand> = {}): RawPoolBand => ({
     band: 'D0_30',
-    customers: 100,
+    dispatch_customers: 100,
+    unconverted_customers: 100,
     mature_customers: 200,
     first_customers: 10,
     first_amount: 100_000,
@@ -73,14 +74,29 @@ describe('历史待转化分层', () => {
     expect(result.unresolvedBands).toEqual([]);
   });
 
-  it('某层有客户但缺参数时登记出来，不静默当作 0', () => {
+  it('池子规模与金额基数是两个数：未成交客户数单独留下', () => {
+    const result = poolSnapshotFrom([band({ dispatch_customers: 179, unconverted_customers: 174 })], labels);
+    expect(result.bands[0].customers).toBe(179);
+    expect(result.bands[0].unconvertedCustomers).toBe(174);
+    expect(result.bands[0].unconvertedEstimated).toBe(false);
+    expect(result.totalCustomers).toBe(179);
+    expect(result.pendingCustomers).toBe(174);
+  });
+
+  it('网关没给未成交客户数时退化为全部客户数并标注，不静默当成相等', () => {
+    const result = poolSnapshotFrom([band({ dispatch_customers: 179, unconverted_customers: undefined })], labels);
+    expect(result.bands[0].unconvertedCustomers).toBe(179);
+    expect(result.bands[0].unconvertedEstimated).toBe(true);
+  });
+
+  it('某层有未成交客户但缺参数时登记出来，不静默当作 0', () => {
     const result = poolSnapshotFrom([band(), band({ band: 'D365_PLUS', mature_customers: 0, first_customers: 0, first_amount: 0 })], labels);
     expect(result.unresolvedBands).toEqual(['D365_PLUS']);
     expect(result.bands[1].rate).toBeNull();
   });
 
-  it('没有客户的层缺参数不算问题', () => {
-    const result = poolSnapshotFrom([band(), band({ band: 'D365_PLUS', customers: 0, mature_customers: 0, first_customers: 0 })], labels);
+  it('没有未成交客户的层缺参数不算问题', () => {
+    const result = poolSnapshotFrom([band(), band({ band: 'D365_PLUS', dispatch_customers: 0, unconverted_customers: 0, mature_customers: 0, first_customers: 0 })], labels);
     expect(result.unresolvedBands).toEqual([]);
   });
 });

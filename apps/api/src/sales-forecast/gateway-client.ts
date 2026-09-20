@@ -19,41 +19,92 @@ export class ForecastGatewayError extends Error {
   }
 }
 
+/** 配对后的单项目结构：派单客户数来自 base_dispatch，成交参数来自 parameters。 */
 export type RawProjectCohort = {
   project: string;
   dispatch_customers: number;
-  lag1: { mature_customers: number; first_customers: number; first_amount: number; repeat_customers: number; repeat_amount: number };
-  lag2: { mature_customers: number; first_customers: number; first_amount: number; repeat_customers: number; repeat_amount: number };
+  lag1: CohortLagStats;
+  lag2: CohortLagStats;
 };
 
+/** 单项目单 lag 的池化统计。mature_customers 是**历史累计**成熟样本，与基准月派单数无关。 */
+export type CohortLagStats = {
+  mature_customers: number;
+  first_customers: number;
+  first_amount: number;
+  repeat_customers: number;
+  repeat_amount: number;
+};
+
+export type CohortLagParameters = { project: string; lag1?: CohortLagStats | null; lag2?: CohortLagStats | null };
+
+/**
+ * 队列取数。**不再返回 `by_project`**：派单结构和成交参数是两个不同的人群，必须分开看。
+ *
+ * - `base_dispatch`：基准月各项目的派单客户数，**这是被乘数**，随基准月变化；
+ * - `parameters`：池化全部已成熟历史队列得到的成交率/客单价，与被乘数无关
+ *   （玻尿酸 lag1 可能有 3 万个成熟样本，而基准月只派了 4 千个客户）。
+ *
+ * 两者按 project 配对使用：`dispatch_customers × (first_customers/mature_customers) × (first_amount/first_customers)`。
+ * 不要拿 base_dispatch 的数量去除 parameters 的分子——分子分母来自不同人群。
+ */
 export type CohortsResponse = {
   base_month: string;
   data_cutoff_month: string;
-  by_project: RawProjectCohort[];
+  base_dispatch: Array<{ project: string; dispatch_customers: number }>;
+  parameters: CohortLagParameters[];
   totals: { dispatch_customers: number };
+  /**
+   * 按 project 配对后的单项目结构（派单客户数取自 `base_dispatch`，成交参数取自 `parameters`）。
+   * **网关不返回这个字段**：它由适配层 `normalizeCohorts` 组装，生成器直接消费，
+   * 这样「配对」这件事只在一个地方发生，快照层不必知道网关拆成了两块。
+   */
+  by_project?: RawProjectCohort[];
 };
 
+/**
+ * 历史待转化客户分层。
+ *
+ * `dispatch_customers` 是该层派单客户数（池子规模），`unconverted_customers` 是其中**尚未首次成交**
+ * 的客户数——**金额基数用它**（规格 4.3：池子里只放未成交客户）。
+ * 后一个字段网关可能还没上线，因此是可选的：缺失时由快照层退化并标注，不允许静默当成两者相等。
+ */
 export type PoolResponse = {
   as_of_month: string;
-  bands: Array<{ band: string; customers: number; mature_customers: number; first_customers: number; first_amount: number }>;
+  data_cutoff_month?: string;
+  bands: Array<{
+    band: string;
+    dispatch_customers: number;
+    unconverted_customers?: number;
+    mature_customers: number;
+    first_customers: number;
+    first_amount: number;
+  }>;
+  totals?: { dispatch_customers?: number; unconverted_customers?: number; mature_customers?: number };
 };
 
 export type CitiesResponse = {
   base_month: string;
-  cities: Array<{ city: string; dispatch_customers: number; share: number; top_projects?: string[] }>;
-  totals?: { distinct_dispatch_customers?: number };
+  cities: Array<{ city: string; dispatch_customers: number; dispatches?: number; share: number; top_projects?: string[] }>;
+  totals?: { dispatch_customers?: number; cities?: number; unresolved_customers?: number };
 };
 
-export type Top10Response = {
+/**
+ * 渠道榜单。产品确认渠道之间不重叠（共管渠道不产生重复计算），
+ * 因此按渠道排名，项目结构直接取自该渠道基准月的派单队列归因。
+ */
+export type ChannelsResponse = {
   base_month: string;
-  owners: Array<{
-    crm_user_id: string;
+  channels: Array<{
+    channel_id: string;
+    channel_name: string;
     rank: number;
-    owned_channels: number;
     deal_amount: number;
+    period_deal_amount: number;
     dispatch_customers: number;
     projects: Array<{ project: string; dispatch_customers: number; share: number }>;
   }>;
+  totals?: { distinct_dispatch_customers?: number; channel_deal_total?: number };
 };
 
 export class ForecastGatewayClient {
@@ -95,20 +146,34 @@ export class ForecastGatewayClient {
     return scope.crmEmployeeIds?.length ? { crm_employee_ids: scope.crmEmployeeIds } : {};
   }
 
-  cohorts(scope: GatewayScope, baseMonth: string) {
-    return this.post<CohortsResponse>('/v1/forecast-cohorts', { brand: scope.brand, base_month: baseMonth, ...this.scopeBody(scope) });
+  /** 不传就不出现在请求体里：网关据此走默认的数据截止月。 */
+  private cutoffBody(dataCutoffMonth?: string) {
+    return dataCutoffMonth ? { data_cutoff_month: dataCutoffMonth } : {};
   }
 
-  pool(scope: GatewayScope, asOfMonth: string) {
-    return this.post<PoolResponse>('/v1/forecast-pool', { brand: scope.brand, as_of_month: asOfMonth, ...this.scopeBody(scope) });
+  /**
+   * `dataCutoffMonth` 用于回测：把参数能看到的数据截到与基准月对齐的位置，
+   * 避免预测窗口内的成交被参数提前看到（规格 10.1 禁止未来数据泄漏）。
+   * 网关只接受不晚于「上一个完整月」的值，传更晚的会被直接拒绝而不是悄悄改成默认值。
+   */
+  cohorts(scope: GatewayScope, baseMonth: string, dataCutoffMonth?: string) {
+    return this.post<CohortsResponse>('/v1/forecast-cohorts', { brand: scope.brand, base_month: baseMonth, ...this.cutoffBody(dataCutoffMonth), ...this.scopeBody(scope) });
+  }
+
+  pool(scope: GatewayScope, asOfMonth: string, dataCutoffMonth?: string) {
+    return this.post<PoolResponse>('/v1/forecast-pool', { brand: scope.brand, as_of_month: asOfMonth, ...this.cutoffBody(dataCutoffMonth), ...this.scopeBody(scope) });
   }
 
   cities(scope: GatewayScope, baseMonth: string) {
     return this.post<CitiesResponse>('/v1/forecast-cities', { brand: scope.brand, base_month: baseMonth, ...this.scopeBody(scope) });
   }
 
-  top10(scope: GatewayScope, baseMonth: string, limit = 10) {
-    return this.post<Top10Response>('/v1/forecast-top10', { brand: scope.brand, base_month: baseMonth, limit, ...this.scopeBody(scope) });
+  /**
+   * 渠道榜单目前只有品牌口径（网关侧 `ForecastChannelsQuery` 不接受员工过滤），
+   * 因此这里刻意不传 crm_employee_ids：传了也会被忽略，反而让人以为拿到的是团队口径。
+   */
+  channels(brand: GatewayScope['brand'], baseMonth: string, limit = 10) {
+    return this.post<ChannelsResponse>('/v1/forecast-channels', { brand, base_month: baseMonth, limit });
   }
 }
 

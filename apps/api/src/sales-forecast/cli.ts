@@ -1,0 +1,177 @@
+/**
+ * 成交预估快照生成器 CLI（规格第 8、11 节）。
+ *
+ *     node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN]
+ *
+ * 为什么必须是离线 CLI 而不是接口：队列与历史池是跨月大范围扫描，网关为此调过
+ * 并发读槽与超时；页面请求里做这件事等于把分析库的压力交给用户点击频率。
+ * 生成器把结果固化成按月快照，接口只读快照。
+ *
+ * 输出只到「品牌 / 基准月 / 项目数 / 耗时 / 对账结果」这一层，**不打印任何客户级数据**。
+ */
+
+import { WorkbenchStore } from '../store';
+import { BRAND_TARGET, asSnapshotDocument, channelRowsFrom } from './forecast-view';
+import type { SnapshotDocument, SnapshotTarget } from './forecast-view';
+import { defaultBaseMonth } from './gateway-client';
+import { ForecastSnapshotClient } from './gateway-normalize';
+import { generateAllBrands, generateSnapshot } from './generate';
+import type { GenerateResult, SnapshotWriter } from './generate';
+import { reconcileSnapshot } from './snapshot';
+import type { SnapshotPayload } from './snapshot';
+import type { ForecastBrand } from './scope';
+
+/** 渠道榜写入快照的条数上限；网关自身上限 20，页面只需要前几名。 */
+export const CHANNEL_LIMIT = 10;
+
+export const usage = () => '用法：node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN]';
+
+export type CliOptions = { baseMonth: string; brands: ForecastBrand[] };
+
+const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+const BRANDS: ForecastBrand[] = ['ZHENYAN', 'YEMEI'];
+
+/**
+ * 参数解析。默认基准月是**上一个完整自然月**（规格第 2 节：不使用本月未结算的派单结构）。
+ * 不接受 `ALL`：两个品牌的历史数据、模型与标杆必须分别生成，混算会破坏品牌隔离。
+ */
+export const parseArgs = (argv: string[]): { ok: true; options: CliOptions } | { ok: false; error: string } => {
+  let baseMonth = '';
+  let brand: ForecastBrand | null = null;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    const [flag, inline] = token.includes('=') ? [token.slice(0, token.indexOf('=')), token.slice(token.indexOf('=') + 1)] : [token, null];
+    const next = () => inline ?? argv[++index];
+
+    if (flag === '--base-month' || flag === '--baseMonth') {
+      const value = String(next() ?? '').trim();
+      if (!MONTH_PATTERN.test(value)) return { ok: false, error: `基准月格式应为 2026-06，收到「${value}」` };
+      baseMonth = value;
+    } else if (flag === '--brand') {
+      const value = String(next() ?? '').trim().toUpperCase();
+      if (value === 'ALL') return { ok: false, error: '不接受 ALL：帧颜与野美必须分别生成，不能混算' };
+      if (!BRANDS.includes(value as ForecastBrand)) return { ok: false, error: `品牌只能是 ZHENYAN 或 YEMEI，收到「${value}」` };
+      brand = value as ForecastBrand;
+    } else if (flag === '--help' || flag === '-h') {
+      return { ok: false, error: '' };
+    } else {
+      return { ok: false, error: `未知参数「${token}」` };
+    }
+  }
+
+  return { ok: true, options: { baseMonth: baseMonth || defaultBaseMonth(), brands: brand ? [brand] : [...BRANDS] } };
+};
+
+/**
+ * 快照写入器。
+ *
+ * 三个关键决定：
+ * 1. **成功时把渠道榜一并写进快照**：模板接口只读快照，不在请求时回查网关；
+ * 2. **失败时不抹掉上一版**：同一个对象同一个基准月只有一行，直接写空 payload 会把
+ *    上一个成功快照覆盖掉，页面就再没有可回退的数据。因此失败记录会把上一份成功 payload
+ *    带下来并标记 FAILED——页面据此同时显示「上次生成失败」和上一版数字（规格第 8 节）；
+ * 3. **对象维度由调用方给定**：一次生成只针对一个对象（品牌 / 团队 / 成员），
+ *    写入器按该对象落行，品牌级与团队级互不覆盖。当前 CLI 只生成品牌级。
+ */
+export const createSnapshotWriter = (input: { store: WorkbenchStore; client: ForecastSnapshotClient; log: (line: string) => void; target?: SnapshotTarget }): SnapshotWriter => {
+  const target = input.target ?? BRAND_TARGET;
+  return async (record) => {
+    if (record.status === 'FAILED') {
+      const previous = await input.store.lastSuccessfulSalesForecastSnapshot({ brand: record.brand, target });
+      const carried = previous ? asSnapshotDocument(previous.payload) : null;
+      const payload: SnapshotDocument | Record<string, never> = carried && carried.baseMonth
+        ? { ...carried, warnings: [...carried.warnings, `本次生成失败：${record.error ?? '原因未记录'}`] }
+        : {};
+      await input.store.upsertSalesForecastSnapshot({ ...record, dataCutoffMonth: previous?.dataCutoffMonth ?? record.baseMonth, payload, target });
+      input.log(`  已写入 FAILED 记录${carried?.baseMonth ? `，保留 ${carried.baseMonth} 的上一版快照` : ''}`);
+      return;
+    }
+
+    const payload = record.payload as SnapshotPayload;
+    // 渠道榜只有品牌口径（网关的渠道端点不接受员工过滤），团队/成员级快照不带渠道模板。
+    const channels = target.targetType === 'BRAND' ? await input.client.channels(record.brand as ForecastBrand, record.baseMonth, CHANNEL_LIMIT) : null;
+    const diagnostics = input.client.diagnosticsFor(record.brand, record.baseMonth);
+    const document: SnapshotDocument = {
+      ...payload,
+      // 渠道结构必须与快照同源同月；写在同一份 payload 里，页面读的就是同一批数据。
+      channels: channels ? channelRowsFrom(channels.channels) : undefined,
+      warnings: [...payload.warnings, ...diagnostics.warnings],
+    };
+    await input.store.upsertSalesForecastSnapshot({ ...record, payload: document, target });
+  };
+};
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`;
+
+const reportSummary = (brand: ForecastBrand, baseMonth: string, result: GenerateResult, client: ForecastSnapshotClient, log: (line: string) => void) => {
+  const label = brand === 'ZHENYAN' ? '帧颜' : '野美';
+  if (result.status === 'FAILED') {
+    log(`${label}（${brand}）生成失败：${result.error}`);
+    log(`  耗时 ${seconds(result.durationMs)}；失败记录已落库，页面会继续使用上一版成功快照并显示过期状态`);
+    return;
+  }
+
+  const payload = result.payload;
+  const dispatchCustomers = payload.projects.reduce((sum, item) => sum + item.dispatchCustomers, 0);
+  const total = client.dispatchCustomersTotalFor(brand, baseMonth);
+  const reconcile = reconcileSnapshot(payload, total ?? dispatchCustomers);
+  const usableLag = (lag: 'lag1' | 'lag2') => payload.projects.filter((item) => item[lag].usable).length;
+
+  log(`${label}（${brand}）`);
+  log(`  基准月：${payload.baseMonth}；数据截止：${payload.dataCutoffMonth || '（网关未返回）'}；模型版本 ${payload.modelVersion}`);
+  log(`  项目数：${payload.projects.length}；派单去重客户：${dispatchCustomers}`);
+  log(`  对账：各项目之和 ${reconcile.projectTotal} ${reconcile.consistent ? '==' : '!='} 网关派单去重总数 ${reconcile.dispatchCustomersTotal}${reconcile.consistent ? '（通过）' : `（差 ${reconcile.difference}，本次不应发布）`}`);
+  log(`  参数可用项目：第 1 月 ${usableLag('lag1')}/${payload.projects.length}，第 2 月 ${usableLag('lag2')}/${payload.projects.length}`);
+  if (payload.projects.some((item) => !item.lag1.usable)) log('  提示：有项目的第 1 月参数样本不足（池化历史队列里样本不够），这些项目不给金额、也不会被当成 0，页面会显示派单结构并说明缺哪些项目');
+  log(`  历史客户池分层：${payload.pool.bands.length} 层，共 ${payload.pool.totalCustomers} 人${payload.pool.unresolvedBands.length ? `（${payload.pool.unresolvedBands.length} 层缺参数）` : ''}`);
+  log(`  耗时：${seconds(result.durationMs)}`);
+  if (payload.warnings.length) log(`  数据质量提示 ${payload.warnings.length} 条：${payload.warnings.join('；')}`);
+};
+
+/** CLI 主流程。返回进程退出码：全部品牌成功为 0，任一失败为 1，参数错误为 2。 */
+export const main = async (argv: string[], dependencies?: { store?: WorkbenchStore; client?: ForecastSnapshotClient; log?: (line: string) => void }): Promise<number> => {
+  const log = dependencies?.log ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const parsed = parseArgs(argv);
+  if (!parsed.ok) {
+    if (parsed.error) log(`参数错误：${parsed.error}`);
+    log(usage());
+    return 2;
+  }
+
+  const { baseMonth, brands } = parsed.options;
+  log(`成交预估快照生成：基准月 ${baseMonth}，品牌 ${brands.join('、')}`);
+  log('数据来源为 CRM 数据网关（只读，限流路径内）；生成期间逐一调用队列、历史池、城市与渠道榜。');
+
+  const store = dependencies?.store ?? new WorkbenchStore();
+  const client = dependencies?.client ?? new ForecastSnapshotClient();
+  let failures = 0;
+
+  try {
+    const write = createSnapshotWriter({ store, client, log });
+    const results: Record<string, GenerateResult> = brands.length === 2
+      ? await generateAllBrands({ baseMonth, write, client })
+      : { [brands[0]]: await generateSnapshot({ brand: brands[0], baseMonth, write, client }) };
+
+    for (const brand of brands) {
+      const result = results[brand];
+      if (!result) continue;
+      reportSummary(brand, baseMonth, result, client, log);
+      if (result.status === 'FAILED') failures += 1;
+    }
+  } catch (error) {
+    // 这里兜住的是生成流程之外的异常（例如数据库连不上）；生成器内部失败已由它自己落库。
+    failures += 1;
+    log(`生成过程异常终止：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    await store.disconnect().catch(() => undefined);
+  }
+
+  log(failures ? `完成：${brands.length - failures}/${brands.length} 个品牌成功` : '完成：全部品牌生成成功');
+  return failures ? 1 : 0;
+};
+
+/* istanbul ignore next -- 直接执行时的入口，测试调用 main() 不会走到这里 */
+if (require.main === module) {
+  void main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+}

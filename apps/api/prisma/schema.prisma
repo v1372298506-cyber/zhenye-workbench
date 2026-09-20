@@ -572,9 +572,17 @@ model HistoricalDispatchValueCache {
 
 /// 成交预估模型快照。离线按品牌生成、版本化存储，页面只读快照，不在请求时扫描历史。
 /// payload 只存结构化聚合参数与样本量，**不存任何 CRM 客户级明细**。
+///
+/// 规格第 1 节要求「组员只看本人、组长看本团队及成员」，因此快照带**对象维度**：
+/// 品牌级、团队级、成员级各存一行，品牌级的 targetId 是空串（不是 NULL，唯一键才能生效）。
+/// 三种对象必须分别生成：品牌平均不是某个团队的真实水平，任何等比拆分都是编造。
 model SalesForecastSnapshot {
   id              String   @id
   brand           String
+  /// 预测对象：BRAND / TEAM / MEMBER。
+  targetType      String   @default("BRAND")
+  /// 对象 ID：团队 ID 或成员 ID；品牌级为空串。
+  targetId        String   @default("")
   /// 基准月，形如 2026-08。默认上一个完整月。
   baseMonth       String
   /// 数据截止到的最后一个完整月，用于成熟度判定。
@@ -589,9 +597,10 @@ model SalesForecastSnapshot {
   durationMs      Int?
   generatedAt     DateTime @default(now())
 
-  @@unique([brand, baseMonth, modelVersion])
+  @@unique([brand, baseMonth, modelVersion, targetType, targetId])
   @@index([brand, baseMonth])
   @@index([status, generatedAt])
+  @@index([targetType, targetId, generatedAt])
 }
 
 /// 每次预估的运行记录。待真实月份成熟后用于滚动回测。

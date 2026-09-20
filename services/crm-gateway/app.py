@@ -79,12 +79,14 @@ class ForecastCohortsQuery(BaseModel):
     brand: str = "ZHENYAN"
     base_month: str
     crm_employee_ids: list[str] = []
+    data_cutoff_month: str | None = None
 
 
 class ForecastPoolQuery(BaseModel):
     brand: str = "ZHENYAN"
     as_of_month: str
     crm_employee_ids: list[str] = []
+    data_cutoff_month: str | None = None
 
 
 class ForecastChannelsQuery(BaseModel):
@@ -542,13 +544,13 @@ def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(defa
 FORECAST_LAGS = (1, 2)
 FORECAST_CHANNELS_MAX = 20
 FORECAST_POOL_BANDS = ("0-30", "31-60", "61-90", "91-180", "181-365", "365+")
-# A pool customer is "mature" once the cohort has been observable for the model's
-# two-month window; before that the conversion outcome is still open.
-FORECAST_POOL_MATURITY_DAYS = 60
 
-# Shared cohort pipeline, identical to the queue query validated on production.
-# `scoped`/`valid_deals` are brand-scoped; the optional employee filter adds the
-# owning channels of the requested CRM employees (never widens the brand scope).
+# Shared queue pipeline, on the attribution validated against production.  A cohort is one
+# dispatch month; every (customer x cohort) pair is its own sample, so a customer who was
+# dispatched in March and again in July contributes to both queues (spec 3.3: each deal is
+# filed under the single queue it belongs to).
+# `scoped`/`valid_deals` are brand-scoped; the optional employee filter adds the owning
+# channels of the requested CRM employees (never widens the brand scope).
 FORECAST_COHORT_COMMON = """
 WITH brand_channels AS (
     SELECT id FROM ods.channel WHERE del_flag = 0 AND __BRAND__
@@ -559,9 +561,9 @@ scoped AS (
     WHERE c.tenant_id = 1 AND c.del_flag = 0
       AND c.channel_id IN (SELECT id FROM brand_channels)__SCOPED_FILTER__
 ),
-base_dispatch AS (
+cohort_dispatch AS (
     SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time,
-           di.id AS item_id,
+           toStartOfMonth(d.create_time) AS cohort_month, di.id AS item_id,
            if(di.data_type = 0, p.project_name,
               if(di.data_type = 1, pt.type_name, '未标记项目')) AS project
     FROM ods.customer_dispatch d
@@ -573,15 +575,14 @@ base_dispatch AS (
     LEFT JOIN ods.project_type pt
            ON di.data_type = 1 AND di.data_id = pt.id AND pt.tenant_id = 1 AND pt.del_flag = 0
     WHERE d.tenant_id = 1 AND d.del_flag = 0
-      AND d.create_time >= {base_start:DateTime}
-      AND d.create_time <= {base_end:DateTime}
+      AND d.create_time <= {scan_end:DateTime}
 ),
 first_dispatch AS (
-    SELECT customer_id,
+    SELECT customer_id, cohort_month,
            min(dispatch_time) AS dispatched_at,
            argMin(project, tuple(dispatch_time, dispatch_id, item_id)) AS project
-    FROM base_dispatch
-    GROUP BY customer_id
+    FROM cohort_dispatch
+    GROUP BY customer_id, cohort_month
 ),
 valid_deals AS (
     SELECT de.customer_id AS customer_id, de.create_time AS dealt_at,
@@ -594,18 +595,16 @@ valid_deals AS (
       AND de.amount > 0
       AND dc.tenant_id = 1 AND dc.del_flag = 0 AND dc.customer_type != 6
       AND dc.channel_id IN (SELECT id FROM brand_channels)__DEAL_FILTER__
-      AND de.create_time >= {base_start:DateTime}
-      AND de.create_time <= {deal_end:DateTime}
+      AND de.create_time <= {cutoff_end:DateTime}
 ),
 first_deal AS (
-    SELECT v.customer_id AS customer_id,
+    SELECT f.customer_id AS customer_id, f.cohort_month AS cohort_month, f.project AS project,
            min(v.dealt_at) AS dealt_at,
            argMin(v.amount, v.dealt_at) AS amount,
            argMin(v.is_repeat, v.dealt_at) AS is_repeat
-    FROM valid_deals v
-    INNER JOIN first_dispatch f ON f.customer_id = v.customer_id
-    WHERE v.dealt_at > f.dispatched_at
-    GROUP BY v.customer_id
+    FROM first_dispatch f
+    INNER JOIN valid_deals v ON v.customer_id = f.customer_id AND v.dealt_at > f.dispatched_at
+    GROUP BY f.customer_id, f.cohort_month, f.project
 )
 """
 
@@ -617,22 +616,37 @@ def forecast_cohort_sql(brand: str, scoped_filter: str, deal_filter: str):
             .replace("__DEAL_FILTER__", deal_filter))
 
 
-def forecast_lag_params(base_month: str, cutoff_end: datetime):
-    """Wall-clock windows for each lag month, plus the capped deal window."""
-    windows, keys = {}, {}
-    for lag in FORECAST_LAGS:
-        keys[lag] = month_key(base_month, lag)
-        windows[lag] = month_span(keys[lag])
-    deal_end = min(windows[FORECAST_LAGS[-1]][1], cutoff_end)
-    params = {"base_start": month_span(base_month)[0], "base_end": month_span(base_month)[1], "deal_end": deal_end}
-    for lag, (start, end) in windows.items():
-        params[f"lag{lag}_start"], params[f"lag{lag}_end"] = start, end
-    return params, windows, keys
+def lag_maturity_month(cutoff_month: str, lag: int):
+    """Newest cohort that has fully walked through lag N: M + N <= cutoff, as a Date."""
+    return local_month_start(month_key(cutoff_month, -lag)).date()
 
 
-def forecast_maturity(base_month: str, cutoff_month: str):
-    """A lag month is only reported when it has fully finished before the cutoff."""
-    return {lag: month_key(base_month, lag) <= cutoff_month for lag in FORECAST_LAGS}
+def resolve_cutoff_month(value: str | None):
+    """Data cutoff for a forecast read: default the last complete month, or an explicit one.
+
+    Backtesting passes a cutoff aligned with its base month so the parameters cannot see a
+    cohort whose lag outcome lands inside the window being predicted.  A later cutoff than
+    the server's own is rejected outright rather than trimmed: silently substituting a
+    different month would let the caller believe a future cutoff had been honoured.
+    """
+    default = last_complete_month()
+    if not value:
+        return default
+    normalized = month_key(value, 0)
+    if normalized > default:
+        raise HTTPException(400, "data_cutoff_month cannot be later than the last complete month")
+    return normalized
+
+
+def money(value):
+    """Round a summed amount back to cents.
+
+    ClickHouse sums Float64 in parallel, so the same query can come back as 5019898.29 one
+    call and 5019898.290000001 the next.  Amounts are Decimal(14,2) in the CRM, so cents are
+    exact and rounding removes that noise - otherwise two identical snapshot runs would look
+    different and a cache or a "did this change?" comparison would flap.
+    """
+    return round(float(value or 0), 2)
 
 
 def share_breakdown(counts: list[int], digits: int = 4):
@@ -658,93 +672,99 @@ def share_breakdown(counts: list[int], digits: int = 4):
 def forecast_cohorts(body: ForecastCohortsQuery, authorization: str | None = Header(default=None)):
     authorize(authorization)
     brand_condition(body.brand)
-    cutoff_month = last_complete_month()
+    cutoff_month = resolve_cutoff_month(body.data_cutoff_month)
     cutoff_end = month_span(cutoff_month)[1]
+    base_month_start = local_month_start(body.base_month).date()
     channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
     if unavailable:
-        return {"base_month": body.base_month, "data_cutoff_month": cutoff_month, "by_project": [],
-                "totals": {"dispatch_customers": 0}, "warning": "CRM员工ID尚未关联任何渠道"}
-    params, _, _ = forecast_lag_params(body.base_month, cutoff_end)
-    params["channel_ids"] = channel_ids
-    mature = forecast_maturity(body.base_month, cutoff_month)
-    sql = forecast_cohort_sql(body.brand, scoped_filter, deal_filter)
+        return {"base_month": body.base_month, "data_cutoff_month": cutoff_month,
+                "base_dispatch": [], "parameters": [], "totals": {"dispatch_customers": 0},
+                "warning": "CRM员工ID尚未关联任何渠道"}
+    # The queue scan has to reach the newest cohort each lag can use, and also the base month
+    # itself when the caller asks for a month that is newer than that.
+    newest_cohort = max(month_key(cutoff_month, -1), body.base_month)
+    params = {
+        "base_month_start": base_month_start,
+        "scan_end": month_span(newest_cohort)[1],
+        "cutoff_end": cutoff_end,
+        "channel_ids": channel_ids,
+    }
+    for lag in FORECAST_LAGS:
+        params[f"lag{lag}_max"] = lag_maturity_month(cutoff_month, lag)
+    # Every mature queue is pooled per project.  A cohort M counts towards lag N only once it has
+    # fully walked through month M+N, so an unfinished recent queue can never be read as "did not
+    # convert" - and the pool never looks past data_cutoff_month.
     lag_columns = []
     for lag in FORECAST_LAGS:
-        window = f"d.dealt_at >= {{lag{lag}_start:DateTime}} AND d.dealt_at <= {{lag{lag}_end:DateTime}}"
+        landed = f"toStartOfMonth(d.dealt_at) = addMonths(f.cohort_month, {lag})"
+        mature = f"f.cohort_month <= {{lag{lag}_max:Date}}"
+        # Keep the three columns of a lag adjacent: the reader below indexes them in triplets.
         lag_columns += [
-            f"countIf({window}) AS lag{lag}_first_customers",
-            f"sumIf(d.amount, {window}) AS lag{lag}_first_amount",
-            f"countIf({window} AND d.is_repeat = 0) AS lag{lag}_new_customers",
-            f"sumIf(d.amount, {window} AND d.is_repeat = 0) AS lag{lag}_new_amount",
-            f"countIf({window} AND d.is_repeat = 1) AS lag{lag}_repurchase_customers",
-            f"sumIf(d.amount, {window} AND d.is_repeat = 1) AS lag{lag}_repurchase_amount",
+            f"countIf({mature}) AS lag{lag}_mature_customers",
+            f"countIf({mature} AND {landed}) AS lag{lag}_first_customers",
+            f"sumIf(d.amount, {mature} AND {landed}) AS lag{lag}_first_amount",
         ]
-    repeats = []
-    for lag in FORECAST_LAGS:
-        window = f"dealt_at >= {{lag{lag}_start:DateTime}} AND dealt_at <= {{lag{lag}_end:DateTime}}"
-        repeats += [
-            f"maxIf(toUInt8(1), {window}) AS lag{lag}_repeat_customers",
-            f"sumIf(amount, {window}) AS lag{lag}_repeat_amount",
-        ]
-    # A deal only counts once, and only for the queue it belongs to: first_deal holds the
-    # customer's first valid deal after their earliest base-month dispatch, and the repeat
-    # block is restricted to later deal_type=1 deals of that same customer.
+    sql = forecast_cohort_sql(body.brand, scoped_filter, deal_filter)
     rows = clickhouse_query(sql + f"""
-SELECT f.project AS project, count() AS dispatch_customers,
+SELECT f.project AS project,
+       countIf(f.cohort_month = {{base_month_start:Date}}) AS base_dispatch_customers,
        {", ".join(lag_columns)}
 FROM first_dispatch f
-LEFT JOIN first_deal d ON d.customer_id = f.customer_id
+LEFT JOIN first_deal d ON d.customer_id = f.customer_id AND d.cohort_month = f.cohort_month
 GROUP BY f.project
-ORDER BY dispatch_customers DESC
+ORDER BY base_dispatch_customers DESC, project
 """, parameters=params).result_rows
+    # Repeat purchases pool the same way: one sample per (customer x cohort x month), kept only
+    # for deal_type=1 deals that happened after that cohort's own first deal.
+    repeat_columns = []
+    for lag in FORECAST_LAGS:
+        mature = f"cohort_month <= {{lag{lag}_max:Date}}"
+        landed = f"repeat_month = addMonths(cohort_month, {lag})"
+        repeat_columns += [
+            f"countIf({mature} AND {landed}) AS lag{lag}_repeat_customers",
+            f"sumIf(amount, {mature} AND {landed}) AS lag{lag}_repeat_amount",
+        ]
     repeat_rows = clickhouse_query(sql + f"""
-, repeat_deals AS (
-    SELECT v.customer_id AS customer_id, v.dealt_at AS dealt_at, v.amount AS amount
+, repeat_samples AS (
+    SELECT f.project AS project, f.customer_id AS customer_id, f.cohort_month AS cohort_month,
+           toStartOfMonth(v.dealt_at) AS repeat_month, sum(v.amount) AS amount
     FROM valid_deals v
-    INNER JOIN first_deal fd ON fd.customer_id = v.customer_id
+    INNER JOIN first_deal fd
+            ON fd.customer_id = v.customer_id
+    INNER JOIN first_dispatch f
+            ON f.customer_id = fd.customer_id AND f.cohort_month = fd.cohort_month
     WHERE v.is_repeat = 1 AND v.dealt_at > fd.dealt_at
-),
-repeat_by_lag AS (
-    SELECT customer_id, {", ".join(repeats)}
-    FROM repeat_deals
-    GROUP BY customer_id
+    GROUP BY project, customer_id, cohort_month, repeat_month
 )
-SELECT f.project AS project,
-       countIf(r.lag1_repeat_customers = 1) AS lag1_repeat_customers, sum(r.lag1_repeat_amount) AS lag1_repeat_amount,
-       countIf(r.lag2_repeat_customers = 1) AS lag2_repeat_customers, sum(r.lag2_repeat_amount) AS lag2_repeat_amount
-FROM first_dispatch f
-LEFT JOIN repeat_by_lag r ON r.customer_id = f.customer_id
-GROUP BY f.project
+SELECT project, {", ".join(repeat_columns)}
+FROM repeat_samples
+GROUP BY project
 """, parameters=params).result_rows
     repeats_by_project = {str(row[0]): row for row in repeat_rows}
-    by_project, total = [], 0
+    base_dispatch, parameters, total = [], [], 0
     for row in rows:
         project = str(row[0] or "未标记项目")
-        dispatched = int(row[1] or 0)
-        total += dispatched
         repeat = repeats_by_project.get(project, (0, 0, 0, 0, 0))
-        entry = {"project": project, "dispatch_customers": dispatched}
+        dispatched = int(row[1] or 0)
+        lag_blocks = {}
         for index, lag in enumerate(FORECAST_LAGS):
-            if not mature[lag]:
-                entry[f"lag{lag}"] = None
-                continue
-            offset = 2 + index * 6
-            entry[f"lag{lag}"] = {
-                "cohort_customers": dispatched,
-                "first_customers": int(row[offset] or 0),
-                "first_amount": float(row[offset + 1] or 0),
+            # An immature lag keeps its shape but reports zero samples, so the caller can tell
+            # "no mature queue yet" from a real 0% rate instead of reading a fabricated number.
+            lag_blocks[f"lag{lag}"] = {
+                "mature_customers": int(row[2 + index * 3] or 0),
+                "first_customers": int(row[3 + index * 3] or 0),
+                "first_amount": money(row[4 + index * 3]),
                 "repeat_customers": int(repeat[1 + index * 2] or 0),
-                "repeat_amount": float(repeat[2 + index * 2] or 0),
-                "first_deal_split": {
-                    "new_customers": int(row[offset + 2] or 0),
-                    "new_amount": float(row[offset + 3] or 0),
-                    "repurchase_customers": int(row[offset + 4] or 0),
-                    "repurchase_amount": float(row[offset + 5] or 0),
-                },
+                "repeat_amount": money(repeat[2 + index * 2]),
             }
-        by_project.append(entry)
+        if dispatched:
+            base_dispatch.append({"project": project, "dispatch_customers": dispatched})
+            total += dispatched
+        if dispatched or any(block["mature_customers"] for block in lag_blocks.values()):
+            parameters.append({"project": project, **lag_blocks})
     return {"base_month": body.base_month, "data_cutoff_month": cutoff_month,
-            "by_project": by_project, "totals": {"dispatch_customers": total}}
+            "base_dispatch": base_dispatch, "parameters": parameters,
+            "totals": {"dispatch_customers": total}}
 
 
 @app.post("/v1/forecast-pool")
@@ -752,27 +772,33 @@ def forecast_pool(body: ForecastPoolQuery, authorization: str | None = Header(de
     authorize(authorization)
     brand_condition(body.brand)
     as_of_start, as_of_end = month_span(body.as_of_month)
-    cutoff_start, cutoff_end = month_span(last_complete_month())
+    cutoff_month = resolve_cutoff_month(body.data_cutoff_month)
+    cutoff_end = month_span(cutoff_month)[1]
     channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
     if unavailable:
-        return {"as_of_month": body.as_of_month, "data_cutoff_month": last_complete_month(),
-                "bands": [{"band": band, "customers": 0, "first_customers": 0, "first_amount": 0, "mature_customers": 0}
+        return {"as_of_month": body.as_of_month, "data_cutoff_month": cutoff_month,
+                "bands": [{"band": band, "dispatch_customers": 0, "unconverted_customers": 0,
+                           "first_customers": 0, "first_amount": 0, "mature_customers": 0}
                           for band in FORECAST_POOL_BANDS],
-                "totals": {"customers": 0, "unconverted_customers": 0, "mature_customers": 0},
+                "totals": {"dispatch_customers": 0, "unconverted_customers": 0, "mature_customers": 0},
                 "warning": "CRM员工ID尚未关联任何渠道"}
     # Pool = every brand customer whose most recent dispatch predates the as-of month and who
     # has not converted since.  A customer re-dispatched inside the as-of month belongs to the
     # new queue, so they are excluded both by last_dispatch_time and by an explicit anti-join.
-    # `customers` is the whole band; `first_customers`/`first_amount` are measured on the mature
-    # subset only, so the band rate (first_customers / mature_customers) is always a real ratio
-    # and young, still-developing bands cannot report more conversions than samples.
+    # A customer counts as converted once they have a valid deal after ANY of their dispatches
+    # (which is the same as after their first one), so someone who bought long ago never sits in
+    # the pending pool just because a later dispatch did not convert them.
+    # Band age runs to the START of the as-of month, not its end: customers dispatched inside
+    # that month have already moved into the new queue and are excluded here, so ageing to the
+    # month end would leave the 0-30 band holding only the last few days of the previous month.
     sql = f"""
 WITH brand_channels AS (
     SELECT id FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)}
 ),
 scoped AS (
     SELECT c.id AS customer_id, e.last_dispatch_time AS dispatched_at,
-           dateDiff('day', toDate(e.last_dispatch_time), toDate({{as_of_end:DateTime}})) AS days
+           coalesce(e.first_dispatch_time, e.last_dispatch_time) AS first_dispatched_at,
+           dateDiff('day', toDate(e.last_dispatch_time), toDate({{as_of_start:DateTime}})) AS days
     FROM ods.customer c
     INNER JOIN ods.customer_ext e ON e.id = c.id AND e.tenant_id = 1 AND e.del_flag = 0
     WHERE c.tenant_id = 1 AND c.del_flag = 0
@@ -785,9 +811,11 @@ scoped AS (
             AND create_time >= {{as_of_start:DateTime}} AND create_time <= {{as_of_end:DateTime}}
       )
 ),
-first_deal AS (
-    SELECT p.customer_id AS customer_id, toUInt8(1) AS converted,
-           min(de.create_time) AS dealt_at, argMin(toFloat64(de.amount), de.create_time) AS amount
+conversion AS (
+    SELECT p.customer_id AS customer_id,
+           countIf(de.create_time <= {{as_of_end:DateTime}}) AS converted_as_of,
+           countIf(de.create_time <= {{cutoff_end:DateTime}}) AS converted_by_cutoff,
+           argMinIf(toFloat64(de.amount), de.create_time, de.create_time <= {{cutoff_end:DateTime}}) AS amount
     FROM scoped p
     INNER JOIN ods.customer_deal de ON de.customer_id = p.customer_id
     INNER JOIN ods.customer dc ON dc.id = de.customer_id
@@ -796,39 +824,43 @@ first_deal AS (
       AND de.amount > 0
       AND dc.tenant_id = 1 AND dc.del_flag = 0 AND dc.customer_type != 6
       AND dc.channel_id IN (SELECT id FROM brand_channels)__DEAL_FILTER__
-      AND de.create_time > p.dispatched_at
-      AND de.create_time <= {{cutoff_end:DateTime}}
+      AND de.create_time > p.first_dispatched_at
+      AND de.create_time <= {{deal_scan_end:DateTime}}
     GROUP BY p.customer_id
 )
 SELECT multiIf(days <= 30, '0-30', days <= 60, '31-60', days <= 90, '61-90',
                days <= 180, '91-180', days <= 365, '181-365', '365+') AS band,
-       count() AS customers,
-       countIf(d.converted = 1 AND p.dispatched_at <= {{mature_before:DateTime}}) AS first_customers,
-       sumIf(d.amount, d.converted = 1 AND p.dispatched_at <= {{mature_before:DateTime}}) AS first_amount,
-       countIf(p.dispatched_at <= {{mature_before:DateTime}}) AS mature_customers,
-       countIf(d.converted = 1) AS converted_all
+       count() AS dispatch_customers,
+       countIf(c.converted_as_of = 0) AS unconverted_customers,
+       countIf(c.converted_by_cutoff > 0 AND p.dispatched_at < {{mature_before:DateTime}}) AS first_customers,
+       sumIf(c.amount, c.converted_by_cutoff > 0 AND p.dispatched_at < {{mature_before:DateTime}}) AS first_amount,
+       countIf(p.dispatched_at < {{mature_before:DateTime}}) AS mature_customers
 FROM scoped p
-LEFT JOIN first_deal d ON d.customer_id = p.customer_id
+LEFT JOIN conversion c ON c.customer_id = p.customer_id
 GROUP BY band
 """.replace("__SCOPED_FILTER__", scoped_filter).replace("__DEAL_FILTER__", deal_filter)
+    # The band rate keeps the parameters' discipline: only queues that have been observable for
+    # the model's two-month window feed the denominator, and the deals stop at the cutoff month.
     rows = clickhouse_query(sql, parameters={
         "as_of_start": as_of_start, "as_of_end": as_of_end, "cutoff_end": cutoff_end,
-        "mature_before": cutoff_end - timedelta(days=FORECAST_POOL_MATURITY_DAYS),
+        "deal_scan_end": max(as_of_end, cutoff_end),
+        "mature_before": month_span(month_key(cutoff_month, -1))[0],
         "channel_ids": channel_ids,
     }).result_rows
     found = {str(row[0]): row for row in rows}
-    bands, totals = [], {"customers": 0, "unconverted_customers": 0, "mature_customers": 0}
+    bands, totals = [], {"dispatch_customers": 0, "unconverted_customers": 0, "mature_customers": 0}
     for band in FORECAST_POOL_BANDS:
         row = found.get(band, (band, 0, 0, 0, 0, 0))
-        customers = int(row[1] or 0)
-        # The band rate uses the mature subset; the pool remainder uses every observed
-        # conversion, so a customer who already converted is never reported as pending.
-        bands.append({"band": band, "customers": customers, "first_customers": int(row[2] or 0),
-                      "first_amount": float(row[3] or 0), "mature_customers": int(row[4] or 0)})
-        totals["customers"] += customers
-        totals["unconverted_customers"] += max(0, customers - int(row[5] or 0))
-        totals["mature_customers"] += int(row[4] or 0)
-    return {"as_of_month": body.as_of_month, "data_cutoff_month": last_complete_month(),
+        customers, unconverted = int(row[1] or 0), int(row[2] or 0)
+        # unconverted_customers is the money base; first_customers/first_amount describe the
+        # mature subset only, so the band rate stays a real ratio.
+        bands.append({"band": band, "dispatch_customers": customers, "unconverted_customers": unconverted,
+                      "first_customers": int(row[3] or 0),
+                      "first_amount": money(row[4]), "mature_customers": int(row[5] or 0)})
+        totals["dispatch_customers"] += customers
+        totals["unconverted_customers"] += unconverted
+        totals["mature_customers"] += int(row[5] or 0)
+    return {"as_of_month": body.as_of_month, "data_cutoff_month": cutoff_month,
             "bands": bands, "totals": totals}
 
 
@@ -872,9 +904,10 @@ GROUP BY cu.channel_id
 SELECT cu.channel_id AS channel_id, f.project AS project, uniqExact(f.customer_id) AS customers
 FROM first_dispatch f
 INNER JOIN ods.customer cu ON cu.id = f.customer_id
+WHERE f.cohort_month = {base_month_start:Date}
 GROUP BY channel_id, project
-""", parameters={"base_start": base_start, "base_end": base_end,
-                 "deal_end": min(base_end, month_span(last_complete_month())[1])}).result_rows
+""", parameters={"base_month_start": base_start.date(), "scan_end": base_end,
+                 "cutoff_end": month_span(last_complete_month())[1]}).result_rows
     channels = {}
 
     def entry(channel_id: int):
@@ -896,8 +929,8 @@ GROUP BY channel_id, project
             "channel_id": str(channel_id),
             "channel_name": channel_names.get(channel_id, ""),
             "rank": rank,
-            "deal_amount": round(row["amount"], 2),
-            "period_deal_amount": round(row["period_amount"], 2),
+            "deal_amount": money(row["amount"]),
+            "period_deal_amount": money(row["period_amount"]),
             "dispatch_customers": sum(row["projects"].values()),
             "projects": [{"project": project, "dispatch_customers": count, "share": share}
                          for (project, count), share in zip(projects, shares)],
@@ -946,12 +979,12 @@ SELECT multiIf(
            reg.level = 1 AND reg.region_type = 'SPECIAL_REGION'
                AND reg.area_name IN ('香港特别行政区', '澳门特别行政区'), reg.area_name,
            '城市待确认') AS city,
-       uniqExact(b.customer_id) AS customers,
+       uniqExact(b.customer_id) AS dispatch_customers,
        count() AS dispatches
 FROM base_dispatch b
 LEFT JOIN org_region reg ON reg.org_id = b.org_id
 GROUP BY city
-ORDER BY customers DESC
+ORDER BY dispatch_customers DESC
 """
     rows = clickhouse_query(sql, parameters={"base_start": base_start, "base_end": base_end}).result_rows
     total = clickhouse_query(f"""
@@ -963,11 +996,12 @@ WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0
   AND d.create_time >= {{base_start:DateTime}} AND d.create_time <= {{base_end:DateTime}}
 """, parameters={"base_start": base_start, "base_end": base_end}).first_row or (0,)
     dispatch_customers = int(total[0] or 0)
-    ranked = [{"city": str(row[0] or "城市待确认"), "customers": int(row[1] or 0),
+    # share is a 0-1 fraction, matching every other share this gateway returns.
+    ranked = [{"city": str(row[0] or "城市待确认"), "dispatch_customers": int(row[1] or 0),
                "dispatches": int(row[2] or 0),
-               "share": round(int(row[1] or 0) / dispatch_customers * 100, 2) if dispatch_customers else 0}
+               "share": round(int(row[1] or 0) / dispatch_customers, 4) if dispatch_customers else 0}
               for row in rows]
-    unresolved = next((item["customers"] for item in ranked if item["city"] == "城市待确认"), 0)
+    unresolved = next((item["dispatch_customers"] for item in ranked if item["city"] == "城市待确认"), 0)
     return {"base_month": body.base_month, "cities": ranked[:limit],
             "totals": {"dispatch_customers": dispatch_customers, "cities": len(ranked),
                        "unresolved_customers": unresolved}}
