@@ -45,4 +45,28 @@ describe('工作台模块配置', () => {
     expect(canViewFeature(user('OPERATOR', []), 'LEARNING')).toBe(true);
     expect(canViewFeature(user('MANAGER', []), 'LEARNING')).toBe(true);
   });
+
+  it('成交预估接入独立编码，组长和组员都可开通', () => {
+    expect(managerFeatureOptions.find(item => item.value === 'SALES_FORECAST')?.label).toBe('成交预估');
+    expect(operatorFeatureOptions.find(item => item.value === 'SALES_FORECAST')?.label).toBe('成交预估');
+  });
+
+  it('未开通成交预估时，菜单与直达路由一并关闭', () => {
+    expect(canViewFeature(user('OPERATOR', ['TASKS', 'HOME_PERSONAL_DIMENSIONS']), 'SALES_FORECAST')).toBe(false);
+    expect(canViewFeature(user('MANAGER', ['METRICS', 'HOME_TEAM_PROGRESS']), 'SALES_FORECAST')).toBe(false);
+  });
+
+  it('开通成交预估后按配置放行，且不依赖首页模块', () => {
+    expect(canViewFeature(user('OPERATOR', ['SALES_FORECAST', 'HOME_PERSONAL_DIMENSIONS']), 'SALES_FORECAST')).toBe(true);
+    expect(canViewFeature(user('MANAGER', ['SALES_FORECAST', 'HOME_TEAM_PROGRESS']), 'SALES_FORECAST')).toBe(true);
+    // 成交预估没有首页模块编码：开通功能不等于新增首页卡片。
+    expect(managerHomeModuleOptions.map(item => item.value)).not.toContain('HOME_SALES_FORECAST');
+    expect(operatorHomeModuleOptions.map(item => item.value)).not.toContain('HOME_SALES_FORECAST');
+  });
+
+  it('成交预估与旧页面互不影响：超管始终可进，旧路由不依赖新编码', () => {
+    // 新路由守卫用 SALES_FORECAST，旧路由 /sales-forecast 仍是 SUPER_ADMIN 角色判断，两者不共用编码。
+    expect(canViewFeature(user('SUPER_ADMIN', []), 'SALES_FORECAST')).toBe(true);
+    expect(canViewFeature(user('ZHENYAN_ADMIN', []), 'SALES_FORECAST')).toBe(true);
+  });
 });

@@ -33,8 +33,8 @@ const FALLBACK_BRANDS: Array<{ value: string; label: string }> = [
  * 与工作台其余模块的两点不同，都是刻意的：
  * 1. **自己按需拉取，不并入 useWorkspace 的 refreshLive**：成交预估读的是按月快照，
  *    和首页看板不是同一批数据，跟着首页刷新只会让首页变慢。
- * 2. **入口暂时只留路由、不进菜单**：规格第 9 节要求新页面通过后再移除旧的静态模型页面，
- *    切换期间旧入口（/sales-forecast）保持可用，新页面用 DATA_CENTER 权限临时控制访问。
+ * 2. **入口已接入菜单，按独立权限码 SALES_FORECAST 控制**：规格第 9 节要求新页面通过后再移除
+ *    旧的静态模型页面，切换期间旧入口（/sales-forecast）仍可由总超管直达，只是菜单不再指向它。
  */
 export default function SalesForecastV2Page() {
   const [selection, setSelection] = useState<ForecastSelection>({});
@@ -200,8 +200,8 @@ export default function SalesForecastV2Page() {
         <Space wrap size={6}>
           <Tag color="green">这是新页面</Tag>
           <Typography.Text className="forecast-hero-note">
-            这是重做后的新页面：旧的静态模型页面（菜单里的「成交预估」，仅总超管可见）暂时保留，等新页面通过验收后再移除，切换期间不会中断。
-            本页入口还没接进菜单，目前按 DATA_CENTER 权限临时放行，只能通过直达地址打开。
+            这是重做后的新页面：旧的静态模型页面（仅总超管可直达，菜单已不再指向它）暂时保留，等新页面通过验收后再移除，切换期间不会中断。
+            组长和组员需要在账号权限里开通「成交预估」，菜单里才会出现本页入口。
           </Typography.Text>
         </Space>
       </div>

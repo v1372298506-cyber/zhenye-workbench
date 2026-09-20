@@ -80,7 +80,7 @@ export const snapshotStatusLabels: Record<string, string> = {
 const errorMessages: Record<string, string> = {
   BRAND_REQUIRED: '请先选择品牌：总超管必须明确选一个品牌，两个品牌的数据不会合并计算。',
   INVALID_BRAND: '品牌参数不正确：只能查看自己权限范围内的品牌。',
-  FORBIDDEN: '当前账号没有成交预估权限，请联系超管开通 DATA_CENTER 权限。',
+  FORBIDDEN: '当前账号没有成交预估权限，请联系超管开通「成交预估」权限。',
   NOT_FOUND: '没有找到对应的数据：它可能不属于当前品牌（品牌之间互相隔离，不返回对方是否存在）。',
   GATEWAY_UNAVAILABLE: 'CRM 数据网关暂时不可用，页面不会显示猜测的数字，请稍后重试或联系数据同事。',
   SNAPSHOT_NOT_GENERATED: '该月模型尚未生成：生成任务还没有产出这个基准月的快照，请换一个基准月或等待生成完成。',

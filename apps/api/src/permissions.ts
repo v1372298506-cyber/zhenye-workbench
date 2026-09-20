@@ -5,7 +5,7 @@ import type { Role } from './data';
  * 新增编码时必须同时补齐：管理端选择项、导航/路由守卫、首页渲染及对应测试。
  */
 export const configurablePermissionCodes = new Set([
-  'APPS', 'LEARNING', 'TASKS', 'TEAM', 'FOLLOW_UPS', 'METRICS', 'DATA_CENTER',
+  'APPS', 'LEARNING', 'TASKS', 'TEAM', 'FOLLOW_UPS', 'METRICS', 'DATA_CENTER', 'SALES_FORECAST',
   'HOME_TEAM_PROGRESS', 'HOME_ALERTS', 'HOME_REPORTS', 'HOME_PERSONAL', 'HOME_LEARNING',
   'HOME_PERSONAL_DIMENSIONS', 'HOME_PERSONAL_GOALS', 'HOME_PERSONAL_SALES',
 ]);
