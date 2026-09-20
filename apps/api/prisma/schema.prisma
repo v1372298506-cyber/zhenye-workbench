@@ -570,6 +570,73 @@ model HistoricalDispatchValueCache {
   @@index([endDate])
 }
 
+/// 成交预估模型快照。离线按品牌生成、版本化存储，页面只读快照，不在请求时扫描历史。
+/// payload 只存结构化聚合参数与样本量，**不存任何 CRM 客户级明细**。
+model SalesForecastSnapshot {
+  id              String   @id
+  brand           String
+  /// 基准月，形如 2026-08。默认上一个完整月。
+  baseMonth       String
+  /// 数据截止到的最后一个完整月，用于成熟度判定。
+  dataCutoffMonth String
+  modelVersion    String
+  status          String   @default("SUCCESS")
+  /// 生成失败时记录原因，页面据此显示过期或不可用，而不是返回伪造的 0。
+  error           String?
+  /// 各项目、各 lag 的成交率、客单价、复购与样本量；以及历史客户分层的参数。
+  payload         Json
+  /// 本次生成消耗的时间与行数，用于观察查询是否变重。
+  durationMs      Int?
+  generatedAt     DateTime @default(now())
+
+  @@unique([brand, baseMonth, modelVersion])
+  @@index([brand, baseMonth])
+  @@index([status, generatedAt])
+}
+
+/// 每次预估的运行记录。待真实月份成熟后用于滚动回测。
+model SalesForecastRun {
+  id              String   @id
+  brand           String
+  baseMonth       String
+  modelVersion    String
+  /// 预测对象：成员、团队或品牌汇总。
+  targetType      String
+  targetId        String?
+  /// 输入摘要：派单客户数、试算目标、选中的 Top10 模板等。
+  inputSummary    Json
+  /// 两档结果的输入摘要与金额；不存 CRM 明细。
+  result          Json
+  confidence      String
+  confidenceNote  String?
+  createdAt       DateTime @default(now())
+
+  @@index([brand, baseMonth])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+/// 滚动回测结果。同一模型版本在不同预测时点的表现。
+model SalesForecastBacktest {
+  id           String   @id
+  brand        String
+  modelVersion String
+  /// 预测时点（当时可用的最后一个完整月）。
+  asOfMonth    String
+  /// 被预测的月份。
+  targetMonth  String
+  lag          Int
+  wape         Float?
+  amountBias   Float?
+  samples      Int      @default(0)
+  /// 简单基线的同口径结果，用于判断模型是否真的更好。
+  baselineWape Float?
+  createdAt    DateTime @default(now())
+
+  @@unique([brand, modelVersion, asOfMonth, targetMonth, lag])
+  @@index([brand, asOfMonth])
+}
+
 model ManagementReview {
   id                String   @id
   date              String
