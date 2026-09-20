@@ -130,6 +130,8 @@ const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({T
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
 const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
 const LearningLibraryPage=lazy(()=>import('./features/learning-library/LearningLibraryPage'));
+/** 成交预估 V2：新页面入口暂不进菜单，先只留路由，用 DATA_CENTER 权限临时控制（规格第 9 节）。 */
+const SalesForecastV2Page=lazy(()=>import('./features/sales-forecast/SalesForecastV2Page'));
 const roleLabel = {
   OPERATOR: "业务专员",
   MANAGER: "组长",
@@ -2189,6 +2191,9 @@ export default function App() {
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route path="/sales-forecast" element={data.user?.role==='SUPER_ADMIN'?<SalesForecastPage/>:<Navigate to="/" replace/>}/>
+            {/* 成交预估 V2：旧静态模型页面保留在 /sales-forecast，新页面独立成路由；
+                入口先不接菜单，等产品确认后再放出来，因此这里临时复用 DATA_CENTER 权限码，不新增权限。 */}
+            <Route path="/sales-forecast-v2" element={canViewFeature(data.user,'DATA_CENTER')?<SalesForecastV2Page/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
               element={
