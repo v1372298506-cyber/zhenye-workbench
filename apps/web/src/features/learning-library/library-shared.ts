@@ -117,6 +117,9 @@ const errorMessages: Record<string, string> = {
   INVALID_STATUS_TRANSITION: '当前状态不允许这一步操作，请刷新后查看最新状态。',
   REVIEW_REASON_REQUIRED: '退回必须写明原因，否则投稿人不知道要改什么。',
   SHARED_REQUIRES_GLOBAL_ADMIN: '转为两品牌通用只能由总超管终审发布，品牌超管可以提出但无法自行发布。',
+  COLLECTION_TITLE_REQUIRED: '请填写合集名称。',
+  INVALID_COLLECTION_RESOURCE: '合集只能收录当前范围内已发布的资料，请重新选择。',
+  INVALID_COLLECTION_COVER: '请选择一篇已收录且含封面的资料作为合集封面。',
 };
 
 export const libraryErrorText = (error: unknown, fallback = '操作没有成功，请稍后重试。') => {

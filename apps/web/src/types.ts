@@ -53,7 +53,9 @@ export type LibraryResource = { id:string;brandScope:LibraryBrandScope;status:Li
 export type LibraryMediaItem = { index:number;url:string|null;mimeType:string|null };
 /** 详情额外带回按权限签发的短期读取地址；无权读取的字段为 null。 */
 export type LibraryResourceDetail = LibraryResource & { bodyUrl:string|null;coverUrl:string|null;media:LibraryMediaItem[];isAuthor:boolean;canEdit:boolean;canReview:boolean;canArchive:boolean;canProposeShared:boolean;canPromoteShared:boolean;canHardDelete:boolean;sensitiveHints:string[] };
-export type LibraryOptions = { categories:Array<{code:LibraryCategory;label:string}>;forms:Array<{code:LibraryForm;label:string}>;scopes:Array<{code:LibraryBrandScope;label:string}>;writableScopes:Array<{code:LibraryBrandScope;label:string}>;writableScope:LibraryBrandScope|null;choosesBrandScope:boolean;publishesDirectly:boolean;limits:{maxImages:number;maxImageBytes:number;maxVideos:number;maxVideoBytes:number;maxVideoMs:number;maxTextChars:number};canReview:boolean };
+export type LibraryOptions = { categories:Array<{code:LibraryCategory;label:string}>;forms:Array<{code:LibraryForm;label:string}>;scopes:Array<{code:LibraryBrandScope;label:string}>;writableScopes:Array<{code:LibraryBrandScope;label:string}>;writableScope:LibraryBrandScope|null;choosesBrandScope:boolean;publishesDirectly:boolean;limits:{maxImages:number;maxImageBytes:number;maxVideos:number;maxVideoBytes:number;maxVideoMs:number;maxTextChars:number};canReview:boolean;canManageCollections:boolean };
+export type LibraryCollection = { id:string;brandScope:LibraryBrandScope;title:string;description:string;itemCount:number;coverUrl:string|null;sort:number;updatedAt:string;createdAt:string };
+export type LibraryCollectionListResult = { items:LibraryCollection[] };
 export type LibraryUploadTicket = { objectKey:string;uploadUrl:string;method:'PUT';headers:Record<string,string>;expiresAt:string };
 export type LibraryListResult = { items:LibraryResource[];total:number };
 export type LibraryReviewQueues = Record<'PENDING_REVIEW'|'CHANGES_REQUESTED'|'PUBLISHED'|'ARCHIVED',LibraryResource[]>;

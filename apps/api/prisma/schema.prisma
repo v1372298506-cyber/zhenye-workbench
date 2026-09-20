@@ -486,6 +486,39 @@ model LearningResourceAudit {
   @@index([actorId, createdAt])
 }
 
+/// 学习库合集：由对应品牌超管或总超管策展，用于把已发布资料编排成连续学习主题。
+model LearningCollection {
+  id          String             @id
+  brandScope  ResourceBrandScope
+  title       String
+  description String             @default("")
+  /// 合集独立封面仅保存私有 OSS key；没有时使用第一个已收录资料封面或默认色块。
+  coverKey    String?
+  createdBy   String
+  sort        Int                @default(0)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  items LearningCollectionItem[]
+
+  @@index([brandScope, sort, updatedAt])
+}
+
+/// 同一篇已发布资料可进入多个合集；position 保存人工编排顺序。
+model LearningCollectionItem {
+  id           String             @id
+  collectionId String
+  resourceId   String
+  position     Int                @default(0)
+  createdAt    DateTime           @default(now())
+
+  collection LearningCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, resourceId])
+  @@index([collectionId, position])
+  @@index([resourceId])
+}
+
 model Task {
   id String @id
   title String
