@@ -3,7 +3,7 @@ import json
 import runpy
 import asyncio
 from calendar import monthrange
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from os import environ
 from threading import BoundedSemaphore
 from time import sleep
@@ -25,7 +25,10 @@ CRM_READ_SLOTS = BoundedSemaphore(3)
 
 @app.middleware("http")
 async def limit_crm_read_burst(request, call_next):
-    if request.url.path not in {"/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees"}:
+    if request.url.path not in {
+        "/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees",
+        "/v1/forecast-cohorts", "/v1/forecast-pool", "/v1/forecast-channels", "/v1/forecast-cities",
+    }:
         return await call_next(request)
     acquired = await asyncio.to_thread(CRM_READ_SLOTS.acquire, True, 12)
     if not acquired:
@@ -72,6 +75,30 @@ class EmployeeQuery(BaseModel):
     crm_employee_ids: list[str]
 
 
+class ForecastCohortsQuery(BaseModel):
+    brand: str = "ZHENYAN"
+    base_month: str
+    crm_employee_ids: list[str] = []
+
+
+class ForecastPoolQuery(BaseModel):
+    brand: str = "ZHENYAN"
+    as_of_month: str
+    crm_employee_ids: list[str] = []
+
+
+class ForecastChannelsQuery(BaseModel):
+    brand: str = "ZHENYAN"
+    base_month: str
+    limit: int = 10
+
+
+class ForecastCitiesQuery(BaseModel):
+    brand: str = "ZHENYAN"
+    base_month: str
+    limit: int = 10
+
+
 def authorize(value: str | None):
     expected = environ.get("CRM_GATEWAY_TOKEN", "")
     actual = (value or "").removeprefix("Bearer ")
@@ -86,6 +113,65 @@ def month_range(value: str):
         raise HTTPException(400, "invalid month") from exc
     end = start.replace(day=monthrange(start.year, start.month)[1], hour=23, minute=59, second=59)
     return start - timedelta(hours=8), end - timedelta(hours=8)
+
+
+def brand_condition(brand: str):
+    conditions = {
+        "ZHENYAN": "channel_name LIKE '%帧颜%'",
+        "YEMEI": "(channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
+        "ALL": "(channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
+    }
+    if brand not in conditions:
+        raise HTTPException(400, "invalid brand")
+    return conditions[brand]
+
+
+# The forecast endpoints must read the same calendar window the CRM reports do:
+# the ClickHouse server runs in Asia/Shanghai and stores local wall-clock time, so
+# the month bounds are passed through unchanged.  (parse_range/month_range shift by
+# -8h for the operational dashboards; that shift moves the window off the calendar
+# month here and under-counts, so it is deliberately not reused.)
+def local_month_start(value: str):
+    try:
+        return datetime.strptime(value, "%Y-%m")
+    except ValueError as exc:
+        raise HTTPException(400, "invalid month") from exc
+
+
+def month_span(value: str):
+    start = local_month_start(value)
+    return start, start.replace(day=monthrange(start.year, start.month)[1], hour=23, minute=59, second=59)
+
+
+def month_key(value: str, offset: int):
+    start = local_month_start(value)
+    index = start.year * 12 + (start.month - 1) + offset
+    return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
+
+def last_complete_month():
+    """The newest calendar month that has fully finished, in CRM local time."""
+    today = datetime.now(timezone.utc) + timedelta(hours=8)
+    index = today.year * 12 + (today.month - 1) - 1
+    return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
+
+def forecast_scope(employee_ids: list[int]):
+    """Resolve the optional employee filter into per-table channel predicates.
+
+    Returns (channel_ids, customer_filter, deal_filter, unavailable).  `unavailable`
+    is True when the caller asked for employees that own no CRM channel at all,
+    which the existing endpoints report as a named empty result rather than 0s.
+    """
+    if any(not str(value).isdigit() for value in employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    channel_ids = employee_channel_ids([int(value) for value in employee_ids]) if employee_ids else []
+    if employee_ids and not channel_ids:
+        return [], "", "", True
+    if not employee_ids:
+        return [], "", "", False
+    bound = "channel_id IN {channel_ids:Array(UInt64)} AND channel_id IN (SELECT id FROM brand_channels)"
+    return channel_ids, f" AND c.{bound}", f" AND dc.{bound}", False
 
 
 def query_range(values: dict[str, str]):
@@ -445,3 +531,443 @@ def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(defa
     """
     rows = clickhouse_query(sql, parameters=params).result_rows
     return {"deals": [{"id":str(row[0]),"amount":float(row[1] or 0),"createdAt":row[2].isoformat(),"dealDate":str(row[3]),"organization":str(row[4] or "未知机构"),"projects":str(row[5] or "未标记项目"),"cycleDays":int(row[6] or 0)} for row in rows]}
+
+
+# ── Sales forecast aggregation ────────────────────────────────────────────────
+# Cohort tracking for docs/sales-forecast-v2.md.  Everything below is read-only.
+# Brand isolation is enforced by brand_channels inside each query; a request never
+# mixes the two brands.  All money figures are expectations built from historical
+# cohorts, and every rate/average can be recomputed from the sample sizes returned.
+
+FORECAST_LAGS = (1, 2)
+FORECAST_CHANNELS_MAX = 20
+FORECAST_POOL_BANDS = ("0-30", "31-60", "61-90", "91-180", "181-365", "365+")
+# A pool customer is "mature" once the cohort has been observable for the model's
+# two-month window; before that the conversion outcome is still open.
+FORECAST_POOL_MATURITY_DAYS = 60
+
+# Shared cohort pipeline, identical to the queue query validated on production.
+# `scoped`/`valid_deals` are brand-scoped; the optional employee filter adds the
+# owning channels of the requested CRM employees (never widens the brand scope).
+FORECAST_COHORT_COMMON = """
+WITH brand_channels AS (
+    SELECT id FROM ods.channel WHERE del_flag = 0 AND __BRAND__
+),
+scoped AS (
+    SELECT c.id AS customer_id
+    FROM ods.customer c
+    WHERE c.tenant_id = 1 AND c.del_flag = 0
+      AND c.channel_id IN (SELECT id FROM brand_channels)__SCOPED_FILTER__
+),
+base_dispatch AS (
+    SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time,
+           di.id AS item_id,
+           if(di.data_type = 0, p.project_name,
+              if(di.data_type = 1, pt.type_name, '未标记项目')) AS project
+    FROM ods.customer_dispatch d
+    INNER JOIN scoped s ON s.customer_id = d.customer_id
+    LEFT JOIN ods.dispatch_item di
+           ON di.dispatch_id = d.id AND di.tenant_id = 1 AND di.del_flag = 0
+    LEFT JOIN ods.project p
+           ON di.data_type = 0 AND di.data_id = p.id AND p.tenant_id = 1 AND p.del_flag = 0
+    LEFT JOIN ods.project_type pt
+           ON di.data_type = 1 AND di.data_id = pt.id AND pt.tenant_id = 1 AND pt.del_flag = 0
+    WHERE d.tenant_id = 1 AND d.del_flag = 0
+      AND d.create_time >= {base_start:DateTime}
+      AND d.create_time <= {base_end:DateTime}
+),
+first_dispatch AS (
+    SELECT customer_id,
+           min(dispatch_time) AS dispatched_at,
+           argMin(project, tuple(dispatch_time, dispatch_id, item_id)) AS project
+    FROM base_dispatch
+    GROUP BY customer_id
+),
+valid_deals AS (
+    SELECT de.customer_id AS customer_id, de.create_time AS dealt_at,
+           toFloat64(de.amount) AS amount,
+           if(de.deal_type = 1, 1, 0) AS is_repeat
+    FROM ods.customer_deal de
+    INNER JOIN ods.customer dc ON dc.id = de.customer_id
+    WHERE de.tenant_id = 1 AND de.del_flag = 0
+      AND de.deal_status != 2 AND de.transaction_type != 0
+      AND de.amount > 0
+      AND dc.tenant_id = 1 AND dc.del_flag = 0 AND dc.customer_type != 6
+      AND dc.channel_id IN (SELECT id FROM brand_channels)__DEAL_FILTER__
+      AND de.create_time >= {base_start:DateTime}
+      AND de.create_time <= {deal_end:DateTime}
+),
+first_deal AS (
+    SELECT v.customer_id AS customer_id,
+           min(v.dealt_at) AS dealt_at,
+           argMin(v.amount, v.dealt_at) AS amount,
+           argMin(v.is_repeat, v.dealt_at) AS is_repeat
+    FROM valid_deals v
+    INNER JOIN first_dispatch f ON f.customer_id = v.customer_id
+    WHERE v.dealt_at > f.dispatched_at
+    GROUP BY v.customer_id
+)
+"""
+
+
+def forecast_cohort_sql(brand: str, scoped_filter: str, deal_filter: str):
+    return (FORECAST_COHORT_COMMON
+            .replace("__BRAND__", brand_condition(brand))
+            .replace("__SCOPED_FILTER__", scoped_filter)
+            .replace("__DEAL_FILTER__", deal_filter))
+
+
+def forecast_lag_params(base_month: str, cutoff_end: datetime):
+    """Wall-clock windows for each lag month, plus the capped deal window."""
+    windows, keys = {}, {}
+    for lag in FORECAST_LAGS:
+        keys[lag] = month_key(base_month, lag)
+        windows[lag] = month_span(keys[lag])
+    deal_end = min(windows[FORECAST_LAGS[-1]][1], cutoff_end)
+    params = {"base_start": month_span(base_month)[0], "base_end": month_span(base_month)[1], "deal_end": deal_end}
+    for lag, (start, end) in windows.items():
+        params[f"lag{lag}_start"], params[f"lag{lag}_end"] = start, end
+    return params, windows, keys
+
+
+def forecast_maturity(base_month: str, cutoff_month: str):
+    """A lag month is only reported when it has fully finished before the cutoff."""
+    return {lag: month_key(base_month, lag) <= cutoff_month for lag in FORECAST_LAGS}
+
+
+def share_breakdown(counts: list[int], digits: int = 4):
+    """Shares of a whole that add up to exactly 1, rounded by largest remainder.
+
+    The page reallocates dispatch volume with these shares, so plain rounding is not
+    enough: 3 projects at a third each would come back as 0.9999.
+    """
+    total = sum(counts)
+    if not total:
+        return [0.0 for _ in counts]
+    scale = 10 ** digits
+    exact = [count / total * scale for count in counts]
+    units = [int(value) for value in exact]
+    leftover = scale - sum(units)
+    order = sorted(range(len(counts)), key=lambda index: (-(exact[index] - units[index]), index))
+    for index in order[:leftover]:
+        units[index] += 1
+    return [unit / scale for unit in units]
+
+
+@app.post("/v1/forecast-cohorts")
+def forecast_cohorts(body: ForecastCohortsQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    brand_condition(body.brand)
+    cutoff_month = last_complete_month()
+    cutoff_end = month_span(cutoff_month)[1]
+    channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
+    if unavailable:
+        return {"base_month": body.base_month, "data_cutoff_month": cutoff_month, "by_project": [],
+                "totals": {"dispatch_customers": 0}, "warning": "CRM员工ID尚未关联任何渠道"}
+    params, _, _ = forecast_lag_params(body.base_month, cutoff_end)
+    params["channel_ids"] = channel_ids
+    mature = forecast_maturity(body.base_month, cutoff_month)
+    sql = forecast_cohort_sql(body.brand, scoped_filter, deal_filter)
+    lag_columns = []
+    for lag in FORECAST_LAGS:
+        window = f"d.dealt_at >= {{lag{lag}_start:DateTime}} AND d.dealt_at <= {{lag{lag}_end:DateTime}}"
+        lag_columns += [
+            f"countIf({window}) AS lag{lag}_first_customers",
+            f"sumIf(d.amount, {window}) AS lag{lag}_first_amount",
+            f"countIf({window} AND d.is_repeat = 0) AS lag{lag}_new_customers",
+            f"sumIf(d.amount, {window} AND d.is_repeat = 0) AS lag{lag}_new_amount",
+            f"countIf({window} AND d.is_repeat = 1) AS lag{lag}_repurchase_customers",
+            f"sumIf(d.amount, {window} AND d.is_repeat = 1) AS lag{lag}_repurchase_amount",
+        ]
+    repeats = []
+    for lag in FORECAST_LAGS:
+        window = f"dealt_at >= {{lag{lag}_start:DateTime}} AND dealt_at <= {{lag{lag}_end:DateTime}}"
+        repeats += [
+            f"maxIf(toUInt8(1), {window}) AS lag{lag}_repeat_customers",
+            f"sumIf(amount, {window}) AS lag{lag}_repeat_amount",
+        ]
+    # A deal only counts once, and only for the queue it belongs to: first_deal holds the
+    # customer's first valid deal after their earliest base-month dispatch, and the repeat
+    # block is restricted to later deal_type=1 deals of that same customer.
+    rows = clickhouse_query(sql + f"""
+SELECT f.project AS project, count() AS dispatch_customers,
+       {", ".join(lag_columns)}
+FROM first_dispatch f
+LEFT JOIN first_deal d ON d.customer_id = f.customer_id
+GROUP BY f.project
+ORDER BY dispatch_customers DESC
+""", parameters=params).result_rows
+    repeat_rows = clickhouse_query(sql + f"""
+, repeat_deals AS (
+    SELECT v.customer_id AS customer_id, v.dealt_at AS dealt_at, v.amount AS amount
+    FROM valid_deals v
+    INNER JOIN first_deal fd ON fd.customer_id = v.customer_id
+    WHERE v.is_repeat = 1 AND v.dealt_at > fd.dealt_at
+),
+repeat_by_lag AS (
+    SELECT customer_id, {", ".join(repeats)}
+    FROM repeat_deals
+    GROUP BY customer_id
+)
+SELECT f.project AS project,
+       countIf(r.lag1_repeat_customers = 1) AS lag1_repeat_customers, sum(r.lag1_repeat_amount) AS lag1_repeat_amount,
+       countIf(r.lag2_repeat_customers = 1) AS lag2_repeat_customers, sum(r.lag2_repeat_amount) AS lag2_repeat_amount
+FROM first_dispatch f
+LEFT JOIN repeat_by_lag r ON r.customer_id = f.customer_id
+GROUP BY f.project
+""", parameters=params).result_rows
+    repeats_by_project = {str(row[0]): row for row in repeat_rows}
+    by_project, total = [], 0
+    for row in rows:
+        project = str(row[0] or "未标记项目")
+        dispatched = int(row[1] or 0)
+        total += dispatched
+        repeat = repeats_by_project.get(project, (0, 0, 0, 0, 0))
+        entry = {"project": project, "dispatch_customers": dispatched}
+        for index, lag in enumerate(FORECAST_LAGS):
+            if not mature[lag]:
+                entry[f"lag{lag}"] = None
+                continue
+            offset = 2 + index * 6
+            entry[f"lag{lag}"] = {
+                "cohort_customers": dispatched,
+                "first_customers": int(row[offset] or 0),
+                "first_amount": float(row[offset + 1] or 0),
+                "repeat_customers": int(repeat[1 + index * 2] or 0),
+                "repeat_amount": float(repeat[2 + index * 2] or 0),
+                "first_deal_split": {
+                    "new_customers": int(row[offset + 2] or 0),
+                    "new_amount": float(row[offset + 3] or 0),
+                    "repurchase_customers": int(row[offset + 4] or 0),
+                    "repurchase_amount": float(row[offset + 5] or 0),
+                },
+            }
+        by_project.append(entry)
+    return {"base_month": body.base_month, "data_cutoff_month": cutoff_month,
+            "by_project": by_project, "totals": {"dispatch_customers": total}}
+
+
+@app.post("/v1/forecast-pool")
+def forecast_pool(body: ForecastPoolQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    brand_condition(body.brand)
+    as_of_start, as_of_end = month_span(body.as_of_month)
+    cutoff_start, cutoff_end = month_span(last_complete_month())
+    channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
+    if unavailable:
+        return {"as_of_month": body.as_of_month, "data_cutoff_month": last_complete_month(),
+                "bands": [{"band": band, "customers": 0, "first_customers": 0, "first_amount": 0, "mature_customers": 0}
+                          for band in FORECAST_POOL_BANDS],
+                "totals": {"customers": 0, "unconverted_customers": 0, "mature_customers": 0},
+                "warning": "CRM员工ID尚未关联任何渠道"}
+    # Pool = every brand customer whose most recent dispatch predates the as-of month and who
+    # has not converted since.  A customer re-dispatched inside the as-of month belongs to the
+    # new queue, so they are excluded both by last_dispatch_time and by an explicit anti-join.
+    # `customers` is the whole band; `first_customers`/`first_amount` are measured on the mature
+    # subset only, so the band rate (first_customers / mature_customers) is always a real ratio
+    # and young, still-developing bands cannot report more conversions than samples.
+    sql = f"""
+WITH brand_channels AS (
+    SELECT id FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)}
+),
+scoped AS (
+    SELECT c.id AS customer_id, e.last_dispatch_time AS dispatched_at,
+           dateDiff('day', toDate(e.last_dispatch_time), toDate({{as_of_end:DateTime}})) AS days
+    FROM ods.customer c
+    INNER JOIN ods.customer_ext e ON e.id = c.id AND e.tenant_id = 1 AND e.del_flag = 0
+    WHERE c.tenant_id = 1 AND c.del_flag = 0
+      AND c.channel_id IN (SELECT id FROM brand_channels)__SCOPED_FILTER__
+      AND e.last_dispatch_time IS NOT NULL
+      AND e.last_dispatch_time < {{as_of_start:DateTime}}
+      AND c.id NOT IN (
+          SELECT customer_id FROM ods.customer_dispatch
+          WHERE tenant_id = 1 AND del_flag = 0
+            AND create_time >= {{as_of_start:DateTime}} AND create_time <= {{as_of_end:DateTime}}
+      )
+),
+first_deal AS (
+    SELECT p.customer_id AS customer_id, toUInt8(1) AS converted,
+           min(de.create_time) AS dealt_at, argMin(toFloat64(de.amount), de.create_time) AS amount
+    FROM scoped p
+    INNER JOIN ods.customer_deal de ON de.customer_id = p.customer_id
+    INNER JOIN ods.customer dc ON dc.id = de.customer_id
+    WHERE de.tenant_id = 1 AND de.del_flag = 0
+      AND de.deal_status != 2 AND de.transaction_type != 0
+      AND de.amount > 0
+      AND dc.tenant_id = 1 AND dc.del_flag = 0 AND dc.customer_type != 6
+      AND dc.channel_id IN (SELECT id FROM brand_channels)__DEAL_FILTER__
+      AND de.create_time > p.dispatched_at
+      AND de.create_time <= {{cutoff_end:DateTime}}
+    GROUP BY p.customer_id
+)
+SELECT multiIf(days <= 30, '0-30', days <= 60, '31-60', days <= 90, '61-90',
+               days <= 180, '91-180', days <= 365, '181-365', '365+') AS band,
+       count() AS customers,
+       countIf(d.converted = 1 AND p.dispatched_at <= {{mature_before:DateTime}}) AS first_customers,
+       sumIf(d.amount, d.converted = 1 AND p.dispatched_at <= {{mature_before:DateTime}}) AS first_amount,
+       countIf(p.dispatched_at <= {{mature_before:DateTime}}) AS mature_customers,
+       countIf(d.converted = 1) AS converted_all
+FROM scoped p
+LEFT JOIN first_deal d ON d.customer_id = p.customer_id
+GROUP BY band
+""".replace("__SCOPED_FILTER__", scoped_filter).replace("__DEAL_FILTER__", deal_filter)
+    rows = clickhouse_query(sql, parameters={
+        "as_of_start": as_of_start, "as_of_end": as_of_end, "cutoff_end": cutoff_end,
+        "mature_before": cutoff_end - timedelta(days=FORECAST_POOL_MATURITY_DAYS),
+        "channel_ids": channel_ids,
+    }).result_rows
+    found = {str(row[0]): row for row in rows}
+    bands, totals = [], {"customers": 0, "unconverted_customers": 0, "mature_customers": 0}
+    for band in FORECAST_POOL_BANDS:
+        row = found.get(band, (band, 0, 0, 0, 0, 0))
+        customers = int(row[1] or 0)
+        # The band rate uses the mature subset; the pool remainder uses every observed
+        # conversion, so a customer who already converted is never reported as pending.
+        bands.append({"band": band, "customers": customers, "first_customers": int(row[2] or 0),
+                      "first_amount": float(row[3] or 0), "mature_customers": int(row[4] or 0)})
+        totals["customers"] += customers
+        totals["unconverted_customers"] += max(0, customers - int(row[5] or 0))
+        totals["mature_customers"] += int(row[4] or 0)
+    return {"as_of_month": body.as_of_month, "data_cutoff_month": last_complete_month(),
+            "bands": bands, "totals": totals}
+
+
+@app.post("/v1/forecast-channels")
+def forecast_channels(body: ForecastChannelsQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    brand_condition(body.brand)
+    base_start, base_end = month_span(body.base_month)
+    limit = min(FORECAST_CHANNELS_MAX, max(1, int(body.limit)))
+    # Channels are ranked directly: they are disjoint business entities, so nothing overlaps,
+    # nothing aggregates and there is no co-manager split to make (a per-employee ranking needed
+    # one because 318 channels are managed by two people, one by 23).
+    # Ranking is the cumulative amount through the end of base_month - never beyond it, so a
+    # backtest of an earlier base_month cannot see deals that had not happened yet.
+    # A renamed channel can leave two live rows on the same id in ods.channel, so names are read
+    # through a de-duplicated lookup instead of a join: joining would multiply that channel's
+    # deals (it did, by 121,312) and break the sum back to the brand total.
+    channel_names = {int(row[0]): str(row[1] or "") for row in clickhouse_query(f"""
+SELECT id, argMax(channel_name, version) AS latest_name
+FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)}
+GROUP BY id
+""").result_rows}
+    deal_rows = clickhouse_query(f"""
+WITH brand_channels AS (
+    SELECT id FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)}
+)
+SELECT cu.channel_id AS channel_id, sum(de.amount) AS amount,
+       sumIf(de.amount, de.create_time >= {{base_start:DateTime}}) AS period_amount
+FROM ods.customer_deal de
+INNER JOIN ods.customer cu ON cu.id = de.customer_id
+WHERE de.tenant_id = 1 AND de.del_flag = 0
+  AND de.deal_status != 2 AND de.transaction_type != 0 AND de.amount > 0
+  AND cu.tenant_id = 1 AND cu.del_flag = 0 AND cu.customer_type != 6
+  AND cu.channel_id IN (SELECT id FROM brand_channels)
+  AND de.create_time <= {{base_end:DateTime}}
+GROUP BY cu.channel_id
+""", parameters={"base_start": base_start, "base_end": base_end}).result_rows
+    # Dispatch structure per channel, on exactly the cohorts attribution: one row per base-month
+    # dispatched customer, filed under the project of their earliest dispatch (stable tie-break).
+    dispatch_rows = clickhouse_query(forecast_cohort_sql(body.brand, "", "") + """
+SELECT cu.channel_id AS channel_id, f.project AS project, uniqExact(f.customer_id) AS customers
+FROM first_dispatch f
+INNER JOIN ods.customer cu ON cu.id = f.customer_id
+GROUP BY channel_id, project
+""", parameters={"base_start": base_start, "base_end": base_end,
+                 "deal_end": min(base_end, month_span(last_complete_month())[1])}).result_rows
+    channels = {}
+
+    def entry(channel_id: int):
+        return channels.setdefault(channel_id, {"amount": 0.0, "period_amount": 0.0, "projects": {}})
+
+    for channel_id, amount, period_amount in deal_rows:
+        row = entry(int(channel_id))
+        row["amount"], row["period_amount"] = float(amount or 0), float(period_amount or 0)
+    for channel_id, project, customers in dispatch_rows:
+        row = entry(int(channel_id))
+        project = str(project or "未标记项目")
+        row["projects"][project] = row["projects"].get(project, 0) + int(customers)
+    ranked = sorted(channels.items(), key=lambda item: (-item[1]["amount"], item[0]))
+    listed = []
+    for rank, (channel_id, row) in enumerate(ranked[:limit], 1):
+        projects = sorted(row["projects"].items(), key=lambda item: (-item[1], item[0]))
+        shares = share_breakdown([count for _, count in projects])
+        listed.append({
+            "channel_id": str(channel_id),
+            "channel_name": channel_names.get(channel_id, ""),
+            "rank": rank,
+            "deal_amount": round(row["amount"], 2),
+            "period_deal_amount": round(row["period_amount"], 2),
+            "dispatch_customers": sum(row["projects"].values()),
+            "projects": [{"project": project, "dispatch_customers": count, "share": share}
+                         for (project, count), share in zip(projects, shares)],
+        })
+    return {"base_month": body.base_month, "channels": listed,
+            "totals": {"distinct_dispatch_customers": sum(sum(row["projects"].values())
+                                                          for _, row in ranked),
+                       "channel_deal_total": round(sum(row["amount"] for _, row in ranked), 2)}}
+
+
+@app.post("/v1/forecast-cities")
+def forecast_cities(body: ForecastCitiesQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    brand_condition(body.brand)
+    base_start, base_end = month_span(body.base_month)
+    limit = min(50, max(1, int(body.limit)))
+    # City comes from the receiving organisation only.  region.level = 2 is the city level,
+    # a level 1 MUNICIPALITY is itself a city, and only Hong Kong / Macau are usable among the
+    # level 1 SPECIAL_REGION rows.  Provinces, "全国"/"国外"/"外太空" and rows that do not resolve
+    # all fall into 城市待确认 - never guessed from the customer's or the deal's own location.
+    sql = f"""
+WITH brand_channels AS (
+    SELECT id FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)}
+),
+scoped AS (
+    SELECT c.id AS customer_id FROM ods.customer c
+    WHERE c.tenant_id = 1 AND c.del_flag = 0
+      AND c.channel_id IN (SELECT id FROM brand_channels)
+),
+base_dispatch AS (
+    SELECT d.customer_id AS customer_id, d.org_id AS org_id
+    FROM ods.customer_dispatch d
+    INNER JOIN scoped s ON s.customer_id = d.customer_id
+    WHERE d.tenant_id = 1 AND d.del_flag = 0
+      AND d.create_time >= {{base_start:DateTime}} AND d.create_time <= {{base_end:DateTime}}
+),
+org_region AS (
+    SELECT o.id AS org_id, r.area_name AS area_name, r.level AS level, r.region_type AS region_type
+    FROM ods.organization o
+    LEFT JOIN ods.region r ON r.area_code = o.area_code
+    WHERE o.del_flag = 0
+)
+SELECT multiIf(
+           reg.level = 2 AND reg.area_name != '', reg.area_name,
+           reg.level = 1 AND reg.region_type = 'MUNICIPALITY' AND reg.area_name != '', reg.area_name,
+           reg.level = 1 AND reg.region_type = 'SPECIAL_REGION'
+               AND reg.area_name IN ('香港特别行政区', '澳门特别行政区'), reg.area_name,
+           '城市待确认') AS city,
+       uniqExact(b.customer_id) AS customers,
+       count() AS dispatches
+FROM base_dispatch b
+LEFT JOIN org_region reg ON reg.org_id = b.org_id
+GROUP BY city
+ORDER BY customers DESC
+"""
+    rows = clickhouse_query(sql, parameters={"base_start": base_start, "base_end": base_end}).result_rows
+    total = clickhouse_query(f"""
+WITH brand_channels AS (SELECT id FROM ods.channel WHERE del_flag = 0 AND {brand_condition(body.brand)})
+SELECT uniqExact(d.customer_id) FROM ods.customer_dispatch d
+INNER JOIN ods.customer c ON c.id = d.customer_id
+WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0
+  AND c.channel_id IN (SELECT id FROM brand_channels)
+  AND d.create_time >= {{base_start:DateTime}} AND d.create_time <= {{base_end:DateTime}}
+""", parameters={"base_start": base_start, "base_end": base_end}).first_row or (0,)
+    dispatch_customers = int(total[0] or 0)
+    ranked = [{"city": str(row[0] or "城市待确认"), "customers": int(row[1] or 0),
+               "dispatches": int(row[2] or 0),
+               "share": round(int(row[1] or 0) / dispatch_customers * 100, 2) if dispatch_customers else 0}
+              for row in rows]
+    unresolved = next((item["customers"] for item in ranked if item["city"] == "城市待确认"), 0)
+    return {"base_month": body.base_month, "cities": ranked[:limit],
+            "totals": {"dispatch_customers": dispatch_customers, "cities": len(ranked),
+                       "unresolved_customers": unresolved}}
