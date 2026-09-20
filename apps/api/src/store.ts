@@ -135,6 +135,27 @@ export class WorkbenchStore {
     return this.prisma.learningResourceAudit.create({data:{...input,revisionId:input.revisionId??null,fromStatus:input.fromStatus??null,toStatus:input.toStatus??null,note:input.note??null}});
   }
   async libraryAuditTrail(resourceId:string){return this.prisma.learningResourceAudit.findMany({where:{resourceId},orderBy:{createdAt:'desc'},take:100});}
+  async libraryCollections(where:any,options?:{take?:number;orderBy?:any}){return this.prisma.learningCollection.findMany({where,...options});}
+  async libraryCollection(id:string){return this.prisma.learningCollection.findUnique({where:{id}});}
+  async libraryCollectionItems(collectionId:string){return this.prisma.learningCollectionItem.findMany({where:{collectionId},orderBy:{position:'asc'}});}
+  async createLibraryCollection(input:{id:string;brandScope:string;title:string;description:string;coverKey?:string|null;createdBy:string;sort:number;resourceIds:string[]}){
+    return this.prisma.$transaction(async(tx)=>{
+      const collection=await tx.learningCollection.create({data:{id:input.id,brandScope:input.brandScope as any,title:input.title,description:input.description,coverKey:input.coverKey??null,createdBy:input.createdBy,sort:input.sort}});
+      if(input.resourceIds.length)await tx.learningCollectionItem.createMany({data:input.resourceIds.map((resourceId,position)=>({id:randomUUID(),collectionId:collection.id,resourceId,position}))});
+      return collection;
+    });
+  }
+  async updateLibraryCollection(id:string,input:{title?:string;description?:string;coverKey?:string|null;sort?:number;resourceIds?:string[]}){
+    return this.prisma.$transaction(async(tx)=>{
+      const collection=await tx.learningCollection.update({where:{id},data:{...(input.title===undefined?{}:{title:input.title}),...(input.description===undefined?{}:{description:input.description}),...(input.coverKey===undefined?{}:{coverKey:input.coverKey}),...(input.sort===undefined?{}:{sort:input.sort})}});
+      if(input.resourceIds){
+        await tx.learningCollectionItem.deleteMany({where:{collectionId:id}});
+        if(input.resourceIds.length)await tx.learningCollectionItem.createMany({data:input.resourceIds.map((resourceId,position)=>({id:randomUUID(),collectionId:id,resourceId,position}))});
+      }
+      return collection;
+    });
+  }
+  async deleteLibraryCollection(id:string){return this.prisma.learningCollection.delete({where:{id}});}
   /**
    * 彻底删除稿件。版本表有外键级联，收藏表没有，必须手动清理。
    * 审计记录刻意保留：内容删除后仍需能追溯「谁在什么时候删了哪一篇」。
@@ -142,6 +163,7 @@ export class WorkbenchStore {
   async deleteLibraryResource(id:string){
     return this.prisma.$transaction(async(tx)=>{
       await tx.learningResourceFavorite.deleteMany({where:{resourceId:id}});
+      await tx.learningCollectionItem.deleteMany({where:{resourceId:id}});
       await tx.learningResourceRevision.deleteMany({where:{resourceId:id}});
       return tx.learningResource.delete({where:{id}});
     });

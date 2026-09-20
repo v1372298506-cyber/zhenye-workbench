@@ -105,6 +105,8 @@ const errorMessages: Record<string, string> = {
   INVALID_UPLOAD_SIZE: '文件体积为 0 或无法识别，请重新选择文件。',
   INVALID_UPLOAD_KIND: '上传类型不正确，请刷新页面后重试。',
   INVALID_UPLOAD_TICKET: '上传授权已失效，请点「重试」重新申请授权；不需要重新选择文件。',
+  OSS_UPLOAD_FORBIDDEN: '对象存储拒绝了本次上传授权，请点「重试」获取新授权；仍失败请联系管理员检查对象存储权限与跨域配置。',
+  UPLOAD_REQUEST_TOO_LARGE: '上传请求被服务拒绝，可能是文件过大或上传地址异常。请点「重试」；持续失败请联系管理员。',
   INVALID_READ_TICKET: '读取地址已过期，请点「重新获取授权」；不需要重新上传文件。',
   INVALID_OBJECT_KEY: '对象地址不合法，本次上传被拒绝。',
   OBJECT_NOT_FOUND: '文件没有传完（服务端未找到对象），请在列表里点「重试」再传一次。',
@@ -115,6 +117,9 @@ const errorMessages: Record<string, string> = {
   INVALID_STATUS_TRANSITION: '当前状态不允许这一步操作，请刷新后查看最新状态。',
   REVIEW_REASON_REQUIRED: '退回必须写明原因，否则投稿人不知道要改什么。',
   SHARED_REQUIRES_GLOBAL_ADMIN: '转为两品牌通用只能由总超管终审发布，品牌超管可以提出但无法自行发布。',
+  COLLECTION_TITLE_REQUIRED: '请填写合集名称。',
+  INVALID_COLLECTION_RESOURCE: '合集只能收录当前范围内已发布的资料，请重新选择。',
+  INVALID_COLLECTION_COVER: '请选择一篇已收录且含封面的资料作为合集封面。',
 };
 
 export const libraryErrorText = (error: unknown, fallback = '操作没有成功，请稍后重试。') => {

@@ -28,6 +28,7 @@ import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, v
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
 import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
+import { canManageCollection, canReadCollection, collectionAcceptsResource } from './learning-library/collections';
 import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatus } from './learning-library/resource-status';
 import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
@@ -61,6 +62,14 @@ const librarySummary = (resource:any,revision:any,favorited:boolean)=>({
   statisticDate:resource.statisticDate??null,reviewNote:resource.reviewNote??null,
   hasCover:!!revision?.coverKey,favorited,revisionVersion:revision?.version??null,
 });
+const libraryCollectionSummary = (collection:any,itemCount:number,coverUrl:string|null)=>({
+  id:collection.id,brandScope:collection.brandScope,title:collection.title,description:collection.description,
+  itemCount,coverUrl,sort:collection.sort,updatedAt:collection.updatedAt.toISOString(),createdAt:collection.createdAt.toISOString(),
+});
+/** 请求体数组一律规范为非空 string[]，避免把未知值传到 Prisma 查询。 */
+const collectionResourceIds = (value:unknown):string[] => Array.isArray(value)
+  ? [...new Set(value.map((item)=>String(item).trim()).filter((item)=>item.length>0))].slice(0,60)
+  : [];
 const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=false) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
@@ -315,7 +324,18 @@ class ApiController {
       writableScopes:writable.map((code)=>({code,label:brandScopeLabels[code]})),
       choosesBrandScope:choosesBrandScope(me),
       publishesDirectly:publishesDirectly(me),
-      limits:uploadLimits,canReview:isAdmin(actor)};
+      limits:uploadLimits,canReview:isAdmin(actor),canManageCollections:isAdmin(actor)};
+  }
+  @Get('learning-library/collections') async libraryCollectionList(@Headers('x-demo-user') id:string|undefined) {
+    const actor=currentUser(id),me=libraryActorOf(actor);
+    const rows=await store.libraryCollections({brandScope:{in:readableBrandScopes(me,store.teams)}},{orderBy:[{sort:'asc'},{updatedAt:'desc'}],take:100});
+    const items=await Promise.all(rows.map(async(collection)=>{
+      const entries=await store.libraryCollectionItems(collection.id);
+      const resources=entries.length?await store.libraryResources({id:{in:entries.map((entry)=>entry.resourceId)}},{take:60}):[];
+      const itemCount=resources.filter((resource)=>canReadResource(me,store.teams,resource)).length;
+      return libraryCollectionSummary(collection,itemCount,collection.coverKey?await libraryStorage.createReadUrl(collection.coverKey):null);
+    }));
+    return {items};
   }
   @Get('learning-library/resources') async libraryResourceList(@Headers('x-demo-user') id:string|undefined,@Query() query:any) {
     const actor=currentUser(id),me=libraryActorOf(actor);
@@ -325,9 +345,69 @@ class ApiController {
     const revisions=await store.libraryRevisionsByIds(rows.map((row)=>row.publishedRevisionId).filter((value):value is string=>!!value));
     const revisionById=new Map(revisions.map((revision)=>[revision.id,revision]));
     const favoriteIds=new Set(favorites.map((item)=>item.resourceId));
-    const shaped=rows.map((row)=>librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,favoriteIds.has(row.id)));
+    const collectionId=String(query?.collectionId??'').trim();
+    let collectionOrder=new Map<string,number>();
+    if(collectionId){
+      const collection=await store.libraryCollection(collectionId);
+      if(!collection||!canReadCollection(me,store.teams,collection.brandScope))return {items:[],total:0};
+      collectionOrder=new Map((await store.libraryCollectionItems(collectionId)).map((item)=>[item.resourceId,item.position]));
+    }
+    const shaped=rows.filter((row)=>!collectionId||collectionOrder.has(row.id)).map((row)=>librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,favoriteIds.has(row.id)));
     const filtered=filterResources(shaped as any,{query:query?.q,category:query?.category||null,form:query?.form||null,brandScope:query?.scope||null});
-    return {items:sortByPublishedDesc(filtered as any),total:filtered.length};
+    const items=collectionId?[...filtered].sort((left:any,right:any)=>(collectionOrder.get(left.id)??0)-(collectionOrder.get(right.id)??0)):sortByPublishedDesc(filtered as any);
+    return {items,total:items.length};
+  }
+  @Post('admin/learning-library/collections') async libraryCreateCollection(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor),scope=String(body.brandScope??'') as any;
+    if(!canManageCollection(me,scope))return LIBRARY_NOT_FOUND;
+    const title=String(body.title??'').trim().slice(0,80),description=String(body.description??'').trim().slice(0,300);
+    if(!title)return {error:'COLLECTION_TITLE_REQUIRED'};
+    const resourceIds=collectionResourceIds(body.resourceIds);
+    const resources=await Promise.all(resourceIds.map((resourceId)=>store.libraryResource(resourceId)));
+    if(resources.some((resource)=>!resource||resource.status==='ARCHIVED'||!resource.publishedRevisionId||!collectionAcceptsResource(scope,resource.brandScope)))return {error:'INVALID_COLLECTION_RESOURCE'};
+    const coverResourceId=String(body.coverResourceId??'').trim();
+    let coverKey:string|null=null;
+    if(coverResourceId){
+      const cover=resources.find((resource)=>resource?.id===coverResourceId);
+      const revision=cover?.publishedRevisionId?await store.libraryRevision(cover.publishedRevisionId):null;
+      if(!cover||!revision?.coverKey)return {error:'INVALID_COLLECTION_COVER'};
+      coverKey=revision.coverKey;
+    }
+    const collection=await store.createLibraryCollection({id:randomUUID(),brandScope:scope,title,description,coverKey,createdBy:actor.id,sort:Number.isFinite(Number(body.sort))?Number(body.sort):0,resourceIds});
+    await this.audit(id,'LIBRARY_COLLECTION_CREATE','LEARNING_COLLECTION',collection.id,{brandScope:scope,resourceCount:resourceIds.length});
+    return libraryCollectionSummary(collection,resourceIds.length,coverKey?await libraryStorage.createReadUrl(coverKey):null);
+  }
+  @Patch('admin/learning-library/collections/:id') async libraryUpdateCollection(@Headers('x-demo-user') id:string|undefined,@Param('id') collectionId:string,@Body() body:any) {
+    const actor=currentUser(id),me=libraryActorOf(actor),collection=await store.libraryCollection(collectionId);
+    if(!collection||!canManageCollection(me,collection.brandScope))return LIBRARY_NOT_FOUND;
+    const title=body.title===undefined?undefined:String(body.title).trim().slice(0,80),description=body.description===undefined?undefined:String(body.description).trim().slice(0,300);
+    if(title!==undefined&&!title)return {error:'COLLECTION_TITLE_REQUIRED'};
+    const resourceIds=body.resourceIds===undefined?undefined:collectionResourceIds(body.resourceIds);
+    const activeIds=resourceIds??(await store.libraryCollectionItems(collectionId)).map((item)=>item.resourceId);
+    const resources=await Promise.all(activeIds.map((resourceId)=>store.libraryResource(resourceId)));
+    if(resources.some((resource)=>!resource||resource.status==='ARCHIVED'||!resource.publishedRevisionId||!collectionAcceptsResource(collection.brandScope,resource.brandScope)))return {error:'INVALID_COLLECTION_RESOURCE'};
+    let coverKey:undefined|string|null=undefined;
+    if(body.coverResourceId!==undefined){
+      const coverResourceId=String(body.coverResourceId??'').trim();
+      if(!coverResourceId)coverKey=null;
+      else {
+        const cover=resources.find((resource)=>resource?.id===coverResourceId);
+        const revision=cover?.publishedRevisionId?await store.libraryRevision(cover.publishedRevisionId):null;
+        if(!cover||!revision?.coverKey)return {error:'INVALID_COLLECTION_COVER'};
+        coverKey=revision.coverKey;
+      }
+    }
+    const updated=await store.updateLibraryCollection(collectionId,{title,description,coverKey,resourceIds,sort:body.sort===undefined?undefined:Number(body.sort)});
+    const count=activeIds.length;
+    await this.audit(id,'LIBRARY_COLLECTION_UPDATE','LEARNING_COLLECTION',collectionId,{resourceCount:count});
+    return libraryCollectionSummary(updated,count,updated.coverKey?await libraryStorage.createReadUrl(updated.coverKey):null);
+  }
+  @Delete('admin/learning-library/collections/:id') async libraryDeleteCollection(@Headers('x-demo-user') id:string|undefined,@Param('id') collectionId:string) {
+    const actor=currentUser(id),me=libraryActorOf(actor),collection=await store.libraryCollection(collectionId);
+    if(!collection||!canManageCollection(me,collection.brandScope))return LIBRARY_NOT_FOUND;
+    await store.deleteLibraryCollection(collectionId);
+    await this.audit(id,'LIBRARY_COLLECTION_DELETE','LEARNING_COLLECTION',collectionId,{title:collection.title});
+    return {success:true};
   }
   @Get('learning-library/my-submissions') async libraryMySubmissions(@Headers('x-demo-user') id:string|undefined) {
     const actor=currentUser(id);

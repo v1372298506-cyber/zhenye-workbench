@@ -5,6 +5,7 @@ import { api } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource, LibraryResourceDetail } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { categoryLabels, formLabels, formatDateLabel, libraryErrorText, scopeColors, scopeLabels, signedUrl, statusColors, statusLabels, type LibraryWorkspaceData } from './library-shared';
+import { LibraryCollections } from './LibraryCollections';
 import './learning-library.css';
 
 const PAGE_SIZE = 24;
@@ -133,6 +134,7 @@ const filterCount = (filters: FilterState) => [filters.query.trim(), filters.cat
 
 export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: LibraryWorkspaceData; options: LibraryOptions; refreshToken: number; onOpen: (id: string) => void }) {
   const [filters, setFilters] = useState<FilterState>({ query: '', onlyFavorites: false });
+  const [collectionId, setCollectionId] = useState<string>();
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [items, setItems] = useState<LibraryResource[]>([]);
   const [total, setTotal] = useState(0);
@@ -152,6 +154,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
     if (filters.category) params.set('category', filters.category);
     if (filters.form) params.set('form', filters.form);
     if (filters.scope) params.set('scope', filters.scope);
+    if (collectionId) params.set('collectionId', collectionId);
     const suffix = params.toString();
     let cancelled = false;
     setLoading(true);
@@ -166,7 +169,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
       .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '资料列表暂时无法读取，请稍后重试。')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [debouncedQuery, filters.category, filters.form, filters.scope, reloadToken, refreshToken]);
+  }, [collectionId, debouncedQuery, filters.category, filters.form, filters.scope, reloadToken, refreshToken]);
 
   const shown = useMemo(() => {
     const list = filters.onlyFavorites ? items.filter((item) => item.favorited) : items;
@@ -174,10 +177,17 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   }, [items, filters.onlyFavorites, visibleCount]);
 
   const available = filters.onlyFavorites ? items.filter((item) => item.favorited).length : total;
-  const active = filterCount(filters);
-  const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); };
+  const active = filterCount(filters) + (collectionId ? 1 : 0);
+  const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); setCollectionId(undefined); };
 
   return <div className="library-browse">
+    <LibraryCollections
+      options={options}
+      refreshToken={refreshToken + reloadToken}
+      activeId={collectionId}
+      onSelect={setCollectionId}
+      onChanged={() => setReloadToken((value) => value + 1)}
+    />
     <Card className="panel library-toolbar">
       <div className="library-toolbar-row">
         <Input
@@ -219,12 +229,13 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
             icon={<StarFilled />}
             onClick={() => setFilters((current) => ({ ...current, onlyFavorites: !current.onlyFavorites }))}
           >只看收藏</Button>
+          {collectionId && <Button onClick={() => setCollectionId(undefined)}>退出合集</Button>}
           <Button icon={<ReloadOutlined />} onClick={() => setReloadToken((value) => value + 1)}>刷新</Button>
         </Space>
       </div>
       <div className="library-toolbar-summary">
         <Typography.Text type="secondary">
-          {loading ? '正在检索学习库…' : `共 ${available} 条资料 · 默认按发布时间倒序`}
+          {loading ? '正在检索学习库…' : `${collectionId ? '当前合集内' : '共'} ${available} 条资料${collectionId ? ' · 按合集顺序阅读' : ' · 默认按发布时间倒序'}`}
           {active > 0 && !loading ? ` · 已启用 ${active} 个筛选条件` : ''}
         </Typography.Text>
         {active > 0 && <Button type="link" size="small" icon={<CloseCircleOutlined />} onClick={clearFilters}>清除筛选</Button>}
