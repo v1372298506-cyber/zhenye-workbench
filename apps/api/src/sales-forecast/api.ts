@@ -27,6 +27,7 @@ import {
   formalTargetsFor,
   lagMaturityOf,
   latestPerTarget,
+  memberTarget,
   normalizeOverrides,
   paramCoverageOf,
   poolView,
@@ -34,11 +35,12 @@ import {
   structureView,
   targetForecastSummaryOf,
   teamComparisonView,
+  teamTarget,
   trialTargetView,
 } from './forecast-view';
-import type { BacktestRow, SnapshotDocument, TargetForecastSummary, TargetView } from './forecast-view';
+import type { BacktestRow, SnapshotDocument, SnapshotTarget, TargetForecastSummary, TargetView } from './forecast-view';
 import type { GoalRow, BrandGoalRow } from './forecast-view';
-import { brandLabels, detailVisibleMembers, forecastScopeFor, resolveForecastBrand, scopedTeams } from './scope';
+import { brandLabels, canSeeMemberSnapshot, detailVisibleMembers, forecastScopeFor, resolveForecastBrand, scopedTeams } from './scope';
 import type { ForecastBrand, ForecastScope, ScopeActor } from './scope';
 
 type StoredTeam = { id: string; name?: string; brand?: string | null };
@@ -103,9 +105,9 @@ export class SalesForecastController {
    * 读快照状态。**只读本库**，不访问网关。
    * 默认取最近一次成功的月份；显式指定基准月时，即使那次生成失败也要如实返回失败状态与原因。
    */
-  private async snapshotState(brand: ForecastBrand, requestedBaseMonth: string | null): Promise<SnapshotState> {
-    // 只读品牌级那一行：团队/成员级快照与品牌级同表，不限定对象就会读到团队的数字。
-    const index = await this.store.salesForecastSnapshotIndex({ brand, target: BRAND_TARGET });
+  private async snapshotState(brand: ForecastBrand, requestedBaseMonth: string | null, target: SnapshotTarget = BRAND_TARGET): Promise<SnapshotState> {
+    // 只读所选对象那一行：品牌级、团队级、成员级同表，不限定对象就会读到别人的数字。
+    const index = await this.store.salesForecastSnapshotIndex({ brand, target });
     const availableMonths = index.map((row) => ({
       baseMonth: row.baseMonth,
       status: row.status,
@@ -118,7 +120,7 @@ export class SalesForecastController {
 
     const successMonth = availableMonths.find((row) => row.status === 'SUCCESS')?.baseMonth ?? null;
     const chosen = requestedBaseMonth ?? successMonth ?? latestAttempt?.baseMonth ?? null;
-    const row = chosen ? await this.store.latestSalesForecastSnapshot({ brand, baseMonth: chosen, target: BRAND_TARGET }) : null;
+    const row = chosen ? await this.store.latestSalesForecastSnapshot({ brand, baseMonth: chosen, target }) : null;
     const document = row ? asSnapshotDocument(row.payload) : null;
     const available = !!document && !!document.baseMonth && (document.projects.length > 0 || document.pool.totalCustomers > 0);
 
@@ -155,6 +157,64 @@ export class SalesForecastController {
       paramCoverage: available && document ? paramCoverageOf(document) : null,
       warnings: document?.warnings ?? [],
     };
+  }
+
+  /**
+   * 解析本次请求要看哪个对象。
+   *
+   * 显式选择时**每一步都重新校验权限**：团队要落在可见团队里，成员级按规格 7.4 只有本人
+   * 与其组长能看（跨团队、跨品牌一律 NOT_FOUND，不泄露存在性）。
+   * 没显式选择时，取当前账号范围内**最具体且已生成**的那一级：组员 → 本人 → 品牌；
+   * 组长 → 本团队 → 品牌；超管/品牌超管 → 品牌。
+   */
+  private async resolveTarget(
+    actor: ScopeActor,
+    brand: ForecastBrand,
+    requested: { targetType?: unknown; targetId?: unknown },
+    available: Array<{ targetType: string; targetId: string; baseMonth: string; status: string }>,
+  ): Promise<{ ok: true; target: SnapshotTarget; level: 'BRAND' | 'TEAM' | 'MEMBER'; source: 'REQUESTED' | 'DEFAULT' } | { ok: false; error: string }> {
+    const scope = forecastScopeFor(actor, this.teams, brand);
+    const hasSuccess = (targetType: string, targetId: string) => available.some((row) => row.targetType === targetType && row.targetId === targetId && row.status === 'SUCCESS');
+    const requestedType = String(requested?.targetType ?? '').trim().toUpperCase();
+
+    if (requestedType) {
+      if (requestedType === 'BRAND') return { ok: true, target: BRAND_TARGET, level: 'BRAND', source: 'REQUESTED' };
+      if (requestedType === 'TEAM') {
+        const teamId = String(requested?.targetId ?? '');
+        if (!scope.aggregateTeamIds.includes(teamId)) return { ok: false, error: 'NOT_FOUND' };
+        return { ok: true, target: teamTarget(teamId), level: 'TEAM', source: 'REQUESTED' };
+      }
+      if (requestedType === 'MEMBER') {
+        const member = this.store.members.find((item) => item.id === String(requested?.targetId ?? ''));
+        if (!canSeeMemberSnapshot(actor, member)) return { ok: false, error: 'NOT_FOUND' };
+        return { ok: true, target: memberTarget(member!.id), level: 'MEMBER', source: 'REQUESTED' };
+      }
+      return { ok: false, error: 'INVALID_TARGET' };
+    }
+
+    if (scope.level === 'SELF' && hasSuccess('MEMBER', actor.id)) return { ok: true, target: memberTarget(actor.id), level: 'MEMBER', source: 'DEFAULT' };
+    if (scope.level === 'TEAM' && actor.teamId && hasSuccess('TEAM', actor.teamId)) return { ok: true, target: teamTarget(actor.teamId), level: 'TEAM', source: 'DEFAULT' };
+    return { ok: true, target: BRAND_TARGET, level: 'BRAND', source: 'DEFAULT' };
+  }
+
+  /** 页面的「预测对象」选择器：只列出当前账号能看、且已经生成过的对象。 */
+  private availableTargetOptions(actor: ScopeActor, brand: ForecastBrand, available: Array<{ targetType: string; targetId: string; baseMonth: string; status: string }>) {
+    const scope = forecastScopeFor(actor, this.teams, brand);
+    const succeeded = (targetType: string, targetId: string) => available.some((row) => row.targetType === targetType && row.targetId === targetId && row.status === 'SUCCESS');
+    const options: Array<{ targetType: 'BRAND' | 'TEAM' | 'MEMBER'; targetId: string; label: string }> = [];
+    if (succeeded('BRAND', '')) options.push({ targetType: 'BRAND', targetId: '', label: `${brandLabels[brand]}品牌汇总` });
+    if (scope.level !== 'SELF') {
+      for (const teamId of scope.aggregateTeamIds) {
+        if (!succeeded('TEAM', teamId)) continue;
+        const team = this.teams.find((item) => item.id === teamId);
+        options.push({ targetType: 'TEAM', targetId: teamId, label: team?.name ?? teamId });
+      }
+    }
+    for (const member of this.store.members) {
+      // 成员级只给本人与其组长（规格 7.4）；别人的成员快照连「存在」都不该暴露
+      if (canSeeMemberSnapshot(actor, member) && succeeded('MEMBER', member.id)) options.push({ targetType: 'MEMBER', targetId: member.id, label: member.name });
+    }
+    return options;
   }
 
   private formalTargets(brand: ForecastBrand, months: { lag1: string; lag2: string }, scope: ForecastScope, actorId: string, requested?: { month1?: unknown; month2?: unknown }): TargetView {
@@ -206,15 +266,26 @@ export class SalesForecastController {
 
   /** GET /sales-forecast/context：权限范围、完整月份、正式目标、项目结构、历史池与模型状态。 */
   @Get('context')
-  async context(@Headers('x-demo-user') id?: string, @Query('brand') brand?: string, @Query('baseMonth') baseMonth?: string) {
+  async context(
+    @Headers('x-demo-user') id?: string,
+    @Query('brand') brand?: string,
+    @Query('baseMonth') baseMonth?: string,
+    @Query('targetType') targetType?: string,
+    @Query('targetId') targetId?: string,
+  ) {
     const actor = this.actorOf(id);
     const resolved = resolveForecastBrand(actor, this.teams, brand);
     if (!resolved.ok) return { error: resolved.error };
     if (baseMonth != null && baseMonth !== '' && !validMonth(baseMonth)) return { error: 'INVALID_BASE_MONTH' };
 
-    const state = await this.snapshotState(resolved.brand, validMonth(baseMonth));
+    const available = await this.store.salesForecastSnapshotTargets(resolved.brand);
+    const selection = await this.resolveTarget(actor as ScopeActor, resolved.brand, { targetType, targetId }, available);
+    if (!selection.ok) return { error: selection.error };
+
+    const state = await this.snapshotState(resolved.brand, validMonth(baseMonth), selection.target);
     const scope = forecastScopeFor(actor as ScopeActor, this.teams, resolved.brand);
     const months = predictionMonthsOf(state.baseMonth || defaultBaseMonth());
+    const levelLabels = { BRAND: '品牌汇总', TEAM: '团队', MEMBER: '成员本人' } as const;
 
     return {
       brand: resolved.brand,
@@ -224,6 +295,8 @@ export class SalesForecastController {
       baseMonth: state.baseMonth,
       defaultBaseMonth: defaultBaseMonth(),
       baseMonthSource: state.baseMonthSource,
+      // 这次数字是哪个对象的：页面「预测对象」区域据此回显，不能只按账号范围猜
+      target: { targetType: selection.target.targetType, targetId: selection.target.targetId, level: selection.level, source: selection.source, label: levelLabels[selection.level] },
       scope: {
         level: scope.level,
         teamId: scope.teamId,
@@ -232,10 +305,12 @@ export class SalesForecastController {
         detailTeamIds: scope.detailTeamIds,
         visibleTeamCount: scope.aggregateTeamIds.length,
         visibleMemberCount: detailVisibleMembers(actor as ScopeActor, this.store.members, this.teams, resolved.brand).length,
-        // 快照目前是品牌口径：即使当前账号的范围是本人/本团队，数字也是品牌汇总。
-        // 页面必须按这个字段标注口径，不能把它当成「本人的预估」。
-        dataLevel: 'BRAND',
-        dataLevelNote: '当前快照为品牌口径汇总；本人/团队口径需要按对象生成快照，届时该接口会优先返回本对象的数值',
+        // 如实反映这一份数字的口径：有团队/成员快照时就不再是品牌汇总
+        dataLevel: selection.level,
+        dataLevelNote: selection.level === 'BRAND'
+          ? '当前展示的是品牌汇总口径；如果本账号范围内已有团队/成员快照，可用 targetType/targetId 指定后按对象查看'
+          : `当前展示的是${levelLabels[selection.level]}口径的快照`,
+        targetOptions: this.availableTargetOptions(actor as ScopeActor, resolved.brand, available),
       },
       model: this.modelPayload(state),
       targets: {
@@ -294,7 +369,11 @@ export class SalesForecastController {
       if (raw != null && raw !== '' && (!Number.isFinite(Number(raw)) || Number(raw) < 0)) return { error: 'INVALID_TARGET' };
     }
 
-    const state = await this.snapshotState(resolved.brand, validMonth(body?.baseMonth));
+    const available = await this.store.salesForecastSnapshotTargets(resolved.brand);
+    const selection = await this.resolveTarget(actor as ScopeActor, resolved.brand, { targetType: body?.targetType, targetId: body?.targetId }, available);
+    if (!selection.ok) return { error: selection.error };
+
+    const state = await this.snapshotState(resolved.brand, validMonth(body?.baseMonth), selection.target);
     if (!state.document) return { error: 'SNAPSHOT_NOT_AVAILABLE', reason: state.reason };
 
     const document = state.document;
@@ -327,6 +406,7 @@ export class SalesForecastController {
       brandLabel: brandLabels[resolved.brand],
       baseMonth: state.baseMonth,
       months: current.months,
+      target: { targetType: selection.target.targetType, targetId: selection.target.targetId, level: selection.level, source: selection.source },
       scope: { level: scope.level, teamId: scope.teamId, teamName: scope.teamName, detailTeamIds: scope.detailTeamIds },
       model: this.modelPayload(state),
       current,
@@ -350,7 +430,15 @@ export class SalesForecastController {
             }
           : null,
       },
-      confidence: accuracy.confidence,
+      // 回测只在品牌级跑过：把品牌级的准确率标签直接贴到团队/成员数字上，
+      // 就是「标签覆盖不了它标注的东西」。这里如实降级为待确认并说明。
+      confidence: selection.level === 'BRAND'
+        ? accuracy.confidence
+        : {
+            ...accuracy.confidence,
+            provisional: true,
+            note: `回测只在品牌级做过：这个等级描述的是品牌模型的准确率，不能当作${selection.level === 'TEAM' ? '该团队' : '该成员'}自己预估的准确率。成员级样本通常远小于品牌级，多数项目会回退到品牌整体参数（页面按来源层级标明）。`,
+          },
       notes: [
         ...current.notes,
         ...(sprint?.notes ?? []),
@@ -384,7 +472,8 @@ export class SalesForecastController {
 
     // 团队级数字只来自团队级快照行（由生成器按团队单独取数写入）。
     // 还没有生成过的团队留空，页面显示「未生成」——不拿品牌数字拆算，也不做等比估计。
-    const teamRows = await this.store.salesForecastSnapshotsOfType({ brand: resolved.brand, targetType: 'TEAM' });
+    // 按当前基准月取团队快照：不同月的数字放在一起比，差异会来自月份而不是团队
+    const teamRows = await this.store.salesForecastSnapshotsOfType({ brand: resolved.brand, targetType: 'TEAM', baseMonth: state.baseMonth || undefined });
     const latestTeamRow = latestPerTarget(teamRows);
     const teamForecasts: Record<string, TargetForecastSummary | null> = {};
     for (const team of teams) {

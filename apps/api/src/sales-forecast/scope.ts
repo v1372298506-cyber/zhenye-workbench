@@ -121,3 +121,18 @@ export const canSeeMemberDetail = (actor: ScopeActor, member: ScopeMember, teams
 /** 成员明细列表：只返回允许看到的人，调用方不需要再判断一次。 */
 export const detailVisibleMembers = <T extends ScopeMember>(actor: ScopeActor, members: T[], teams: ScopeTeam[], brand: ForecastBrand): T[] =>
   members.filter((member) => member.active !== false && member.employmentStatus !== 'LEFT' && canSeeMemberDetail(actor, member, teams, brand));
+
+/**
+ * 能否看某个**成员的成交预估快照**（规格 7.4）。
+ *
+ * 这里比 `canSeeMemberDetail` 更窄，是有意的：成员级预估是「这个人的业绩会怎样」，
+ * 规格明确「组长只能查看其他同品牌团队的聚合数据，不能查看其他团队成员和个人明细」，
+ * 所以只有**本人**和**其组长**能看，跨团队一律不可见（连品牌超管也不在这里放开——
+ * 超管的「看本品牌」由品牌级快照承担，那是聚合值，不是某个人的明细）。
+ */
+export const canSeeMemberSnapshot = (actor: ScopeActor | null, member: ScopeMember | null | undefined): boolean => {
+  if (!actor || !member) return false;
+  if (member.id === actor.id) return true;
+  if (actor.role !== 'MANAGER' || !actor.teamId) return false;
+  return member.teamId === actor.teamId;
+};

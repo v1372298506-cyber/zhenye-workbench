@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canSeeMemberDetail, canSeeTeamAggregate, detailVisibleMembers, forecastScopeFor, resolveForecastBrand, scopedTeams } from './scope';
+import { canSeeMemberDetail, canSeeMemberSnapshot, canSeeTeamAggregate, detailVisibleMembers, forecastScopeFor, resolveForecastBrand, scopedTeams } from './scope';
 import type { ScopeActor, ScopeMember, ScopeTeam } from './scope';
 
 const teams: ScopeTeam[] = [
@@ -96,6 +96,26 @@ describe('可见范围：聚合与明细是两个集合', () => {
     const yemeiTeam = teams.find((team) => team.id === 'y-team-1')!;
     expect(canSeeTeamAggregate(manager, yemeiTeam, 'ZHENYAN', teams)).toBe(false);
     expect(canSeeTeamAggregate(brandAdmin, yemeiTeam, 'ZHENYAN', teams)).toBe(false);
+  });
+
+  it('成员级快照只有本人与其组长能看，跨团队一律不可见（规格 7.4）', () => {
+    const otherTeamMember = { id: 'u-op-3', teamId: 'z-team-2', role: 'OPERATOR' };
+    // 本人
+    expect(canSeeMemberSnapshot(operator, { id: 'u-op', teamId: 'z-team-1', role: 'OPERATOR' })).toBe(true);
+    // 本组组长
+    expect(canSeeMemberSnapshot(manager, { id: 'u-op', teamId: 'z-team-1', role: 'OPERATOR' })).toBe(true);
+    expect(canSeeMemberSnapshot(manager, { id: 'u-mgr', teamId: 'z-team-1', role: 'MANAGER' })).toBe(true);
+    // 同品牌其他团队：组长看不到（这是规格 7.4 的硬要求）
+    expect(canSeeMemberSnapshot(manager, otherTeamMember)).toBe(false);
+    // 另一个品牌的组长、组员互相看不到
+    expect(canSeeMemberSnapshot(yemeiManager, { id: 'u-op', teamId: 'z-team-1', role: 'OPERATOR' })).toBe(false);
+    expect(canSeeMemberSnapshot(operator, { id: 'u-op-2', teamId: 'z-team-1', role: 'OPERATOR' })).toBe(false);
+    // 品牌超管与总超管也不在成员级放开：他们看的是品牌汇总（聚合值，不是某个人的明细）
+    expect(canSeeMemberSnapshot(brandAdmin, { id: 'u-op-3', teamId: 'z-team-2', role: 'OPERATOR' })).toBe(false);
+    expect(canSeeMemberSnapshot(globalAdmin, { id: 'u-op-3', teamId: 'z-team-2', role: 'OPERATOR' })).toBe(false);
+    // 没有身份或对象不存在时不放行
+    expect(canSeeMemberSnapshot(null, { id: 'u-op', teamId: 'z-team-1', role: 'OPERATOR' })).toBe(false);
+    expect(canSeeMemberSnapshot(manager, undefined)).toBe(false);
   });
 
   it('团队列表按品牌切开，两个品牌的团队不会出现在同一次比较里', () => {

@@ -62,6 +62,74 @@ describe('CLI 参数', () => {
   });
 });
 
+describe('对象维度生成', () => {
+  const lagStats = { mature_customers: 30_000, first_customers: 300, first_amount: 6_000_000, repeat_customers: 0, repeat_amount: 0 };
+  // 真实客户端（ForecastSnapshotClient）会把 base_dispatch 与 parameters 配对成 by_project，
+  // 生成器消费的是它；这里按同一形状打桩，否则会对不上账。
+  const cohortsPayload = {
+    base_month: '2026-06',
+    data_cutoff_month: '2026-06',
+    base_dispatch: [{ project: '玻尿酸', dispatch_customers: 100 }],
+    parameters: [{ project: '玻尿酸', lag1: lagStats, lag2: lagStats }],
+    totals: { dispatch_customers: 100 },
+    by_project: [{ project: '玻尿酸', dispatch_customers: 100, lag1: lagStats, lag2: lagStats }],
+  };
+  const snapshotClient = () => ({
+    cohorts: vi.fn(async () => cohortsPayload),
+    pool: vi.fn(async () => ({ as_of_month: '2026-06', bands: [] })),
+    cities: vi.fn(async () => ({ base_month: '2026-06', cities: [] })),
+    channels: vi.fn(async () => ({ base_month: '2026-06', channels: [] })),
+    diagnosticsFor: vi.fn(() => ({ warnings: [], notes: [] })),
+    dispatchCustomersTotalFor: vi.fn(() => 100),
+  }) as unknown as ForecastSnapshotClient;
+
+  const generatedStore = (written: any[]) => ({
+    salesForecastRoster: vi.fn(async () => ({
+      teams: [{ id: 'team-1', name: '增长一组', brand: 'ZHENYAN' }, { id: 'team-2', name: '增长二组', brand: 'ZHENYAN' }, { id: 'y-team', name: '野美一组', brand: 'YEMEI' }],
+      members: [
+        { id: 'u-op', name: '小帧', teamId: 'team-1', crmEmployeeId: '1001', active: true, employmentStatus: 'IN_SERVICE' },
+        { id: 'u-mgr', name: '王组长', teamId: 'team-1', crmEmployeeId: '1002', active: true, employmentStatus: 'IN_SERVICE' },
+        { id: 'u-unbound', name: '未绑定', teamId: 'team-2', crmEmployeeId: null, active: true, employmentStatus: 'IN_SERVICE' },
+      ],
+    })),
+    upsertSalesForecastSnapshot: vi.fn(async (input: unknown) => { written.push(input); return undefined; }),
+    lastSuccessfulSalesForecastSnapshot: vi.fn(async () => null),
+    disconnect: vi.fn(async () => undefined),
+  } as unknown as WorkbenchStore);
+
+  it('--targets 解析：默认只有品牌，顺序固定', () => {
+    expect(parseArgs([])).toMatchObject({ ok: true, options: { targets: ['BRAND'] } });
+    expect(parseArgs(['--targets', 'MEMBER,TEAM'])).toMatchObject({ ok: true, options: { targets: ['TEAM', 'MEMBER'] } });
+    expect(parseArgs(['generate', '--targets', 'BRAND,TEAM,MEMBER'])).toMatchObject({ ok: true, options: { targets: ['BRAND', 'TEAM', 'MEMBER'] } });
+    expect(parseArgs(['--targets', 'PEOPLE']).ok).toBe(false);
+    expect(parseArgs(['--targets', '']).ok).toBe(false);
+  });
+
+  it('团队与成员各生成一份，targetId 正确；未绑定 CRM 员工ID 的对象不生成', async () => {
+    const written: any[] = [];
+    const lines: string[] = [];
+    const code = await main(['generate', '--brand', 'ZHENYAN', '--targets', 'BRAND,TEAM,MEMBER'], { store: generatedStore(written), client: snapshotClient(), log: (line) => lines.push(line) });
+
+    expect(code).toBe(0);
+    expect(written.map((row) => `${row.target.targetType}:${row.target.targetId}`)).toEqual(['BRAND:', 'TEAM:team-1', 'MEMBER:u-op', 'MEMBER:u-mgr']);
+    // 团队级快照不带渠道榜（渠道榜只有品牌口径）
+    expect(written.find((row) => row.target.targetType === 'TEAM')?.payload.channels).toBeUndefined();
+    // 未绑定的成员与没有在册绑定成员的团队被跳过并记下来，而不是写成空快照
+    expect(lines.join('\n')).toContain('未绑定 CRM 员工 ID');
+    expect(lines.join('\n')).toContain('跳过 2 个对象');
+    expect(lines.join('\n')).toContain('完成：成功 4，失败 0，跳过 2');
+  });
+
+  it('品牌级生成不读成员名册（保持原行为与调用量）', async () => {
+    const written: any[] = [];
+    const store = generatedStore(written);
+    const code = await main([], { store, client: snapshotClient(), log: () => undefined });
+    expect(code).toBe(0);
+    expect(store.salesForecastRoster).not.toHaveBeenCalled();
+    expect(written.every((row) => row.target.targetType === 'BRAND')).toBe(true);
+  });
+});
+
 describe('backtest 子命令', () => {
   it('解析区间与品牌，缺省交给默认区间', () => {
     expect(parseBacktestArgs(['--from', '2025-08', '--to', '2026-06'])).toEqual({ ok: true, options: { from: '2025-08', to: '2026-06', brands: ['ZHENYAN', 'YEMEI'] } });

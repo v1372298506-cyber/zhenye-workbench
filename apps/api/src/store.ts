@@ -86,6 +86,25 @@ export class WorkbenchStore {
   async salesForecastSnapshotIndex(input:{brand:string;target?:SnapshotTarget}){
     return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,...targetKeyOf(input.target)},select:{baseMonth:true,status:true,modelVersion:true,dataCutoffMonth:true,error:true,generatedAt:true},orderBy:{generatedAt:'desc'}});
   }
+  /**
+   * 生成器要用的名册：团队与成员（含 CRM 员工 ID）。
+   * 直接查库而不是读 DATA_FILE 的内存镜像——那个 JSON 是应急恢复文件，可能落后于数据库，
+   * 而「谁绑定过 CRM 员工 ID」决定了要不要生成这个人的快照，不能用过期的。
+   */
+  async salesForecastRoster(){
+    const [teams,members]=await Promise.all([
+      this.prisma.team.findMany({select:{id:true,name:true,brand:true},orderBy:{id:'asc'}}),
+      this.prisma.member.findMany({select:{id:true,name:true,teamId:true,crmEmployeeId:true,active:true,employmentStatus:true},orderBy:{id:'asc'}}),
+    ]);
+    return {teams,members};
+  }
+  /**
+   * 某个品牌下已生成过哪些对象（只取定位字段，不带 payload）。
+   * 页面「预测对象」选择器与「当前能给哪一级数字」的判断都用它，一次查询覆盖全部对象。
+   */
+  async salesForecastSnapshotTargets(brand:string){
+    return this.prisma.salesForecastSnapshot.findMany({where:{brand},select:{targetType:true,targetId:true,baseMonth:true,status:true,generatedAt:true},orderBy:{generatedAt:'desc'},take:2000});
+  }
   /** 某一类对象的全部快照行（读团队/成员视图用），按生成时间倒序，由调用方取每对象最新一条。 */
   async salesForecastSnapshotsOfType(input:{brand:string;targetType:SnapshotTargetType;baseMonth?:string;take?:number}){
     return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,targetType:input.targetType,baseMonth:input.baseMonth},orderBy:{generatedAt:'desc'},take:Math.min(200,Math.max(1,input.take??60))});

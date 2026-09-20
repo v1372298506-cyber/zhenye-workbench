@@ -13,11 +13,13 @@
 import { WorkbenchStore } from '../store';
 import { BacktestGatewayClient, formatSummary, parseBacktestRange, runBacktest } from './backtest-runner';
 import type { BacktestDataSource } from './backtest-runner';
+import { GENERATION_TARGET_TYPES, planGenerationJobs } from './generate-plan';
+import type { GenerationTargetType } from './generate-plan';
 import { BRAND_TARGET, asSnapshotDocument, channelRowsFrom } from './forecast-view';
 import type { SnapshotDocument, SnapshotTarget } from './forecast-view';
 import { defaultBaseMonth } from './gateway-client';
 import { ForecastSnapshotClient } from './gateway-normalize';
-import { generateAllBrands, generateSnapshot } from './generate';
+import { generateSnapshot } from './generate';
 import type { GenerateResult, SnapshotWriter } from './generate';
 import { MODEL_VERSION, reconcileSnapshot } from './snapshot';
 import type { SnapshotPayload } from './snapshot';
@@ -28,11 +30,13 @@ export const CHANNEL_LIMIT = 10;
 
 export const usage = () => [
   '用法：',
-  '  node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN]',
+  '  node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN] [--targets BRAND,TEAM,MEMBER]',
+  '  node apps/api/dist/sales-forecast-cli.js generate --brand ZHENYAN --targets BRAND,TEAM,MEMBER',
   '  node apps/api/dist/sales-forecast-cli.js backtest [--from 2025-08] [--to 2026-06] [--brand ZHENYAN]',
+  '  targets 默认只生成 BRAND；TEAM/MEMBER 是显式开关（成员级按人取数，175 人约 5—6 分钟）。',
 ].join('\n');
 
-export type CliOptions = { baseMonth: string; brands: ForecastBrand[] };
+export type CliOptions = { baseMonth: string; brands: ForecastBrand[]; targets: GenerationTargetType[] };
 export type BacktestCliOptions = { from: string | null; to: string | null; brands: ForecastBrand[] };
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -45,11 +49,14 @@ const BRANDS: ForecastBrand[] = ['ZHENYAN', 'YEMEI'];
 export const parseArgs = (argv: string[]): { ok: true; options: CliOptions } | { ok: false; error: string } => {
   let baseMonth = '';
   let brand: ForecastBrand | null = null;
+  let targets: GenerationTargetType[] = ['BRAND'];
+  // 允许显式写 `generate`：与不带子命令完全等价，只是更像子命令的用法
+  const tokens = argv[0] === 'generate' ? argv.slice(1) : argv;
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
     const [flag, inline] = token.includes('=') ? [token.slice(0, token.indexOf('=')), token.slice(token.indexOf('=') + 1)] : [token, null];
-    const next = () => inline ?? argv[++index];
+    const next = () => inline ?? tokens[++index];
 
     if (flag === '--base-month' || flag === '--baseMonth') {
       const value = String(next() ?? '').trim();
@@ -60,6 +67,13 @@ export const parseArgs = (argv: string[]): { ok: true; options: CliOptions } | {
       if (value === 'ALL') return { ok: false, error: '不接受 ALL：帧颜与野美必须分别生成，不能混算' };
       if (!BRANDS.includes(value as ForecastBrand)) return { ok: false, error: `品牌只能是 ZHENYAN 或 YEMEI，收到「${value}」` };
       brand = value as ForecastBrand;
+    } else if (flag === '--targets') {
+      const values = String(next() ?? '').split(',').map((item) => item.trim().toUpperCase()).filter(Boolean);
+      if (!values.length) return { ok: false, error: '--targets 不能为空，例如 --targets BRAND,TEAM,MEMBER' };
+      const unknown = values.filter((value) => !GENERATION_TARGET_TYPES.includes(value as GenerationTargetType));
+      if (unknown.length) return { ok: false, error: `未知的生成对象「${unknown.join('、')}」，只能是 ${GENERATION_TARGET_TYPES.join(' / ')}` };
+      // 去重并保持 品牌 → 团队 → 成员 的固定顺序（中断时先落地覆盖面最大的）
+      targets = GENERATION_TARGET_TYPES.filter((type) => values.includes(type));
     } else if (flag === '--help' || flag === '-h') {
       return { ok: false, error: '' };
     } else {
@@ -67,7 +81,7 @@ export const parseArgs = (argv: string[]): { ok: true; options: CliOptions } | {
     }
   }
 
-  return { ok: true, options: { baseMonth: baseMonth || defaultBaseMonth(), brands: brand ? [brand] : [...BRANDS] } };
+  return { ok: true, options: { baseMonth: baseMonth || defaultBaseMonth(), brands: brand ? [brand] : [...BRANDS], targets } };
 };
 
 /** `backtest` 子命令的参数解析；区间缺省交给 defaultBacktestRange 推导。 */
@@ -141,14 +155,8 @@ export const createSnapshotWriter = (input: { store: WorkbenchStore; client: For
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`;
 
-const reportSummary = (brand: ForecastBrand, baseMonth: string, result: GenerateResult, client: ForecastSnapshotClient, log: (line: string) => void) => {
+const reportSummary = (brand: ForecastBrand, baseMonth: string, result: Extract<GenerateResult, { status: 'SUCCESS' }>, client: ForecastSnapshotClient, log: (line: string) => void) => {
   const label = brand === 'ZHENYAN' ? '帧颜' : '野美';
-  if (result.status === 'FAILED') {
-    log(`${label}（${brand}）生成失败：${result.error}`);
-    log(`  耗时 ${seconds(result.durationMs)}；失败记录已落库，页面会继续使用上一版成功快照并显示过期状态`);
-    return;
-  }
-
   const payload = result.payload;
   const dispatchCustomers = payload.projects.reduce((sum, item) => sum + item.dispatchCustomers, 0);
   const total = client.dispatchCustomersTotalFor(brand, baseMonth);
@@ -249,7 +257,8 @@ export const runBacktestCommand = async (
 /** CLI 主流程。返回进程退出码：全部品牌成功为 0，任一失败为 1，参数错误为 2。 */
 export const main = async (argv: string[], dependencies?: { store?: WorkbenchStore; client?: ForecastSnapshotClient; source?: BacktestDataSource; log?: (line: string) => void }): Promise<number> => {
   const log = dependencies?.log ?? ((line: string) => process.stdout.write(`${line}\n`));
-  // 子命令：`backtest` 走回测；没有子命令时保持原来的快照生成行为。
+  // 子命令：`backtest` 走回测，`generate` 是生成（与不带子命令等价，只是写起来更清楚）；
+  // 没有子命令时保持原来的快照生成行为。
   if (argv[0] === 'backtest') return runBacktestCommand(argv.slice(1), dependencies);
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
@@ -258,25 +267,62 @@ export const main = async (argv: string[], dependencies?: { store?: WorkbenchSto
     return 2;
   }
 
-  const { baseMonth, brands } = parsed.options;
-  log(`成交预估快照生成：基准月 ${baseMonth}，品牌 ${brands.join('、')}`);
-  log('数据来源为 CRM 数据网关（只读，限流路径内）；生成期间逐一调用队列、历史池、城市与渠道榜。');
+  const { baseMonth, brands, targets } = parsed.options;
+  log(`成交预估快照生成：基准月 ${baseMonth}，品牌 ${brands.join('、')}，对象 ${targets.join('、')}`);
+  log(targets.length > 1
+    ? '对象维度各自取数：成员级按人调用，串行执行、可随时中断（已写入的对象按唯一键幂等，重跑补齐）。'
+    : '数据来源为 CRM 数据网关（只读，限流路径内）；生成期间逐一调用队列、历史池、城市与渠道榜。');
 
   const store = dependencies?.store ?? new WorkbenchStore();
   const client = dependencies?.client ?? new ForecastSnapshotClient();
   let failures = 0;
+  let succeededCount = 0;
+  let skippedCount = 0;
+  const failedTargets: string[] = [];
 
   try {
-    const write = createSnapshotWriter({ store, client, log });
-    const results: Record<string, GenerateResult> = brands.length === 2
-      ? await generateAllBrands({ baseMonth, write, client })
-      : { [brands[0]]: await generateSnapshot({ brand: brands[0], baseMonth, write, client }) };
+    // 只有需要团队/成员时才读名册：默认的品牌级生成不碰成员表。
+    const roster = targets.every((type) => type === 'BRAND') ? { teams: [], members: [] } : await store.salesForecastRoster();
+    const plan = planGenerationJobs({ brands, teams: roster.teams, members: roster.members, targets });
+    if (!plan.jobs.length) {
+      log(targets.length === 1 && targets[0] === 'BRAND'
+        ? '没有需要生成的品牌对象'
+        : `没有可生成的对象：${plan.skipped.length} 个被跳过（见下）`);
+    }
+    skippedCount = plan.skipped.length;
+    log(`计划生成 ${plan.jobs.length} 个对象${plan.skipped.length ? `，跳过 ${plan.skipped.length} 个` : ''}`);
 
-    for (const brand of brands) {
-      const result = results[brand];
-      if (!result) continue;
-      reportSummary(brand, baseMonth, result, client, log);
-      if (result.status === 'FAILED') failures += 1;
+    let index = 0;
+    for (const job of plan.jobs) {
+      index += 1;
+      const prefix = `[${index}/${plan.jobs.length}] ${job.targetType} ${job.label}`;
+      try {
+        const write = createSnapshotWriter({ store, client, log: () => undefined, target: job.target });
+        const result = await generateSnapshot({ brand: job.brand, baseMonth, write, client, crmEmployeeIds: job.crmEmployeeIds });
+        if (result.status === 'FAILED') {
+          failures += 1;
+          failedTargets.push(`${job.targetType} ${job.label}（${job.targetId || job.brand}）`);
+          log(`${prefix}：失败——${result.error}`);
+          continue;
+        }
+        succeededCount += 1;
+        const payload = result.payload;
+        const usable = (lag: 'lag1' | 'lag2') => payload.projects.filter((item) => item[lag].usable).length;
+        log(`${prefix}：项目 ${payload.projects.length}，第 1 月参数可用 ${usable('lag1')}/${payload.projects.length}，耗时 ${seconds(result.durationMs)}`);
+        // 品牌级才打详细对账；否则 175 行成员输出会把关键信息淹掉
+        if (job.targetType === 'BRAND') reportSummary(job.brand, baseMonth, result, client, log);
+      } catch (error) {
+        // 单个对象失败不中断整批：写入器或数据库的偶发异常只影响这一个对象
+        failures += 1;
+        failedTargets.push(`${job.targetType} ${job.label}（${job.targetId || job.brand}）`);
+        log(`${prefix}：异常——${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    if (plan.skipped.length) {
+      log(`跳过 ${plan.skipped.length} 个对象（未生成空快照）：`);
+      for (const item of plan.skipped.slice(0, 10)) log(`  · ${item.targetType} ${item.label}（${item.targetId}）：${item.reason}`);
+      if (plan.skipped.length > 10) log(`  · 其余 ${plan.skipped.length - 10} 个同类跳过未逐条列出`);
     }
   } catch (error) {
     // 这里兜住的是生成流程之外的异常（例如数据库连不上）；生成器内部失败已由它自己落库。
@@ -286,7 +332,12 @@ export const main = async (argv: string[], dependencies?: { store?: WorkbenchSto
     await store.disconnect().catch(() => undefined);
   }
 
-  log(failures ? `完成：${brands.length - failures}/${brands.length} 个品牌成功` : '完成：全部品牌生成成功');
+  log(`完成：成功 ${succeededCount}，失败 ${failures}${skippedCount ? `，跳过 ${skippedCount}` : ''}`);
+  if (failures) {
+    log(`失败 ${failures} 个对象：`);
+    for (const target of failedTargets) log(`  · ${target}`);
+    log('  已成功的对象不受影响；重跑同一命令即可补齐（按对象+基准月+模型版本幂等）。');
+  }
   return failures ? 1 : 0;
 };
 
