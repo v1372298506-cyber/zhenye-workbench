@@ -673,6 +673,9 @@ model SalesForecastBacktest {
   samples      Int      @default(0)
   /// 简单基线的同口径结果，用于判断模型是否真的更好。
   baselineWape Float?
+  /// 这次预测覆盖了多少派单量（0—1，含品牌整体参数回退之后）。
+  /// 与 WAPE 必须一起看：覆盖缺口会被误读成模型误差，两件事要能分开。
+  coverage     Float?
   createdAt    DateTime @default(now())
 
   @@unique([brand, modelVersion, asOfMonth, targetMonth, lag])

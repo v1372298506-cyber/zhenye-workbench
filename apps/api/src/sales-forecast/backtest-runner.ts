@@ -10,20 +10,21 @@
  *    `BacktestDataSource` 的入参把 cutoff 做成必填，不给「忘了传」留任何余地。
  * 2. **实际值只在 lag 成熟时才算数**：`maturity.lag1/lag2` 为 false 时字段是 0，
  *    那是「还没走完」而不是「实际为零」；该点直接跳过，不能记成「预测很准」。
- * 3. 基线（品牌历史平均派单价值）同样只用截至 M 月末的数据，否则基线自己就在泄漏。
+ * 3. 基线（品牌整体池化人均 × 基准月派单客户数）只用截至 M 月末的池化历史，基线自己也不泄漏。
+ * 4. **覆盖率必须与 WAPE 一起记录**：早期月份只有少数项目过样本门槛，
+ *    「有 40% 派单量没算」和「模型不准」是两件事，回测必须能分开看。
  *
- * 串行执行：网关只有 3 个并发读槽，回测每月要打 3 次，并发只会撞限流。
+ * 串行执行：网关只有 3 个并发读槽，回测每月要打 2 次（预测 + 实际），并发只会撞限流。
  */
 
 import { randomUUID } from 'node:crypto';
-import { CrmGatewayClient } from '../crm-gateway';
 import { amountBias, summarizeBacktest, wape } from './backtest';
 import type { BacktestPoint, BacktestSummary } from './backtest';
 import { shiftMonth } from './cohort';
 import { buildForecastView } from './forecast-view';
 import { ForecastSnapshotClient, normalizeCohorts } from './gateway-normalize';
 import type { ActualLag, ActualResponse, CohortsResponse } from './gateway-client';
-import { MODEL_VERSION, buildSnapshot } from './snapshot';
+import { MODEL_VERSION, buildSnapshot, coverageInputFrom } from './snapshot';
 import type { ForecastBrand } from './scope';
 
 /** 回测默认跨度与上限（规格 10.1 要求至少 6—12 个成熟月份）。 */
@@ -43,17 +44,16 @@ export type BacktestRecord = {
   amountBias: number | null;
   samples: number;
   baselineWape: number | null;
+  /**
+   * 这次预测覆盖了多少派单量（0—1）。**必须和 WAPE 一起看**：
+   * 没有它，「有 40% 派单量没算」会被读成「模型误差 38%」，两件完全不同的事。
+   */
+  coverage: number | null;
 };
 
 export type SkippedPoint = { brand: ForecastBrand; baseMonth: string; lag: number; reason: string };
 
 /* ── 月份工具 ──────────────────────────────────────────────────────────── */
-
-export const monthEnd = (month: string): string => {
-  const [year, value] = month.split('-').map(Number);
-  const date = new Date(Date.UTC(year, value, 0));
-  return date.toISOString().slice(0, 10);
-};
 
 export const monthsBetween = (from: string, to: string): string[] => {
   const months: string[] = [];
@@ -86,12 +86,44 @@ export const parseBacktestRange = (input: { from?: string; to?: string; cutoffMo
 /**
  * 回测的取数口。`cohorts` 的 `dataCutoffMonth` 是**必填**：
  * 回测里唯一不能出错的一件事就是它（规格 10.1 禁止未来数据泄漏）。
+ *
+ * 没有「查品牌累计口径」这一项：基线改成用 cohorts 已经取到的池化参数直接算
+ * （见 `brandUnitValueOf`），既同源同口径，也省掉每月一次 `/v1/query`。
  */
 export type BacktestDataSource = {
   cohorts(input: { brand: ForecastBrand; baseMonth: string; dataCutoffMonth: string }): Promise<CohortsResponse>;
   actual(input: { brand: ForecastBrand; baseMonth: string }): Promise<ActualResponse>;
-  /** 品牌历史人均成交金额（截至 endMonth 月末的累计成交 ÷ 累计派单去重客户数）。取不到时返回 null。 */
-  brandUnitValue(input: { brand: ForecastBrand; endMonth: string }): Promise<number | null>;
+};
+
+/**
+ * 基线的「品牌人均成交金额」：**池化历史参数整体平均**。
+ *
+ *   Σ(首次成交金额 + 复购金额) ÷ Σ 成熟派单客户数
+ *
+ * 三个要点：
+ * 1. **同源同口径**：分子分母都来自 `/v1/forecast-cohorts` 在 `cutoff = M` 下池化出来的
+ *    历史队列（数据库口径），与模型的输入是同一批数；不像旧做法那样
+ *    「OA 口径的人均 × 数据库口径的派单数」——跨口径的乘积看着合理，其实是错的。
+ * 2. **天然防泄漏**：池化本身只含已成熟的队列，基线不会看到预测窗口内的成交。
+ * 3. **零额外取数**：不再调 `/v1/query`（旧做法用 2000-01-01 起的 26 年窗口，
+ *    既撑不住客户端 8 秒超时，也把 OA 报表接口当成了累计口径的来源）。
+ *
+ * 与模型的关系：**模型逐项目算**（每个项目各自的成交率 × 客单价），
+ * 基线只有**一条品牌整体平均**。两者必须不同才有对照意义——只有一个项目时它会与模型重合，
+ * 那时基线退化成「模型的无结构版本」，可比但区分度低。
+ */
+export const brandUnitValueOf = (cohorts: CohortsResponse): number | null => {
+  let amount = 0;
+  let customers = 0;
+  for (const entry of Array.isArray(cohorts?.parameters) ? cohorts.parameters : []) {
+    for (const lag of ['lag1', 'lag2'] as const) {
+      const block = entry?.[lag];
+      if (!block || block.mature_customers == null) continue;
+      customers += Number(block.mature_customers ?? 0);
+      amount += Number(block.first_amount ?? 0) + Number(block.repeat_amount ?? 0);
+    }
+  }
+  return customers > 0 ? amount / customers : null;
 };
 
 /* ── 纯计算：一个基准月产出哪些回测点 ──────────────────────────────────── */
@@ -148,10 +180,18 @@ export const predictedAmountsOf = (cohorts: CohortsResponse, baseMonth: string, 
     pool: [],
     poolLabels: {},
     cities: [],
+    // 品牌整体参数与覆盖计数同样要带上：回退决定「算了多少」，覆盖率把它说清楚。
+    brandParameters: cohorts.brand_parameters,
+    coverage: coverageInputFrom(cohorts.totals),
   });
   const view = buildForecastView(document);
   // totalAmount = 首次成交 + 复购（两者互斥，见 formula.ts）。
-  return { lag1: view.lag1.totalAmount, lag2: view.lag2.totalAmount };
+  return {
+    lag1: view.lag1.totalAmount,
+    lag2: view.lag2.totalAmount,
+    /** 本次预测覆盖的派单量占比（含品牌整体回退之后）。 */
+    coverage: { lag1: document.coverage?.share.lag1 ?? null, lag2: document.coverage?.share.lag2 ?? null },
+  };
 };
 
 const pointOf = (predicted: number | null, actual: number | null): BacktestPoint[] =>
@@ -169,6 +209,8 @@ export const backtestRecordsFor = (input: {
   actual: ActualResponse | null;
   /** 该基准月的基线预测（单月窗口）；取不到时为 null。 */
   baseline: number | null;
+  /** 本次预测的两个 lag 各覆盖了多少派单量（0—1）；读不到时为 null。 */
+  coverage?: { lag1: number | null; lag2: number | null };
   idFor?: () => string;
 }): { records: BacktestRecord[]; skipped: SkippedPoint[]; points: Array<{ lag: number; point: BacktestPoint }>; baselinePoints: Array<{ lag: number; point: BacktestPoint }> } => {
   const modelVersion = input.modelVersion ?? MODEL_VERSION;
@@ -179,6 +221,8 @@ export const backtestRecordsFor = (input: {
   const points: Array<{ lag: number; point: BacktestPoint }> = [];
   const baselinePoints: Array<{ lag: number; point: BacktestPoint }> = [];
   const samples = Number(input.actual?.totals?.dispatch_customers ?? 0);
+
+  const coverageOfLag = (lag: number) => (lag === 1 ? input.coverage?.lag1 ?? null : lag === 2 ? input.coverage?.lag2 ?? null : null);
 
   const push = (lag: number, targetMonth: string, predicted: number | null, actual: number | null, baseline: number | null, skipReason: string) => {
     if (actual == null) {
@@ -203,6 +247,10 @@ export const backtestRecordsFor = (input: {
       amountBias: amountBias(usable),
       samples,
       baselineWape: baseline == null ? null : wape([{ asOfMonth: input.baseMonth, predicted: baseline, actual }]),
+      // 两月合计取两个 lag 里较小的覆盖率：任一月没算全，合计量就不是全量。
+      coverage: lag === 0
+        ? (input.coverage?.lag1 == null || input.coverage?.lag2 == null ? null : Math.min(input.coverage.lag1, input.coverage.lag2))
+        : coverageOfLag(lag),
     });
   };
 
@@ -226,16 +274,36 @@ export const backtestRecordsFor = (input: {
   return { records, skipped, points, baselinePoints };
 };
 
-export type BacktestSummaryRow = { brand: ForecastBrand; lag: number; model: BacktestSummary; baseline: BacktestSummary | null };
+export type BacktestSummaryRow = {
+  brand: ForecastBrand;
+  lag: number;
+  model: BacktestSummary;
+  baseline: BacktestSummary | null;
+  /** 该品牌该 lag 的平均覆盖率（按回测样本量加权）；没有覆盖率记录时为 null。 */
+  coverage: number | null;
+};
 
 /** 各品牌各 lag 的汇总：WAPE、金额偏差、样本数与基线对照（用 backtest.ts 的现成函数）。 */
-export const summarizeRuns = (points: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }>, baselinePoints: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }>): BacktestSummaryRow[] => {
+export const summarizeRuns = (
+  points: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }>,
+  baselinePoints: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }>,
+  coveragePoints: Array<{ brand: ForecastBrand; lag: number; coverage: number | null; weight: number }> = [],
+): BacktestSummaryRow[] => {
   const keys = [...new Set(points.map((item) => `${item.brand}:${item.lag}`))].sort();
   return keys.map((key) => {
     const [brand, lag] = key.split(':');
     const model = summarizeBacktest(points.filter((item) => `${item.brand}:${item.lag}` === key).map((item) => item.point));
     const baseline = baselinePoints.filter((item) => `${item.brand}:${item.lag}` === key);
-    return { brand: brand as ForecastBrand, lag: Number(lag), model, baseline: baseline.length ? summarizeBacktest(baseline.map((item) => item.point)) : null };
+    // 覆盖率按样本量加权：样本越大，那个月的覆盖情况越该被听见。
+    const covers = coveragePoints.filter((item) => `${item.brand}:${item.lag}` === key && item.coverage != null);
+    const weight = covers.reduce((sum, item) => sum + item.weight, 0);
+    return {
+      brand: brand as ForecastBrand,
+      lag: Number(lag),
+      model,
+      baseline: baseline.length ? summarizeBacktest(baseline.map((item) => item.point)) : null,
+      coverage: covers.length && weight ? covers.reduce((sum, item) => sum + (item.coverage as number) * item.weight, 0) / weight : null,
+    };
   });
 };
 
@@ -248,7 +316,14 @@ export type BacktestRunResult = {
   failures: Array<{ brand: ForecastBrand; baseMonth: string; reason: string }>;
   summary: BacktestSummaryRow[];
   /** 每个基准月的预测/实际/基线，供 CLI 打印进度与排查。 */
-  timeline: Array<{ brand: ForecastBrand; baseMonth: string; predicted: { lag1: number | null; lag2: number | null }; actual: { lag1: number | null; lag2: number | null }; baseline: number | null; mature: { lag1: boolean; lag2: boolean } }>;
+  timeline: Array<{
+    brand: ForecastBrand;
+    baseMonth: string;
+    predicted: ReturnType<typeof predictedAmountsOf>;
+    actual: { lag1: number | null; lag2: number | null };
+    baseline: number | null;
+    mature: { lag1: boolean; lag2: boolean };
+  }>;
 };
 
 export const runBacktest = async (input: {
@@ -265,6 +340,7 @@ export const runBacktest = async (input: {
   const result: BacktestRunResult = { records: [], skipped: [], failures: [], summary: [], timeline: [] };
   const flatPoints: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }> = [];
   const flatBaselines: Array<{ brand: ForecastBrand; lag: number; point: BacktestPoint }> = [];
+  const flatCoverage: Array<{ brand: ForecastBrand; lag: number; coverage: number | null; weight: number }> = [];
   const total = input.brands.length * input.months.length;
   let index = 0;
 
@@ -276,22 +352,27 @@ export const runBacktest = async (input: {
         const cohorts = await input.source.cohorts({ brand, baseMonth, dataCutoffMonth: baseMonth });
         const predicted = predictedAmountsOf(cohorts, baseMonth, baseMonth, brand);
         const actual = await input.source.actual({ brand, baseMonth });
-        const unitValue = await input.source.brandUnitValue({ brand, endMonth: baseMonth });
+        // 基线：品牌整体池化人均成交金额 × 基准月派单客户数（同源同口径，见 brandUnitValueOf）。
+        const unitValue = brandUnitValueOf(cohorts);
         const dispatchCustomers = Number(cohorts.totals?.dispatch_customers ?? 0);
         const baseline = unitValue == null ? null : dispatchCustomers * unitValue;
 
-        const built = backtestRecordsFor({ brand, baseMonth, predicted, actual, baseline, modelVersion: input.modelVersion });
+        const built = backtestRecordsFor({ brand, baseMonth, predicted, actual, baseline, coverage: predicted.coverage, modelVersion: input.modelVersion });
         for (const record of built.records) await input.write(record);
         result.records.push(...built.records);
         result.skipped.push(...built.skipped);
         flatPoints.push(...built.points.map((item) => ({ brand, ...item })));
         flatBaselines.push(...built.baselinePoints.map((item) => ({ brand, ...item })));
+        for (const record of built.records) flatCoverage.push({ brand, lag: record.lag, coverage: record.coverage, weight: record.samples });
         const mature = { lag1: actual?.maturity?.lag1 === true, lag2: actual?.maturity?.lag2 === true };
         const actualAmounts = { lag1: actual ? lagActualAmount(actual, 1) : null, lag2: actual ? lagActualAmount(actual, 2) : null };
         result.timeline.push({ brand, baseMonth, predicted, actual: actualAmounts, baseline, mature });
 
         const money = (value: number | null) => (value == null ? '—' : Math.round(value).toLocaleString('en-US'));
-        log(`[${index}/${total}] ${brand} ${baseMonth}：预测 ${money(predicted.lag1)} / ${money(predicted.lag2)}，实际 ${money(actualAmounts.lag1)} / ${money(actualAmounts.lag2)}，基线 ${money(baseline)}${mature.lag1 ? '' : '（第 1 月未成熟，跳过）'}${mature.lag2 ? '' : '（第 2 月未成熟，跳过）'}`);
+        const cover = predicted.coverage.lag1 == null || predicted.coverage.lag2 == null
+          ? ''
+          : `，覆盖 ${Math.round(predicted.coverage.lag1 * 100)}% / ${Math.round(predicted.coverage.lag2 * 100)}% 派单量`;
+        log(`[${index}/${total}] ${brand} ${baseMonth}：预测 ${money(predicted.lag1)} / ${money(predicted.lag2)}，实际 ${money(actualAmounts.lag1)} / ${money(actualAmounts.lag2)}，基线 ${money(baseline)}${cover}${mature.lag1 ? '' : '（第 1 月未成熟，跳过）'}${mature.lag2 ? '' : '（第 2 月未成熟，跳过）'}`);
       } catch (error) {
         // 单月失败不中断整段回测：网关偶发 503 时，丢掉一个月比丢掉整段好。
         // 已经写入的行按唯一键幂等，重跑这一段会把缺的补齐。
@@ -303,7 +384,7 @@ export const runBacktest = async (input: {
     }
   }
 
-  result.summary = summarizeRuns(flatPoints, flatBaselines);
+  result.summary = summarizeRuns(flatPoints, flatBaselines, flatCoverage);
   return result;
 };
 
@@ -316,15 +397,16 @@ export const formatSummary = (rows: BacktestSummaryRow[]): string[] =>
     const baseline = row.baseline;
     const better = row.model.wape != null && baseline?.wape != null ? (row.model.wape < baseline.wape ? '优于基线' : '不优于基线') : '无法与基线比较';
     // summarizeBacktest 的 samples 是「参与评分的回测点数」，不是客户数，标签要说清楚。
-    return `  ${row.brand} lag=${row.lag}：WAPE ${percent(row.model.wape)}，金额偏差 ${percent(row.model.bias)}，回测点 ${row.model.samples} 个，基线 WAPE ${percent(baseline?.wape ?? null)}（${better}）`;
+    const coverage = row.coverage == null ? '覆盖率未知' : `覆盖 ${(row.coverage * 100).toFixed(0)}% 派单量`;
+    return `  ${row.brand} lag=${row.lag}：WAPE ${percent(row.model.wape)}，金额偏差 ${percent(row.model.bias)}，回测点 ${row.model.samples} 个，${coverage}，基线 WAPE ${percent(baseline?.wape ?? null)}（${better}）`;
   });
 
 /**
- * 实际的取数实现。三个调用都是串行的，调用方不要再加并发。
+ * 实际的取数实现。两个调用都是串行的，调用方不要再加并发。
  * 预测走 `ForecastSnapshotClient`（它已经把 base_dispatch 与 parameters 配好对）。
  */
 export class BacktestGatewayClient implements BacktestDataSource {
-  constructor(private readonly forecast = new ForecastSnapshotClient(), private readonly crm = new CrmGatewayClient()) {}
+  constructor(private readonly forecast = new ForecastSnapshotClient()) {}
 
   async cohorts(input: { brand: ForecastBrand; baseMonth: string; dataCutoffMonth: string }): Promise<CohortsResponse> {
     return this.forecast.cohorts({ brand: input.brand }, input.baseMonth, input.dataCutoffMonth);
@@ -332,20 +414,6 @@ export class BacktestGatewayClient implements BacktestDataSource {
 
   async actual(input: { brand: ForecastBrand; baseMonth: string }): Promise<ActualResponse> {
     return this.forecast.actual({ brand: input.brand }, input.baseMonth);
-  }
-
-  /**
-   * 品牌历史人均成交金额：截至 endMonth 月末的**累计**成交 ÷ 累计派单去重客户数。
-   * 口径提醒：这里的派单客户数来自 `/v1/query`（OA 口径覆盖），与模型的数据库口径不同；
-   * 基线本来就是粗糙对照（规格 10.1 的「简单基线」），因此只用于判断模型是否还比不上朴素做法。
-   */
-  async brandUnitValue(input: { brand: ForecastBrand; endMonth: string }): Promise<number | null> {
-    const summary = await this.crm.summary({ startDate: '2000-01-01', endDate: monthEnd(input.endMonth), brand: input.brand }, 1, 86_400_000);
-    // mock / stale 都不是真实数据：宁可没有基线，也不能拿假数据当对照。
-    if (summary.syncStatus !== 'SUCCESS' || summary.warning) return null;
-    const customers = Number(summary.values.dispatch_customers ?? 0);
-    const gmv = Number(summary.values.gmv ?? 0);
-    return customers > 0 ? gmv / customers : null;
   }
 
   /** 预测取数留下的警示语（例如整月没有成熟样本），回测时一并播报。 */

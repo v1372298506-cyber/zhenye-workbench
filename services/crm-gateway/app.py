@@ -550,6 +550,11 @@ def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(defa
 
 FORECAST_LAGS = (1, 2)
 FORECAST_CHANNELS_MAX = 20
+# Mirrors the workbench snapshot layer's SAMPLE_THRESHOLDS: a project whose pooled history is
+# thinner than this cannot carry its own rate/ticket, and the caller needs to know how many
+# projects that affects - otherwise a coverage gap reads as model error.
+FORECAST_SAMPLE_MIN_MATURE = 30
+FORECAST_SAMPLE_MIN_FIRST = 3
 FORECAST_POOL_BANDS = ("0-30", "31-60", "61-90", "91-180", "181-365", "365+")
 
 # Shared queue pipeline, on the attribution validated against production.  A cohort is one
@@ -685,7 +690,12 @@ def forecast_cohorts(body: ForecastCohortsQuery, authorization: str | None = Hea
     channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
     if unavailable:
         return {"base_month": body.base_month, "data_cutoff_month": cutoff_month,
-                "base_dispatch": [], "parameters": [], "totals": {"dispatch_customers": 0},
+                "base_dispatch": [], "parameters": [],
+                "brand_parameters": {f"lag{lag}": {"mature_customers": 0, "first_customers": 0,
+                                                   "first_amount": 0.0, "repeat_customers": 0,
+                                                   "repeat_amount": 0.0} for lag in FORECAST_LAGS},
+                "totals": {"dispatch_customers": 0, "projects_total": 0,
+                           "projects_with_usable_lag1": 0, "projects_with_usable_lag2": 0},
                 "warning": "CRM员工ID尚未关联任何渠道"}
     # The queue scan has to reach the newest cohort each lag can use, and also the base month
     # itself when the caller asks for a month that is newer than that.
@@ -726,6 +736,35 @@ LEFT JOIN first_deal d ON d.customer_id = f.customer_id AND d.cohort_month = f.c
 GROUP BY f.project
 ORDER BY base_dispatch_customers DESC, project
 """, parameters=params).result_rows
+    # Brand-wide fallback parameters: the same pooling with the projects merged, so a project
+    # whose own history is too thin can fall back to the brand instead of being dropped from the
+    # prediction as a missing zero (that gap alone cost early backtest months ~40% of the amount).
+    # Every field is additive across projects, so summing the grouped rows is exactly the same
+    # number as pooling without GROUP BY.
+    brand_parameters = {f"lag{lag}": {"mature_customers": 0, "first_customers": 0, "first_amount": 0.0,
+                                      "repeat_customers": 0, "repeat_amount": 0.0}
+                        for lag in FORECAST_LAGS}
+    usable = {lag: 0 for lag in FORECAST_LAGS}
+    for row in rows:
+        for index, lag in enumerate(FORECAST_LAGS):
+            offset = 2 + index * 5
+            block = brand_parameters[f"lag{lag}"]
+            block["mature_customers"] += int(row[offset] or 0)
+            block["first_customers"] += int(row[offset + 1] or 0)
+            block["first_amount"] += float(row[offset + 2] or 0)
+            block["repeat_customers"] += int(row[offset + 3] or 0)
+            block["repeat_amount"] += float(row[offset + 4] or 0)
+        # Coverage is counted over the base month's projects: those are the ones the forecast
+        # has to price, so the caller can tell "no samples" apart from "model was wrong".
+        if int(row[1] or 0):
+            for index, lag in enumerate(FORECAST_LAGS):
+                offset = 2 + index * 5
+                if (int(row[offset] or 0) >= FORECAST_SAMPLE_MIN_MATURE
+                        and int(row[offset + 1] or 0) >= FORECAST_SAMPLE_MIN_FIRST):
+                    usable[lag] += 1
+    for block in brand_parameters.values():
+        block["first_amount"] = money(block["first_amount"])
+        block["repeat_amount"] = money(block["repeat_amount"])
     base_dispatch, parameters, total = [], [], 0
     for row in rows:
         project = str(row[0] or "未标记项目")
@@ -757,7 +796,11 @@ ORDER BY base_dispatch_customers DESC, project
             parameters.append({"project": project, **lag_blocks})
     return {"base_month": body.base_month, "data_cutoff_month": cutoff_month,
             "base_dispatch": base_dispatch, "parameters": parameters,
-            "totals": {"dispatch_customers": total}}
+            "brand_parameters": brand_parameters,
+            "totals": {"dispatch_customers": total,
+                       "projects_total": len(base_dispatch),
+                       "projects_with_usable_lag1": usable[1],
+                       "projects_with_usable_lag2": usable[2]}}
 
 
 @app.post("/v1/forecast-pool")

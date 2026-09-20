@@ -12,6 +12,8 @@
 
 import { firstDealRate, firstDealTicket, meetsSampleThreshold } from './cohort';
 import type { CohortOutcome } from './cohort';
+import { resolveProjectParams } from './fallback';
+import type { ProjectParamCandidate, ProjectParamSource } from './fallback';
 import type { ProjectParams } from './formula';
 
 export const MODEL_VERSION = 'v2.0.0';
@@ -52,6 +54,11 @@ export type LagParams = ProjectParams & {
   usable: boolean;
   /** 说明为什么不可用，页面需要展示。 */
   note: string;
+  /**
+   * 这组参数实际来自哪一层：PROJECT = 该项目自己的池化参数，BRAND_POOL = 品牌整体参数回退。
+   * 缺失（旧快照）时按 PROJECT 理解。页面必须照它显示，否则会把品牌平均当成该项目水平。
+   */
+  source?: ProjectParamSource;
 };
 
 export type ProjectSnapshot = {
@@ -94,6 +101,56 @@ export const projectSnapshotFrom = (raw: RawProjectCohort): ProjectSnapshot => (
   lag1: lagParamsFromRaw(raw.lag1),
   lag2: lagParamsFromRaw(raw.lag2),
 });
+
+/* ── 品牌整体参数（回退用）与覆盖率 ────────────────────────────────────── */
+
+/** 网关给的品牌整体池化参数：与项目参数同池化、同成熟边界、同互斥拆桶。 */
+export type RawBrandParameters = { lag1?: RawLagStats | null; lag2?: RawLagStats | null };
+
+/**
+ * 覆盖率。回答的是「这次预测到底算进去了多少」——
+ * 没有它，覆盖缺口会被误读成模型误差（回测说 WAPE 38%，其实是有四成派单量没算）。
+ */
+export type CoverageSnapshot = {
+  /** 网关口径：基准月有派单的项目总数。 */
+  projectsTotal: number;
+  /** 网关口径：项目自身参数就达标的项目数（**未含**品牌整体回退）。 */
+  projectsWithUsableParams: { lag1: number | null; lag2: number | null };
+  /** 本层口径：含品牌整体回退后，真正拿到参数的项目数。 */
+  projectsWithParams: { lag1: number; lag2: number };
+  /** 用了品牌整体参数的项目数。 */
+  projectsUsingBrandPool: { lag1: number; lag2: number };
+  /** 基准月派单客户总数，以及其中拿到参数的客户数与占比。 */
+  dispatchCustomersTotal: number;
+  dispatchCustomersWithParams: { lag1: number; lag2: number };
+  share: { lag1: number; lag2: number };
+};
+
+/** 把一组 LagParams 包装成回退链要的候选形状（不再二次判门槛，达标与否已在上一级定好）。 */
+const candidateOf = (lag: LagParams): ProjectParamCandidate => ({
+  params: { firstRate: lag.firstRate, firstTicket: lag.firstTicket, repeatRate: lag.repeatRate, repeatTicket: lag.repeatTicket },
+  usable: lag.usable,
+  note: lag.note,
+});
+
+/**
+ * 项目参数 → 品牌整体参数的回退（规格 4.2 的项目维度版）。
+ * 缺参数的项目不再直接从总额里消失，而是先用品牌整体参数顶上，并标明来源；
+ * 只有品牌整体也拿不到时才真正排除。
+ */
+export const resolveProjectLag = (project: LagParams, brandPool?: LagParams | null): LagParams => {
+  const resolved = resolveProjectParams({ project: candidateOf(project), brandPool: brandPool ? candidateOf(brandPool) : undefined });
+  if (!resolved.source) return { ...project, usable: false, source: undefined, note: resolved.note };
+  // 回退到品牌整体时，样本量也要换成品牌整体的——显示的样本必须与参数同源。
+  const samples = resolved.source === 'BRAND_POOL' && brandPool ? { matureCustomers: brandPool.matureCustomers, firstCustomers: brandPool.firstCustomers } : { matureCustomers: project.matureCustomers, firstCustomers: project.firstCustomers };
+  return { ...resolved.params, ...samples, usable: true, note: resolved.note, source: resolved.source };
+};
+
+export const brandLagParamsFrom = (raw?: RawBrandParameters | null): { lag1: LagParams; lag2: LagParams } | null => {
+  if (!raw || (raw.lag1 == null && raw.lag2 == null)) return null;
+  const empty = lagParamsFromRaw({ mature_customers: 0, first_customers: 0, first_amount: 0, repeat_customers: 0, repeat_amount: 0 });
+  return { lag1: raw.lag1 ? lagParamsFromRaw(raw.lag1) : empty, lag2: raw.lag2 ? lagParamsFromRaw(raw.lag2) : empty };
+};
 
 /** 历史待转化客户分层。 */
 export type PoolBand = {
@@ -177,11 +234,51 @@ export type SnapshotPayload = {
   cities: CityRow[];
   /** 生成过程中的数据质量提示，页面需要展示而不是吞掉。 */
   warnings: string[];
+  /** 品牌整体池化参数：项目参数不够用时回退用，也便于页面解释「这条金额是哪来的」。 */
+  brandParameters?: { lag1: LagParams; lag2: LagParams };
+  /** 本次预测覆盖了多少派单量/项目——把「没算全」和「算不准」分开。 */
+  coverage?: CoverageSnapshot;
+};
+
+/** 网关 `totals` 里的覆盖计数（未含品牌整体回退）。 */
+export type CoverageInput = { projectsTotal?: number; projectsWithUsableLag1?: number; projectsWithUsableLag2?: number };
+
+/** 网关字段名 → 本层字段名。生成器只用这一处做映射，避免两处各写一遍。 */
+export const coverageInputFrom = (totals?: { projects_total?: number; projects_with_usable_lag1?: number; projects_with_usable_lag2?: number } | null): CoverageInput => ({
+  projectsTotal: totals?.projects_total,
+  projectsWithUsableLag1: totals?.projects_with_usable_lag1,
+  projectsWithUsableLag2: totals?.projects_with_usable_lag2,
+});
+
+const coverageOf = (projects: ProjectSnapshot[], input?: CoverageInput): CoverageSnapshot => {
+  const total = projects.reduce((sum, item) => sum + item.dispatchCustomers, 0);
+  const of = (lag: 'lag1' | 'lag2') => {
+    const withParams = projects.filter((item) => item[lag].usable);
+    const covered = withParams.reduce((sum, item) => sum + item.dispatchCustomers, 0);
+    return { projects: withParams.length, customers: covered, share: total ? covered / total : 0 };
+  };
+  const lag1 = of('lag1');
+  const lag2 = of('lag2');
+  return {
+    projectsTotal: input?.projectsTotal ?? projects.length,
+    projectsWithUsableParams: { lag1: input?.projectsWithUsableLag1 ?? null, lag2: input?.projectsWithUsableLag2 ?? null },
+    projectsWithParams: { lag1: lag1.projects, lag2: lag2.projects },
+    projectsUsingBrandPool: {
+      lag1: projects.filter((item) => item.lag1.source === 'BRAND_POOL').length,
+      lag2: projects.filter((item) => item.lag2.source === 'BRAND_POOL').length,
+    },
+    dispatchCustomersTotal: total,
+    dispatchCustomersWithParams: { lag1: lag1.customers, lag2: lag2.customers },
+    share: { lag1: lag1.share, lag2: lag2.share },
+  };
 };
 
 /**
  * 组装快照。任何一段缺失都记进 warnings 并让对应部分为空，
  * 但**不伪造数字**——页面据此显示「该部分不可用」。
+ *
+ * 参数在生成阶段就完成「项目 → 品牌整体」的回退并标明来源，
+ * 页面与回测读到的是同一份已解析结果，不需要各自再判一次。
  */
 export const buildSnapshot = (input: {
   brand: string;
@@ -191,8 +288,20 @@ export const buildSnapshot = (input: {
   pool: RawPoolBand[];
   poolLabels: Record<string, string>;
   cities: CityRow[];
+  /** 品牌整体参数（网关 brand_parameters）；缺失时项目参数不够用就只能排除。 */
+  brandParameters?: RawBrandParameters | null;
+  /** 网关的覆盖计数，用于对账「本项目解决了多少覆盖缺口」。 */
+  coverage?: CoverageInput;
 }): SnapshotPayload => {
-  const projects = input.projects.map(projectSnapshotFrom);
+  const brandParameters = brandLagParamsFrom(input.brandParameters);
+  const projects = input.projects.map((raw) => {
+    const draft = projectSnapshotFrom(raw);
+    return {
+      ...draft,
+      lag1: resolveProjectLag(draft.lag1, brandParameters?.lag1),
+      lag2: resolveProjectLag(draft.lag2, brandParameters?.lag2),
+    };
+  });
   const pool = poolSnapshotFrom(input.pool, input.poolLabels);
 
   const warnings: string[] = [];
@@ -200,9 +309,14 @@ export const buildSnapshot = (input: {
   if (unlabeled && unlabeled.dispatchCustomers > 0) {
     warnings.push(`有 ${unlabeled.dispatchCustomers} 个派单客户的项目未能识别，已归入「未标记项目」`);
   }
-  const unusable = projects.filter((item) => !item.lag1.usable || !item.lag2.usable);
-  if (unusable.length) {
-    warnings.push(`${unusable.length} 个项目的样本未达标，其金额将按回退层级或不予给出`);
+  const fallbackLag1 = projects.filter((item) => item.lag1.source === 'BRAND_POOL').length;
+  const fallbackLag2 = projects.filter((item) => item.lag2.source === 'BRAND_POOL').length;
+  if (fallbackLag1 || fallbackLag2) {
+    warnings.push(`有 ${fallbackLag1} / ${fallbackLag2}（第 1 / 第 2 月）个项目的自身样本不足，已回退到品牌整体参数：金额已计入，但这些项目的数字用的是品牌平均，不代表该项目自身水平`);
+  }
+  const excluded = projects.filter((item) => !item.lag1.usable || !item.lag2.usable);
+  if (excluded.length) {
+    warnings.push(`${excluded.length} 个项目的项目参数与品牌整体参数都不可用，其金额未计入`);
   }
   if (pool.unresolvedBands.length) {
     warnings.push(`历史待转化客户中有 ${pool.unresolvedBands.length} 个分层缺参数，合计金额暂不可用`);
@@ -210,6 +324,8 @@ export const buildSnapshot = (input: {
   if (!projects.length) {
     warnings.push('基准月没有可用的派单项目');
   }
+
+  const coverage = coverageOf(projects, input.coverage);
 
   return {
     brand: input.brand,
@@ -220,6 +336,8 @@ export const buildSnapshot = (input: {
     pool,
     cities: input.cities,
     warnings,
+    brandParameters: brandParameters ?? undefined,
+    coverage,
   };
 };
 

@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { buildSnapshot, MODEL_VERSION, reconcileSnapshot } from './snapshot';
+import { buildSnapshot, coverageInputFrom, MODEL_VERSION, reconcileSnapshot } from './snapshot';
 import type { SnapshotPayload } from './snapshot';
 import { ForecastGatewayClient } from './gateway-client';
 import type { ForecastGatewayError } from './gateway-client';
@@ -90,6 +90,8 @@ export const generateSnapshot = async (input: {
       pool: [],
       poolLabels: AGE_BAND_LABELS,
       cities: [],
+      brandParameters: cohorts.brand_parameters,
+      coverage: coverageInputFrom(cohorts.totals),
     });
     const reconcile = reconcileSnapshot(draft, cohorts.totals?.dispatch_customers ?? 0);
     if (!reconcile.consistent) {
@@ -114,6 +116,8 @@ export const generateSnapshot = async (input: {
         share: item.share,
         topProjects: item.top_projects ?? [],
       })),
+      brandParameters: cohorts.brand_parameters,
+      coverage: coverageInputFrom(cohorts.totals),
     });
 
     const durationMs = Date.now() - startedAt;

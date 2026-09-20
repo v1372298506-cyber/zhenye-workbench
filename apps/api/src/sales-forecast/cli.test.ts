@@ -85,7 +85,6 @@ describe('backtest 子命令', () => {
     const source = {
       cohorts: async (input: { brand: 'ZHENYAN' | 'YEMEI'; baseMonth: string; dataCutoffMonth: string }) => { calls.push(input); return { base_month: input.baseMonth, data_cutoff_month: input.dataCutoffMonth, base_dispatch: [{ project: '玻尿酸', dispatch_customers: 1000 }], parameters: [{ project: '玻尿酸', lag1: { mature_customers: 30_000, first_customers: 300, first_amount: 6_000_000, repeat_customers: 0, repeat_amount: 0 }, lag2: { mature_customers: 30_000, first_customers: 300, first_amount: 6_000_000, repeat_customers: 0, repeat_amount: 0 } }], totals: { dispatch_customers: 1000 } }; },
       actual: async () => ({ base_month: '2026-06', maturity: { lag1: true, lag2: true }, by_project: [], totals: { dispatch_customers: 1000, lag1: { first_customers: 10, first_amount: 210_000, repeat_customers: 0, repeat_amount: 0 }, lag2: { first_customers: 10, first_amount: 205_000, repeat_customers: 0, repeat_amount: 0 } } }),
-      brandUnitValue: async () => 100,
     };
     const lines: string[] = [];
     const code = await main(['backtest', '--from', '2026-06', '--to', '2026-06', '--brand', 'ZHENYAN'], { store, source, log: (line) => lines.push(line) });
@@ -93,6 +92,9 @@ describe('backtest 子命令', () => {
     expect(calls).toEqual([{ brand: 'ZHENYAN', baseMonth: '2026-06', dataCutoffMonth: '2026-06' }]);
     expect(written.map((record) => record.lag).sort()).toEqual([0, 1, 2]);
     expect(lines.join('\n')).toContain('汇总');
+    // 覆盖率必须可见：这是把「没算全」和「算不准」分开的关键
+    expect(lines.join('\n')).toContain('覆盖');
+    expect(written.every((record) => record.coverage != null)).toBe(true);
     expect(lines.join('\n')).toContain('已写入 SalesForecastBacktest：3 条');
     // 只打印聚合值：输出里不应出现任何客户级标识
     expect(lines.join('\n')).not.toMatch(/customer_id|customerId|客户ID/);

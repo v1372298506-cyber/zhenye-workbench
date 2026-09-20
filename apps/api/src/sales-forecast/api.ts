@@ -36,12 +36,16 @@ import {
   teamComparisonView,
   trialTargetView,
 } from './forecast-view';
-import type { SnapshotDocument, TargetForecastSummary, TargetView } from './forecast-view';
+import type { BacktestRow, SnapshotDocument, TargetForecastSummary, TargetView } from './forecast-view';
 import type { GoalRow, BrandGoalRow } from './forecast-view';
 import { brandLabels, detailVisibleMembers, forecastScopeFor, resolveForecastBrand, scopedTeams } from './scope';
 import type { ForecastBrand, ForecastScope, ScopeActor } from './scope';
 
 type StoredTeam = { id: string; name?: string; brand?: string | null };
+
+/** 回测行 → 视图行。覆盖率一并带上：页面要能并排显示「算得准不准」与「算了多少」。 */
+const backtestRowsOf = (rows: Array<{ asOfMonth: string; targetMonth: string; lag: number; wape: number | null; amountBias: number | null; samples: number; baselineWape: number | null; coverage?: number | null }>): BacktestRow[] =>
+  rows.map((row) => ({ asOfMonth: row.asOfMonth, targetMonth: row.targetMonth, lag: row.lag, wape: row.wape ?? null, amountBias: row.amountBias ?? null, samples: row.samples, baselineWape: row.baselineWape ?? null, coverage: row.coverage ?? null }));
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -316,7 +320,7 @@ export class SalesForecastController {
     // 可信度来自本库的回测结果（不是网关查询）：没有回测记录时返回「可信度待确认」，
     // 而不是把未知当成准确，也不是伪造一个 0。
     const backtests = await this.store.salesForecastBacktests({ brand: resolved.brand, take: 60 });
-    const accuracy = accuracyView(backtests.map((row) => ({ asOfMonth: row.asOfMonth, targetMonth: row.targetMonth, lag: row.lag, wape: row.wape ?? null, amountBias: row.amountBias ?? null, samples: row.samples, baselineWape: row.baselineWape ?? null })), { modelVersions: [...new Set(backtests.map((row) => row.modelVersion))] });
+    const accuracy = accuracyView(backtestRowsOf(backtests), { modelVersions: [...new Set(backtests.map((row) => row.modelVersion))] });
 
     return {
       brand: resolved.brand,
@@ -421,10 +425,7 @@ export class SalesForecastController {
     if (!resolved.ok) return { error: resolved.error };
 
     const rows = await this.store.salesForecastBacktests({ brand: resolved.brand, modelVersion: modelVersion || undefined });
-    const view = accuracyView(
-      rows.map((row) => ({ asOfMonth: row.asOfMonth, targetMonth: row.targetMonth, lag: row.lag, wape: row.wape ?? null, amountBias: row.amountBias ?? null, samples: row.samples, baselineWape: row.baselineWape ?? null })),
-      { modelVersions: [...new Set(rows.map((row) => row.modelVersion))] },
-    );
+    const view = accuracyView(backtestRowsOf(rows), { modelVersions: [...new Set(rows.map((row) => row.modelVersion))] });
 
     return {
       brand: resolved.brand,

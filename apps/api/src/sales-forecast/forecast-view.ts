@@ -16,12 +16,12 @@ import type { ParentGroup } from './attribution';
 import { resolveConfidence } from './backtest';
 import type { BacktestSummary, ConfidenceResult } from './backtest';
 import { isQueueMature, shiftMonth } from './cohort';
-import { paramSourceLabels, resolveParams, summarizeSources } from './fallback';
-import type { ParamCandidate, ParamSource } from './fallback';
+import { projectParamSourceLabels, summarizeProjectSources } from './fallback';
+import type { ProjectParamSource } from './fallback';
 import { projectForecast, sprintForecast, summarizeForecast, targetGap } from './formula';
 import type { ProjectParams } from './formula';
 import type { ChannelsResponse } from './gateway-client';
-import type { LagParams, PoolSnapshot, ProjectSnapshot, SnapshotPayload } from './snapshot';
+import type { CoverageSnapshot, LagParams, PoolSnapshot, ProjectSnapshot, SnapshotPayload } from './snapshot';
 import type { ForecastBrand, ForecastScope, ScopeActor, ScopeTeam } from './scope';
 
 /* ── 快照文档 ──────────────────────────────────────────────────────────── */
@@ -121,19 +121,38 @@ export const lagMaturityOf = (baseMonth: string, dataCutoffMonth: string) => ({
   lag2: { month: shiftMonth(baseMonth, 2), mature: isQueueMature(baseMonth, 2, dataCutoffMonth) },
 });
 
+/**
+ * 覆盖率：这次预测算进去了多少派单量 / 多少个项目。
+ * 没有它，覆盖缺口会被读成模型误差——回测说 WAPE 38%，其实是有四成派单量没算。
+ * `snapshot` 是快照里存的那份（含网关的前置计数），下面三个数是按已解析参数重算的。
+ */
 export type ParamCoverage = {
   projects: number;
-  lag1: { usableProjects: number; usableCustomers: number; totalCustomers: number };
-  lag2: { usableProjects: number; usableCustomers: number; totalCustomers: number };
+  lag1: { usableProjects: number; usableCustomers: number; totalCustomers: number; share: number };
+  lag2: { usableProjects: number; usableCustomers: number; totalCustomers: number; share: number };
+  /** 用了品牌整体参数的项目数（这些项目的数字不代表该项目自身水平）。 */
+  projectsUsingBrandPool: { lag1: number; lag2: number };
+  /** 快照里存的覆盖率明细（网关计数 + 回退项目数）；旧快照没有这一项时为 null。 */
+  snapshot: CoverageSnapshot | null;
 };
 
 export const paramCoverageOf = (document: SnapshotDocument): ParamCoverage => {
   const totalCustomers = document.projects.reduce((sum, item) => sum + item.dispatchCustomers, 0);
   const coverage = (lag: 'lag1' | 'lag2') => {
     const usable = document.projects.filter((item) => item[lag].usable);
-    return { usableProjects: usable.length, usableCustomers: usable.reduce((sum, item) => sum + item.dispatchCustomers, 0), totalCustomers };
+    const usableCustomers = usable.reduce((sum, item) => sum + item.dispatchCustomers, 0);
+    return { usableProjects: usable.length, usableCustomers, totalCustomers, share: totalCustomers ? usableCustomers / totalCustomers : 0 };
   };
-  return { projects: document.projects.length, lag1: coverage('lag1'), lag2: coverage('lag2') };
+  return {
+    projects: document.projects.length,
+    lag1: coverage('lag1'),
+    lag2: coverage('lag2'),
+    projectsUsingBrandPool: {
+      lag1: document.projects.filter((item) => item.lag1.source === 'BRAND_POOL').length,
+      lag2: document.projects.filter((item) => item.lag2.source === 'BRAND_POOL').length,
+    },
+    snapshot: document.coverage ?? null,
+  };
 };
 
 /* ── 当前项目结构 ──────────────────────────────────────────────────────── */
@@ -170,7 +189,15 @@ export const structureView = (document: SnapshotDocument) => {
 
 export type LineLag = {
   month: string;
-  params: ProjectParams & { usable: boolean; note: string; matureCustomers: number; firstCustomers: number };
+  params: ProjectParams & {
+    usable: boolean;
+    note: string;
+    matureCustomers: number;
+    firstCustomers: number;
+    /** 参数来自哪一层：PROJECT = 项目自身，BRAND_POOL = 品牌整体回退。 */
+    source: ProjectParamSource;
+    sourceLabel: string;
+  };
   forecast: { firstAmount: number | null; repeatAmount: number | null; totalAmount: number | null; incomplete: boolean };
 };
 
@@ -199,15 +226,18 @@ export type ForecastView = {
   notes: string[];
 };
 
-const paramsOf = (lag: LagParams): LineLag['params'] => ({
-  firstRate: lag.firstRate,
-  firstTicket: lag.firstTicket,
-  repeatRate: lag.repeatRate,
-  repeatTicket: lag.repeatTicket,
-  usable: lag.usable,
-  note: lag.note,
-  matureCustomers: lag.matureCustomers,
-  firstCustomers: lag.firstCustomers,
+/** 缺参数的项目：全 null，绝不当作 0。 */
+const emptyParams = (): ProjectParams => ({ firstRate: null, firstTicket: null, repeatRate: null, repeatTicket: null });
+
+const paramsOf = (lag: LagParams | undefined): LineLag['params'] => ({
+  ...(lag ? { firstRate: lag.firstRate, firstTicket: lag.firstTicket, repeatRate: lag.repeatRate, repeatTicket: lag.repeatTicket } : emptyParams()),
+  usable: lag?.usable ?? false,
+  note: lag?.note ?? '快照里没有这个项目的参数',
+  matureCustomers: lag?.matureCustomers ?? 0,
+  firstCustomers: lag?.firstCustomers ?? 0,
+  // 来源层级：PROJECT = 该项目自己的池化参数，BRAND_POOL = 回退到品牌整体（样本为品牌合计）。
+  source: lag?.source ?? 'PROJECT',
+  sourceLabel: projectParamSourceLabels[lag?.source ?? 'PROJECT'],
 });
 
 const sumOrNull = (left: number | null, right: number | null): number | null => (left == null || right == null ? null : left + right);
@@ -300,8 +330,8 @@ export type SprintProjectRow = {
   firstAmount: number | null;
   repeatAmount: number | null;
   totalAmount: number | null;
-  /** 参数实际取自哪一层；null 表示三层都不达标，该项目不给金额。 */
-  source: ParamSource | null;
+  /** 参数实际取自哪一层；null 表示项目与品牌整体都不达标，该项目不给金额。 */
+  source: ProjectParamSource | null;
   sourceLabel: string;
   note: string;
 };
@@ -313,29 +343,20 @@ export type SprintView = {
   lag1: { month: string; projects: SprintProjectRow[]; totalAmount: number | null; firstAmount: number | null; repeatAmount: number | null; complete: boolean; excludedProjects: Array<{ project: string; dispatchCustomers: number }>; excludedCustomers: number };
   lag2: { month: string; projects: SprintProjectRow[]; totalAmount: number | null; firstAmount: number | null; repeatAmount: number | null; complete: boolean; excludedProjects: Array<{ project: string; dispatchCustomers: number }>; excludedCustomers: number };
   combined: { firstAmount: number | null; repeatAmount: number | null; totalAmount: number | null; complete: boolean };
-  sources: ReturnType<typeof summarizeSources>;
+  sources: ReturnType<typeof summarizeProjectSources>;
   notes: string[];
 };
 
-const candidateOf = (lag: LagParams | undefined): ParamCandidate | undefined => {
-  if (!lag) return undefined;
-  return {
-    rate: { matureCustomers: lag.matureCustomers, convertedCustomers: lag.firstCustomers, rate: lag.firstRate },
-    ticket: lag.firstTicket,
-    repeatRate: lag.repeatRate,
-    repeatTicket: lag.repeatTicket,
-  };
-};
-
-const sourceLabelOf = (source: ParamSource | null): string => (source ? paramSourceLabels[source] : '无可用参数');
+const sourceLabelOf = (source: ProjectParamSource | null): string => (source ? projectParamSourceLabels[source] : '无可用参数');
 
 /**
  * 选中渠道的冲刺潜力（规格 4.2 的渠道版）。
  *
  * 做法：**保持当前派单客户总量不变**，按该渠道的历史项目占比重新分配各项目人数，
- * 再套用品牌同项目的成交率与客单价。渠道榜只给结构与累计成交额，
- * 不带分渠道的历史成交参数，因此参数层级只有「品牌项目」这一层——
- * 这不影响公式，但页面必须把来源如实标出来，否则会被误读成该渠道自己的成交水平。
+ * 再套用各项目在**本次快照里已解析好的参数**（项目自身参数，或回退到的品牌整体参数）。
+ *
+ * 参数不再在这里重新解析：回退层级（项目 → 品牌整体）在生成快照时就定好了，
+ * 页面、回测与这里读到的必须是同一份结果，否则同一批数字会在不同页面显示不同来源。
  *
  * 这里刻意用 `sprintForecast` 算金额，但**不用它的 source 字段**：
  * 该字段在参数不达标时会默认成「个人参数」，与事实相反，必须由本层覆盖。
@@ -345,19 +366,18 @@ export const buildSprintView = (document: SnapshotDocument, channel: ChannelRow,
 
   const prepared = channel.projects.map((project) => {
     const snapshotProject: ProjectSnapshot | undefined = document.projects.find((item) => item.project === project.project);
-    const lag1 = resolveParams({ brand: candidateOf(snapshotProject?.lag1) });
-    const lag2 = resolveParams({ brand: candidateOf(snapshotProject?.lag2) });
-    return { project, lag1, lag2 };
+    return { project, lag1: snapshotProject?.lag1, lag2: snapshotProject?.lag2 };
   });
 
   const run = (lag: 'lag1' | 'lag2') => sprintForecast(baselineCustomers, prepared.map((item) => ({
     project: item.project.project,
     share: item.project.share,
-    params: item[lag].params,
+    params: paramsOf(item[lag]),
   })));
 
   const rows = (lag: 'lag1' | 'lag2', result: ReturnType<typeof run>): SprintProjectRow[] => result.projects.map((item, index) => {
     const resolved = prepared[index][lag];
+    const source = resolved?.usable ? (resolved.source ?? 'PROJECT') : null;
     return {
       project: item.project,
       parentGroup: parentGroupOf(item.project),
@@ -366,10 +386,10 @@ export const buildSprintView = (document: SnapshotDocument, channel: ChannelRow,
       firstAmount: item.firstAmount,
       repeatAmount: item.repeatAmount,
       totalAmount: item.totalAmount,
-      // 用解析结果覆盖公式层的默认 source，避免把「无参数」标成个人参数。
-      source: resolved.source,
-      sourceLabel: sourceLabelOf(resolved.source),
-      note: resolved.note,
+      // 用快照里已解析的层级覆盖公式层的默认 source，避免把「无参数」标成个人参数。
+      source,
+      sourceLabel: sourceLabelOf(source),
+      note: resolved?.note ?? '快照里没有这个项目的参数',
     };
   });
 
@@ -387,7 +407,7 @@ export const buildSprintView = (document: SnapshotDocument, channel: ChannelRow,
 
   const notes = [
     '冲刺潜力复制的是该渠道的客户结构：它回答「同样多的派单客户，换成这个结构会怎样」，不是客观预估',
-    '渠道榜不含分渠道的成交参数，成交率与客单价统一取自品牌同项目参数，页面必须标明来源',
+    '渠道榜只有结构没有分渠道成交参数：每个项目的成交率与客单价取自它在快照里已解析的参数（自身样本不足时为品牌整体回退），页面按来源标明',
   ];
   if (lag1Rows.some((row) => row.source === null)) notes.push('有项目的品牌参数样本不足，该项目不参与冲刺金额，也不当作 0');
 
@@ -403,26 +423,32 @@ export const buildSprintView = (document: SnapshotDocument, channel: ChannelRow,
       totalAmount: sumOrNull(lag1Amounts.totalAmount, lag2Amounts.totalAmount),
       complete: lag1Run.total.complete && lag2Run.total.complete,
     },
-    sources: summarizeSources([...prepared.map((item) => ({ source: item.lag1.source })), ...prepared.map((item) => ({ source: item.lag2.source }))]),
+    sources: summarizeProjectSources([
+      ...prepared.map((item) => ({ source: item.lag1?.usable ? (item.lag1.source ?? 'PROJECT') : null })),
+      ...prepared.map((item) => ({ source: item.lag2?.usable ? (item.lag2.source ?? 'PROJECT') : null })),
+    ]),
     notes,
   };
 };
 
 /**
  * 渠道的参数来源摘要（规格第 9 节：模板要带参数来源）。
- * 渠道榜只有结构没有分渠道成交参数，所以能用的只有「品牌同项目」这一层；
- * 页面必须显示这一点，否则会把品牌历史水平当成某个渠道自己的能力。
+ * 渠道榜只有结构与累计成交额，没有分渠道的成交参数，所以渠道项目用的就是
+ * 该项目在快照里已解析好的参数（项目自身，或回退到的品牌整体）。
  */
 export const channelParamSummary = (document: SnapshotDocument, channel: ChannelRow) => {
   const of = (lag: 'lag1' | 'lag2') => {
-    const sources = channel.projects.map((project) => {
-      const snapshotProject = document.projects.find((item) => item.project === project.project);
-      return resolveParams({ brand: candidateOf(snapshotProject?.[lag]) }).source;
-    });
-    const usable = sources.filter((source) => source != null).length;
-    return { projects: sources.length, usable, unresolved: sources.length - usable };
+    const sources = channel.projects.map((project) => document.projects.find((item) => item.project === project.project)?.[lag]);
+    const usable = sources.filter((item) => item?.usable).length;
+    const brandPool = sources.filter((item) => item?.source === 'BRAND_POOL').length;
+    return { projects: sources.length, usable, brandPool, unresolved: sources.length - usable };
   };
-  return { lag1: of('lag1'), lag2: of('lag2'), label: paramSourceLabels.BRAND, note: '渠道榜不含分渠道成交参数，成交率与客单价统一取自品牌同项目参数' };
+  return {
+    lag1: of('lag1'),
+    lag2: of('lag2'),
+    labels: projectParamSourceLabels,
+    note: '渠道榜不含分渠道成交参数：每个渠道项目的成交率与客单价取自该项目在快照里的参数（自身样本不足时是品牌整体回退）',
+  };
 };
 
 /* ── 项目人数试算入参 ──────────────────────────────────────────────────── */
@@ -610,7 +636,7 @@ export const confidenceOf = (input: { samples: number; wape: number | null; bias
 
 /* ── 滚动回测 ──────────────────────────────────────────────────────────── */
 
-export type BacktestRow = { asOfMonth: string; targetMonth: string; lag: number; wape: number | null; amountBias: number | null; samples: number; baselineWape: number | null };
+export type BacktestRow = { asOfMonth: string; targetMonth: string; lag: number; wape: number | null; amountBias: number | null; samples: number; baselineWape: number | null; coverage?: number | null };
 
 const weighted = (rows: BacktestRow[], pick: (row: BacktestRow) => number | null): number | null => {
   const usable = rows.filter((row) => pick(row) != null && row.samples > 0);
@@ -648,6 +674,8 @@ export const accuracyView = (rows: BacktestRow[], options?: { modelVersions?: st
       lag,
       samples: group.reduce((sum, row) => sum + row.samples, 0),
       wape: modelWape,
+      // 覆盖率与 WAPE 并排展示：没有它，覆盖缺口会被读成模型误差
+      coverage: weighted(group, (row) => row.coverage ?? null),
       amountBias: weighted(group, (row) => row.amountBias),
       baselineWape,
       comparedRows: withBaseline.length,
@@ -669,7 +697,7 @@ export const accuracyView = (rows: BacktestRow[], options?: { modelVersions?: st
     modelVersions,
     rows,
     byLag,
-    overall: { samples, asOfMonths: [...new Set(rows.map((row) => row.asOfMonth))].sort(), wape, amountBias: bias, baselineWape, beatsBaseline },
+    overall: { samples, asOfMonths: [...new Set(rows.map((row) => row.asOfMonth))].sort(), wape, coverage: weighted(rows, (row) => row.coverage ?? null), amountBias: bias, baselineWape, beatsBaseline },
     confidence: confidenceOf({ samples, wape, bias, beatsBaseline }),
     notes: [
       '各 lag 的 WAPE 与金额偏差按回测样本量加权汇总；两月合计需要点级预测与实际值，回测表按 lag 存储，因此这里不给合计数',

@@ -170,7 +170,7 @@ const reportSummary = (brand: ForecastBrand, baseMonth: string, result: Generate
  * 回测子命令（规格 10.1）。
  *
  * 串行执行，逐月打进度：网关只有 3 个并发读槽，回测每月要打 3 次
- * （预测队列、实际成交、基线用的品牌累计口径），并发只会撞限流。
+ * （预测队列与实际成交各一次），并发只会撞限流。
  * 输出只到聚合层，不打印任何客户级数据。
  */
 export const runBacktestCommand = async (
@@ -196,7 +196,7 @@ export const runBacktestCommand = async (
   const { brands } = parsed.options;
   log(`成交预估滚动回测：模型 ${MODEL_VERSION}，品牌 ${brands.join('、')}，基准月 ${range.from} ~ ${range.to}（${range.months.length} 个月，数据截止 ${cutoffMonth}）`);
   log('预测口径：cohorts(base_month = M, data_cutoff_month = M)，只使用当时已成熟的队列；实际口径：/v1/forecast-actual，且该 lag 必须 mature');
-  log('基线：品牌历史平均派单价值 = 基准月派单客户数 ×（截至该月末的累计成交 ÷ 累计派单客户数）');
+  log('基线：品牌整体池化人均成交金额（Σ(首次成交+复购) ÷ Σ成熟样本）× 基准月派单客户数；模型是逐项目的，基线只有一条品牌平均，两者必须不同才有对照意义');
 
   const store = dependencies?.store ?? new WorkbenchStore();
   const source = dependencies?.source ?? new BacktestGatewayClient();

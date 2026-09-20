@@ -91,11 +91,11 @@ export class WorkbenchStore {
     return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,targetType:input.targetType,baseMonth:input.baseMonth},orderBy:{generatedAt:'desc'},take:Math.min(200,Math.max(1,input.take??60))});
   }
   /** 回测结果按 (brand, modelVersion, asOfMonth, targetMonth, lag) 幂等 upsert：重跑同一区间不会翻倍。 */
-  async upsertSalesForecastBacktest(input:{id:string;brand:string;modelVersion:string;asOfMonth:string;targetMonth:string;lag:number;wape:number|null;amountBias:number|null;samples:number;baselineWape:number|null}){
+  async upsertSalesForecastBacktest(input:{id:string;brand:string;modelVersion:string;asOfMonth:string;targetMonth:string;lag:number;wape:number|null;amountBias:number|null;samples:number;baselineWape:number|null;coverage?:number|null}){
     return this.prisma.salesForecastBacktest.upsert({
       where:{brand_modelVersion_asOfMonth_targetMonth_lag:{brand:input.brand,modelVersion:input.modelVersion,asOfMonth:input.asOfMonth,targetMonth:input.targetMonth,lag:input.lag}},
-      create:input,
-      update:{wape:input.wape,amountBias:input.amountBias,samples:input.samples,baselineWape:input.baselineWape},
+      create:{...input,coverage:input.coverage??null},
+      update:{wape:input.wape,amountBias:input.amountBias,samples:input.samples,baselineWape:input.baselineWape,coverage:input.coverage??null},
     });
   }
   async salesForecastBacktests(input:{brand:string;modelVersion?:string;take?:number}){

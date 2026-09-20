@@ -100,7 +100,14 @@ export const normalizeCohorts = (raw: CohortsResponse & { warning?: string }, br
       // 生成器消费的是下面配对后的 by_project。
       base_dispatch: Array.isArray(raw?.base_dispatch) ? raw.base_dispatch : [],
       parameters,
-      totals: { dispatch_customers: count(raw?.totals?.dispatch_customers) },
+      // 品牌整体参数与覆盖计数原样带给快照层：回退与覆盖率都按网关口径落地。
+      brand_parameters: raw?.brand_parameters ?? null,
+      totals: {
+        dispatch_customers: count(raw?.totals?.dispatch_customers),
+        projects_total: raw?.totals?.projects_total == null ? undefined : count(raw.totals.projects_total),
+        projects_with_usable_lag1: raw?.totals?.projects_with_usable_lag1 == null ? undefined : count(raw.totals.projects_with_usable_lag1),
+        projects_with_usable_lag2: raw?.totals?.projects_with_usable_lag2 == null ? undefined : count(raw.totals.projects_with_usable_lag2),
+      },
       by_project: projects,
     },
     warnings,

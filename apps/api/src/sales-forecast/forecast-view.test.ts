@@ -130,8 +130,12 @@ describe('参数覆盖度与空快照', () => {
   it('统计每个 lag 可用参数的项目数与客户数', () => {
     const coverage = paramCoverageOf(document({ projects: [project(), project({ project: '眼部整形', dispatchCustomers: 500, lag2: unusableLag() })] }));
     expect(coverage.projects).toBe(2);
-    expect(coverage.lag1).toEqual({ usableProjects: 2, usableCustomers: 4500, totalCustomers: 4500 });
-    expect(coverage.lag2).toEqual({ usableProjects: 1, usableCustomers: 4000, totalCustomers: 4500 });
+    expect(coverage.lag1).toMatchObject({ usableProjects: 2, usableCustomers: 4500, totalCustomers: 4500, share: 1 });
+    expect(coverage.lag2).toMatchObject({ usableProjects: 1, usableCustomers: 4000, totalCustomers: 4500 });
+    expect(coverage.lag2.share).toBeCloseTo(4000 / 4500, 6);
+    // 快照里没有覆盖率明细（旧快照）时为 null，而不是编一个 0
+    expect(coverage.snapshot).toBeNull();
+    expect(coverage.projectsUsingBrandPool).toEqual({ lag1: 0, lag2: 0 });
   });
 
   it('payload 结构不对时补成空文档而不是抛异常', () => {
@@ -175,19 +179,21 @@ describe('渠道冲刺潜力', () => {
     expect(sprint.lag1.projects[1].totalAmount).toBeNull();
     expect(sprint.lag1.projects[1].source).toBeNull();
     expect(sprint.lag1.projects[1].sourceLabel).toBe('无可用参数');
-    expect(sprint.lag1.projects[0].source).toBe('BRAND');
+    // 参数来自快照里已解析的层级：这个项目自身样本达标 → PROJECT
+    expect(sprint.lag1.projects[0].source).toBe('PROJECT');
+    expect(sprint.lag1.projects[0].sourceLabel).toBe('项目参数');
     expect(sprint.lag1.totalAmount).toBeCloseTo(750_037.5, 4);
     expect(sprint.lag1.complete).toBe(false);
-    expect(sprint.notes.join('；')).toContain('品牌同项目参数');
+    expect(sprint.notes.join('；')).toContain('快照');
   });
 
   it('模板要带参数来源：哪几个渠道项目能用品牌参数、哪几个不能用', () => {
     const doc = document({ projects: [project(), project({ project: '眼部整形', dispatchCustomers: 500, lag1: unusableLag(), lag2: unusableLag() })] });
     const summary = channelParamSummary(doc, channels[0]);
-    expect(summary.lag1).toEqual({ projects: 2, usable: 1, unresolved: 1 });
-    expect(summary.lag2).toEqual({ projects: 2, usable: 1, unresolved: 1 });
-    expect(summary.label).toBe('品牌项目回退');
-    expect(summary.note).toContain('品牌同项目参数');
+    expect(summary.lag1).toEqual({ projects: 2, usable: 1, brandPool: 0, unresolved: 1 });
+    expect(summary.lag2).toEqual({ projects: 2, usable: 1, brandPool: 0, unresolved: 1 });
+    expect(summary.labels.BRAND_POOL).toBe('品牌整体回退');
+    expect(summary.note).toContain('品牌整体回退');
   });
 
   it('渠道项目在品牌结构里不存在时不给金额：是 null，不是 0', () => {

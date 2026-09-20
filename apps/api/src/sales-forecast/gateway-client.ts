@@ -53,7 +53,18 @@ export type CohortsResponse = {
   data_cutoff_month: string;
   base_dispatch: Array<{ project: string; dispatch_customers: number }>;
   parameters: CohortLagParameters[];
-  totals: { dispatch_customers: number };
+  /**
+   * 品牌整体池化参数：与项目参数同池化、同成熟边界、同互斥拆桶，等于各项目之和。
+   * 用来给「自身样本不足」的项目兜底，避免它们被从总额里扣掉（覆盖缺口）。
+   */
+  brand_parameters?: { lag1?: CohortLagStats | null; lag2?: CohortLagStats | null } | null;
+  totals: {
+    dispatch_customers: number;
+    /** 覆盖率计数：项目自身参数达标的项目数（未含品牌整体回退）。 */
+    projects_total?: number;
+    projects_with_usable_lag1?: number;
+    projects_with_usable_lag2?: number;
+  };
   /**
    * 按 project 配对后的单项目结构（派单客户数取自 `base_dispatch`，成交参数取自 `parameters`）。
    * **网关不返回这个字段**：它由适配层 `normalizeCohorts` 组装，生成器直接消费，

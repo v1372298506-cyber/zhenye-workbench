@@ -132,7 +132,7 @@ describe('快照组装', () => {
     expect(payload.warnings.join()).toContain('未能识别');
   });
 
-  it('样本未达标的项目要出警告', () => {
+  it('项目参数与品牌整体都不可用时才排除，并明确报出来', () => {
     const payload = buildSnapshot({
       brand: 'ZHENYAN',
       baseMonth: '2026-06',
@@ -142,7 +142,69 @@ describe('快照组装', () => {
       poolLabels: {},
       cities: [],
     });
-    expect(payload.warnings.join()).toContain('样本未达标');
+    expect(payload.warnings.join()).toContain('项目参数与品牌整体参数都不可用');
+    expect(payload.projects[0].lag1.usable).toBe(false);
+  });
+
+  it('项目样本不足时回退到品牌整体参数，金额照算但标明来源与样本', () => {
+    const payload = buildSnapshot({
+      brand: 'ZHENYAN',
+      baseMonth: '2026-06',
+      dataCutoffMonth: '2026-08',
+      projects: [project({
+        project: '冷门项目',
+        dispatch_customers: 500,
+        // 原始统计：成熟样本只有 5 个，过不了 30/3 的门槛
+        lag1: lag({ mature_customers: 5, first_customers: 1, first_amount: 5_000 }),
+        lag2: lag({ mature_customers: 5, first_customers: 1, first_amount: 5_000 }),
+      })],
+      pool: [],
+      poolLabels: {},
+      cities: [],
+      // 品牌整体参数：成熟 6 万、成交 862 人 / 1364 万 + 复购 34 人 / 62.7 万
+      brandParameters: { lag1: { mature_customers: 61_290, first_customers: 862, first_amount: 13_640_206.13, repeat_customers: 34, repeat_amount: 627_306.07 }, lag2: null },
+    });
+
+    const line = payload.projects[0];
+    expect(line.lag1.usable).toBe(true);
+    expect(line.lag1.source).toBe('BRAND_POOL');
+    // 参数与样本都必须换成品牌整体的——显示的样本要和参数同源
+    expect(line.lag1.firstRate).toBeCloseTo(862 / 61_290, 6);
+    expect(line.lag1.firstTicket).toBeCloseTo(13_640_206.13 / 862, 6);
+    expect(line.lag1.matureCustomers).toBe(61_290);
+    expect(line.lag1.note).toContain('品牌整体参数');
+    expect(line.lag1.note).toContain('不代表该项目的真实水平');
+    // 第 2 月没有品牌整体参数 → 仍然不可用，绝不用 0 顶替
+    expect(line.lag2.usable).toBe(false);
+    expect(payload.warnings.join()).toContain('已回退到品牌整体参数');
+  });
+
+  it('覆盖率把「算进去了多少」写清楚：项目数、派单量与回退项目数', () => {
+    const payload = buildSnapshot({
+      brand: 'ZHENYAN',
+      baseMonth: '2026-06',
+      dataCutoffMonth: '2026-08',
+      projects: [
+        project({ project: '大项目', dispatch_customers: 800 }),
+        project({ project: '冷门项目', dispatch_customers: 200, lag1: lag({ mature_customers: 5, first_customers: 1, first_amount: 5_000 }), lag2: lag({ mature_customers: 5, first_customers: 1, first_amount: 5_000 }) }),
+      ],
+      pool: [],
+      poolLabels: {},
+      cities: [],
+      brandParameters: { lag1: { mature_customers: 61_290, first_customers: 862, first_amount: 13_640_206.13, repeat_customers: 34, repeat_amount: 627_306.07 } },
+      coverage: { projectsTotal: 39, projectsWithUsableLag1: 17, projectsWithUsableLag2: 11 },
+    });
+
+    const coverage = payload.coverage!;
+    expect(coverage.projectsTotal).toBe(39);
+    expect(coverage.projectsWithUsableParams).toEqual({ lag1: 17, lag2: 11 });
+    // 回退之后第 1 月覆盖到全部派单量；第 2 月没有品牌整体参数，只剩大项目
+    expect(coverage.share.lag1).toBe(1);
+    expect(coverage.share.lag2).toBeCloseTo(800 / 1000, 6);
+    expect(coverage.projectsUsingBrandPool).toEqual({ lag1: 1, lag2: 0 });
+    expect(coverage.projectsWithParams).toEqual({ lag1: 2, lag2: 1 });
+    expect(coverage.dispatchCustomersWithParams.lag1).toBe(1000);
+    expect(coverage.dispatchCustomersWithParams.lag2).toBe(800);
   });
 
   it('没有项目时明确报出来，而不是产出一个空壳快照', () => {
