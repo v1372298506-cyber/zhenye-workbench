@@ -93,6 +93,26 @@ export type CitiesResponse = {
  * 渠道榜单。产品确认渠道之间不重叠（共管渠道不产生重复计算），
  * 因此按渠道排名，项目结构直接取自该渠道基准月的派单队列归因。
  */
+export type ActualLag = { first_customers: number; first_amount: number; repeat_customers: number; repeat_amount: number };
+
+/**
+ * 某个基准月队列**后来实际发生**的成交（回测用）。
+ *
+ * `maturity` 必须检查：lag 不成熟时该块是 0，那是「数据还没走完」而不是「实际为零」。
+ * 把未成熟的 0 当成实际值，会得到一条漂亮且完全错误的回测曲线。
+ *
+ * 注意 `totals` 里的 lag 只给首次成交两个字段（项目级才带复购），
+ * 所以读总量时要按可选字段处理。
+ */
+export type ActualResponse = {
+  base_month: string;
+  observed_through?: string;
+  maturity?: { lag1?: boolean; lag2?: boolean };
+  by_project?: Array<{ project: string; dispatch_customers: number; lag1?: ActualLag | null; lag2?: ActualLag | null }>;
+  totals?: { dispatch_customers?: number; lag1?: Partial<ActualLag> | null; lag2?: Partial<ActualLag> | null };
+  warning?: string;
+};
+
 export type ChannelsResponse = {
   base_month: string;
   channels: Array<{
@@ -174,6 +194,11 @@ export class ForecastGatewayClient {
    */
   channels(brand: GatewayScope['brand'], baseMonth: string, limit = 10) {
     return this.post<ChannelsResponse>('/v1/forecast-channels', { brand, base_month: baseMonth, limit });
+  }
+
+  /** 基准月队列后来实际发生的成交。只用于回测，不参与任何预测计算。 */
+  actual(scope: GatewayScope, baseMonth: string) {
+    return this.post<ActualResponse>('/v1/forecast-actual', { brand: scope.brand, base_month: baseMonth, ...this.scopeBody(scope) });
   }
 }
 

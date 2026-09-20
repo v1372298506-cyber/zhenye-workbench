@@ -28,6 +28,7 @@ async def limit_crm_read_burst(request, call_next):
     if request.url.path not in {
         "/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees",
         "/v1/forecast-cohorts", "/v1/forecast-pool", "/v1/forecast-channels", "/v1/forecast-cities",
+        "/v1/forecast-actual",
     }:
         return await call_next(request)
     acquired = await asyncio.to_thread(CRM_READ_SLOTS.acquire, True, 12)
@@ -99,6 +100,12 @@ class ForecastCitiesQuery(BaseModel):
     brand: str = "ZHENYAN"
     base_month: str
     limit: int = 10
+
+
+class ForecastActualQuery(BaseModel):
+    brand: str = "ZHENYAN"
+    base_month: str
+    crm_employee_ids: list[str] = []
 
 
 def authorize(value: str | None):
@@ -698,11 +705,16 @@ def forecast_cohorts(body: ForecastCohortsQuery, authorization: str | None = Hea
     for lag in FORECAST_LAGS:
         landed = f"toStartOfMonth(d.dealt_at) = addMonths(f.cohort_month, {lag})"
         mature = f"f.cohort_month <= {{lag{lag}_max:Date}}"
-        # Keep the three columns of a lag adjacent: the reader below indexes them in triplets.
+        # Keep the five columns of a lag adjacent: the reader below indexes them in fives.
+        # first_/repeat_ split that month's first deals into two disjoint buckets by the CRM's
+        # own deal_type (0 = new diagnosis, 1 = repurchase), so first + repeat is the whole month
+        # and spec 3.6's "首次成交预估 + 复购增加金额" adds up without counting anyone twice.
         lag_columns += [
             f"countIf({mature}) AS lag{lag}_mature_customers",
-            f"countIf({mature} AND {landed}) AS lag{lag}_first_customers",
-            f"sumIf(d.amount, {mature} AND {landed}) AS lag{lag}_first_amount",
+            f"countIf({mature} AND {landed} AND d.is_repeat = 0) AS lag{lag}_first_customers",
+            f"sumIf(d.amount, {mature} AND {landed} AND d.is_repeat = 0) AS lag{lag}_first_amount",
+            f"countIf({mature} AND {landed} AND d.is_repeat = 1) AS lag{lag}_repeat_customers",
+            f"sumIf(d.amount, {mature} AND {landed} AND d.is_repeat = 1) AS lag{lag}_repeat_amount",
         ]
     sql = forecast_cohort_sql(body.brand, scoped_filter, deal_filter)
     rows = clickhouse_query(sql + f"""
@@ -714,48 +726,29 @@ LEFT JOIN first_deal d ON d.customer_id = f.customer_id AND d.cohort_month = f.c
 GROUP BY f.project
 ORDER BY base_dispatch_customers DESC, project
 """, parameters=params).result_rows
-    # Repeat purchases pool the same way: one sample per (customer x cohort x month), kept only
-    # for deal_type=1 deals that happened after that cohort's own first deal.
-    repeat_columns = []
-    for lag in FORECAST_LAGS:
-        mature = f"cohort_month <= {{lag{lag}_max:Date}}"
-        landed = f"repeat_month = addMonths(cohort_month, {lag})"
-        repeat_columns += [
-            f"countIf({mature} AND {landed}) AS lag{lag}_repeat_customers",
-            f"sumIf(amount, {mature} AND {landed}) AS lag{lag}_repeat_amount",
-        ]
-    repeat_rows = clickhouse_query(sql + f"""
-, repeat_samples AS (
-    SELECT f.project AS project, f.customer_id AS customer_id, f.cohort_month AS cohort_month,
-           toStartOfMonth(v.dealt_at) AS repeat_month, sum(v.amount) AS amount
-    FROM valid_deals v
-    INNER JOIN first_deal fd
-            ON fd.customer_id = v.customer_id
-    INNER JOIN first_dispatch f
-            ON f.customer_id = fd.customer_id AND f.cohort_month = fd.cohort_month
-    WHERE v.is_repeat = 1 AND v.dealt_at > fd.dealt_at
-    GROUP BY project, customer_id, cohort_month, repeat_month
-)
-SELECT project, {", ".join(repeat_columns)}
-FROM repeat_samples
-GROUP BY project
-""", parameters=params).result_rows
-    repeats_by_project = {str(row[0]): row for row in repeat_rows}
     base_dispatch, parameters, total = [], [], 0
     for row in rows:
         project = str(row[0] or "未标记项目")
-        repeat = repeats_by_project.get(project, (0, 0, 0, 0, 0))
         dispatched = int(row[1] or 0)
         lag_blocks = {}
         for index, lag in enumerate(FORECAST_LAGS):
+            offset = 2 + index * 5
             # An immature lag keeps its shape but reports zero samples, so the caller can tell
             # "no mature queue yet" from a real 0% rate instead of reading a fabricated number.
             lag_blocks[f"lag{lag}"] = {
-                "mature_customers": int(row[2 + index * 3] or 0),
-                "first_customers": int(row[3 + index * 3] or 0),
-                "first_amount": money(row[4 + index * 3]),
-                "repeat_customers": int(repeat[1 + index * 2] or 0),
-                "repeat_amount": money(repeat[2 + index * 2]),
+                "mature_customers": int(row[offset] or 0),
+                "first_customers": int(row[offset + 1] or 0),
+                "first_amount": money(row[offset + 2]),
+                # first_* and repeat_* are the disjoint halves of that month's first deals, split
+                # by the CRM's deal_type (a null deal_type reads as new).  Spec 3.6 can therefore
+                # add them ("首次成交预估 + 复购增加金额") without double counting, while its closing
+                # intent still holds: a customer who already had a purchase history is reported as
+                # repeat, not as new dispatch output.  Reading the body sentence "复购是首次成交
+                # 之后的有效后续成交" as later deal_type=1 deals would instead make repeat a
+                # separate population and break that sum, and it needs two deals inside M+1/M+2,
+                # which leaves almost no samples.  /v1/forecast-actual splits the same two buckets.
+                "repeat_customers": int(row[offset + 3] or 0),
+                "repeat_amount": money(row[offset + 4]),
             }
         if dispatched:
             base_dispatch.append({"project": project, "dispatch_customers": dispatched})
@@ -1005,3 +998,82 @@ WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0
     return {"base_month": body.base_month, "cities": ranked[:limit],
             "totals": {"dispatch_customers": dispatch_customers, "cities": len(ranked),
                        "unresolved_customers": unresolved}}
+
+
+@app.post("/v1/forecast-actual")
+def forecast_actual(body: ForecastActualQuery, authorization: str | None = Header(default=None)):
+    """What the base month's own queue actually did, for backtesting against a prediction.
+
+    This is the counterpart to /v1/forecast-cohorts: cohorts pool every mature queue to build
+    parameters, this reports the single base-month queue's own outcome.  It is deliberately NOT
+    bounded by data_cutoff_month - it looks back at what really happened - but it reports how
+    far the data actually reaches, and an unfinished lag comes back as all zeros with its
+    maturity flag false, so nobody can read a partial month as "actual was zero".
+    """
+    authorize(authorization)
+    brand_condition(body.brand)
+    observed_through = last_complete_month()
+    base_month_start = local_month_start(body.base_month).date()
+    base_start, base_end = month_span(body.base_month)
+    channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
+    maturity = {f"lag{lag}": month_key(body.base_month, lag) <= observed_through for lag in FORECAST_LAGS}
+    empty = {"first_customers": 0, "first_amount": 0.0, "repeat_customers": 0, "repeat_amount": 0.0}
+    if unavailable:
+        return {"base_month": body.base_month, "observed_through": observed_through,
+                "maturity": maturity, "by_project": [],
+                "totals": {"dispatch_customers": 0,
+                           **{f"lag{lag}": {"first_customers": 0, "first_amount": 0} for lag in FORECAST_LAGS}},
+                "warning": "CRM员工ID尚未关联任何渠道"}
+    lag_columns = []
+    for lag in FORECAST_LAGS:
+        landed = f"toStartOfMonth(d.dealt_at) = addMonths(f.cohort_month, {lag})"
+        # first_* and repeat_* are the disjoint halves of that month's first deals, split by the
+        # CRM's deal_type (0 = new diagnosis, 1 = repurchase; a null deal_type reads as new).
+        # So first + repeat is exactly the month's first deals and spec 3.6's
+        # "首次成交预估 + 复购增加金额" adds up without counting anyone twice, while its closing
+        # intent still holds - a customer who already had a purchase history is reported as
+        # repeat, not as new dispatch output.  Reading the body sentence "复购是首次成交之后的
+        # 有效后续成交" as later deal_type=1 deals would make repeat a separate population (that
+        # sum would double count) and needs two deals inside M+1/M+2, leaving almost no samples.
+        # /v1/forecast-cohorts pools the same two buckets, so predictions and actuals match.
+        lag_columns += [
+            f"countIf({landed} AND d.is_repeat = 0) AS lag{lag}_first_customers",
+            f"sumIf(d.amount, {landed} AND d.is_repeat = 0) AS lag{lag}_first_amount",
+            f"countIf({landed} AND d.is_repeat = 1) AS lag{lag}_repeat_customers",
+            f"sumIf(d.amount, {landed} AND d.is_repeat = 1) AS lag{lag}_repeat_amount",
+        ]
+    rows = clickhouse_query(forecast_cohort_sql(body.brand, scoped_filter, deal_filter) + f"""
+SELECT f.project AS project, count() AS dispatch_customers,
+       {", ".join(lag_columns)}
+FROM first_dispatch f
+LEFT JOIN first_deal d ON d.customer_id = f.customer_id AND d.cohort_month = f.cohort_month
+WHERE f.cohort_month = {{base_month_start:Date}}
+GROUP BY f.project
+ORDER BY dispatch_customers DESC, project
+""", parameters={"base_month_start": base_month_start, "scan_end": base_end,
+                 "cutoff_end": month_span(observed_through)[1], "channel_ids": channel_ids}).result_rows
+    by_project, total = [], 0
+    totals = {"dispatch_customers": 0,
+              **{f"lag{lag}": {"first_customers": 0, "first_amount": 0.0} for lag in FORECAST_LAGS}}
+    for row in rows:
+        project = str(row[0] or "未标记项目")
+        dispatched = int(row[1] or 0)
+        total += dispatched
+        entry = {"project": project, "dispatch_customers": dispatched}
+        for index, lag in enumerate(FORECAST_LAGS):
+            offset = 2 + index * 4
+            entry[f"lag{lag}"] = {
+                "first_customers": int(row[offset] or 0),
+                "first_amount": money(row[offset + 1]),
+                "repeat_customers": int(row[offset + 2] or 0),
+                "repeat_amount": money(row[offset + 3]),
+            } if maturity[f"lag{lag}"] else dict(empty)
+        by_project.append(entry)
+        for lag in FORECAST_LAGS:
+            totals[f"lag{lag}"]["first_customers"] += entry[f"lag{lag}"]["first_customers"]
+            totals[f"lag{lag}"]["first_amount"] += entry[f"lag{lag}"]["first_amount"]
+    totals["dispatch_customers"] = total
+    for lag in FORECAST_LAGS:
+        totals[f"lag{lag}"]["first_amount"] = money(totals[f"lag{lag}"]["first_amount"])
+    return {"base_month": body.base_month, "observed_through": observed_through,
+            "maturity": maturity, "by_project": by_project, "totals": totals}

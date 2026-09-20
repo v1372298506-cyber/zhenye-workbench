@@ -11,22 +11,29 @@
  */
 
 import { WorkbenchStore } from '../store';
+import { BacktestGatewayClient, formatSummary, parseBacktestRange, runBacktest } from './backtest-runner';
+import type { BacktestDataSource } from './backtest-runner';
 import { BRAND_TARGET, asSnapshotDocument, channelRowsFrom } from './forecast-view';
 import type { SnapshotDocument, SnapshotTarget } from './forecast-view';
 import { defaultBaseMonth } from './gateway-client';
 import { ForecastSnapshotClient } from './gateway-normalize';
 import { generateAllBrands, generateSnapshot } from './generate';
 import type { GenerateResult, SnapshotWriter } from './generate';
-import { reconcileSnapshot } from './snapshot';
+import { MODEL_VERSION, reconcileSnapshot } from './snapshot';
 import type { SnapshotPayload } from './snapshot';
 import type { ForecastBrand } from './scope';
 
 /** 渠道榜写入快照的条数上限；网关自身上限 20，页面只需要前几名。 */
 export const CHANNEL_LIMIT = 10;
 
-export const usage = () => '用法：node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN]';
+export const usage = () => [
+  '用法：',
+  '  node apps/api/dist/sales-forecast-cli.js [--base-month 2026-06] [--brand ZHENYAN]',
+  '  node apps/api/dist/sales-forecast-cli.js backtest [--from 2025-08] [--to 2026-06] [--brand ZHENYAN]',
+].join('\n');
 
 export type CliOptions = { baseMonth: string; brands: ForecastBrand[] };
+export type BacktestCliOptions = { from: string | null; to: string | null; brands: ForecastBrand[] };
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const BRANDS: ForecastBrand[] = ['ZHENYAN', 'YEMEI'];
@@ -61,6 +68,36 @@ export const parseArgs = (argv: string[]): { ok: true; options: CliOptions } | {
   }
 
   return { ok: true, options: { baseMonth: baseMonth || defaultBaseMonth(), brands: brand ? [brand] : [...BRANDS] } };
+};
+
+/** `backtest` 子命令的参数解析；区间缺省交给 defaultBacktestRange 推导。 */
+export const parseBacktestArgs = (argv: string[]): { ok: true; options: BacktestCliOptions } | { ok: false; error: string } => {
+  let from: string | null = null;
+  let to: string | null = null;
+  let brand: ForecastBrand | null = null;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    const [flag, inline] = token.includes('=') ? [token.slice(0, token.indexOf('=')), token.slice(token.indexOf('=') + 1)] : [token, null];
+    const next = () => inline ?? argv[++index];
+
+    if (flag === '--from' || flag === '--to') {
+      const value = String(next() ?? '').trim();
+      if (!MONTH_PATTERN.test(value)) return { ok: false, error: `月份格式应为 2026-06，收到「${value}」` };
+      if (flag === '--from') from = value; else to = value;
+    } else if (flag === '--brand') {
+      const value = String(next() ?? '').trim().toUpperCase();
+      if (value === 'ALL') return { ok: false, error: '不接受 ALL：两个品牌的历史数据必须分别回测' };
+      if (!BRANDS.includes(value as ForecastBrand)) return { ok: false, error: `品牌只能是 ZHENYAN 或 YEMEI，收到「${value}」` };
+      brand = value as ForecastBrand;
+    } else if (flag === '--help' || flag === '-h') {
+      return { ok: false, error: '' };
+    } else {
+      return { ok: false, error: `未知参数「${token}」` };
+    }
+  }
+
+  return { ok: true, options: { from, to, brands: brand ? [brand] : [...BRANDS] } };
 };
 
 /**
@@ -129,9 +166,91 @@ const reportSummary = (brand: ForecastBrand, baseMonth: string, result: Generate
   if (payload.warnings.length) log(`  数据质量提示 ${payload.warnings.length} 条：${payload.warnings.join('；')}`);
 };
 
-/** CLI 主流程。返回进程退出码：全部品牌成功为 0，任一失败为 1，参数错误为 2。 */
-export const main = async (argv: string[], dependencies?: { store?: WorkbenchStore; client?: ForecastSnapshotClient; log?: (line: string) => void }): Promise<number> => {
+/**
+ * 回测子命令（规格 10.1）。
+ *
+ * 串行执行，逐月打进度：网关只有 3 个并发读槽，回测每月要打 3 次
+ * （预测队列、实际成交、基线用的品牌累计口径），并发只会撞限流。
+ * 输出只到聚合层，不打印任何客户级数据。
+ */
+export const runBacktestCommand = async (
+  argv: string[],
+  dependencies?: { store?: WorkbenchStore; source?: BacktestDataSource; log?: (line: string) => void },
+): Promise<number> => {
   const log = dependencies?.log ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const parsed = parseBacktestArgs(argv);
+  if (!parsed.ok) {
+    if (parsed.error) log(`参数错误：${parsed.error}`);
+    log(usage());
+    return 2;
+  }
+
+  const cutoffMonth = defaultBaseMonth();
+  const range = parseBacktestRange({ from: parsed.options.from ?? undefined, to: parsed.options.to ?? undefined, cutoffMonth });
+  if (!range.ok) {
+    log(`参数错误：${range.error}`);
+    log(usage());
+    return 2;
+  }
+
+  const { brands } = parsed.options;
+  log(`成交预估滚动回测：模型 ${MODEL_VERSION}，品牌 ${brands.join('、')}，基准月 ${range.from} ~ ${range.to}（${range.months.length} 个月，数据截止 ${cutoffMonth}）`);
+  log('预测口径：cohorts(base_month = M, data_cutoff_month = M)，只使用当时已成熟的队列；实际口径：/v1/forecast-actual，且该 lag 必须 mature');
+  log('基线：品牌历史平均派单价值 = 基准月派单客户数 ×（截至该月末的累计成交 ÷ 累计派单客户数）');
+
+  const store = dependencies?.store ?? new WorkbenchStore();
+  const source = dependencies?.source ?? new BacktestGatewayClient();
+  let failures = 0;
+
+  try {
+    const result = await runBacktest({
+      brands,
+      months: range.months,
+      source,
+      log,
+      write: (record) => store.upsertSalesForecastBacktest(record),
+    });
+
+    // 预测取数留下的警示语（例如整月没有成熟样本）单独播报，避免混在进度里被忽略。
+    if (source instanceof BacktestGatewayClient) {
+      const notes = result.timeline.flatMap((item) => source.warningsFor(item.brand, item.baseMonth).map((warning) => `${item.brand} ${item.baseMonth}：${warning}`));
+      for (const note of [...new Set(notes)]) log(`  取数提示 ${note}`);
+    }
+
+    log('');
+    log('汇总（WAPE 越小越好；金额偏差为正表示高估）：');
+    const summary = formatSummary(result.summary);
+    if (summary.length) summary.forEach((line) => log(line));
+    else log('  没有可评分的点：所选区间内没有成熟的队列或没有可用预测');
+
+    if (result.skipped.length) {
+      const reasons = [...new Set(result.skipped.map((item) => item.reason))];
+      log(`跳过 ${result.skipped.length} 个点：${reasons.join('；')}`);
+      for (const item of result.skipped.slice(0, 5)) log(`  · ${item.brand} ${item.baseMonth} lag=${item.lag}：${item.reason}`);
+      if (result.skipped.length > 5) log(`  · 其余 ${result.skipped.length - 5} 条同类跳过未逐条列出`);
+    }
+    if (result.failures.length) {
+      failures += result.failures.length;
+      log(`有 ${result.failures.length} 个基准月取数失败（已跳过，其余月份照常汇总）：`);
+      for (const item of result.failures.slice(0, 5)) log(`  · ${item.brand} ${item.baseMonth}：${item.reason}`);
+      log('  重跑这一段即可补齐：已写入的行按唯一键幂等，不会产生重复或翻倍。');
+    }
+    log(`已写入 SalesForecastBacktest：${result.records.length} 条（按品牌/模型/基准月/目标月/lag 幂等，重跑不会翻倍）`);
+  } catch (error) {
+    failures += 1;
+    log(`回测异常终止：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    await store.disconnect().catch(() => undefined);
+  }
+
+  return failures ? 1 : 0;
+};
+
+/** CLI 主流程。返回进程退出码：全部品牌成功为 0，任一失败为 1，参数错误为 2。 */
+export const main = async (argv: string[], dependencies?: { store?: WorkbenchStore; client?: ForecastSnapshotClient; source?: BacktestDataSource; log?: (line: string) => void }): Promise<number> => {
+  const log = dependencies?.log ?? ((line: string) => process.stdout.write(`${line}\n`));
+  // 子命令：`backtest` 走回测；没有子命令时保持原来的快照生成行为。
+  if (argv[0] === 'backtest') return runBacktestCommand(argv.slice(1), dependencies);
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
     if (parsed.error) log(`参数错误：${parsed.error}`);

@@ -42,6 +42,9 @@ export type ProjectForecast = {
  * 单项目预估（规格 4.1）：
  *   首次成交预估 = 派单客户数 × 首次成交率 × 首次成交客单价
  *   复购增加金额 = 派单客户数 × 复购客户率 × 复购客户平均金额
+ *
+ * **两者必须互斥**（见 totalAmount 处的说明）：参数由网关按 `deal_type` 拆分生成，
+ * 首次成交只含新诊、复购只含复购，相加才是该 lag 的全部成交。
  */
 export const projectForecast = (input: ProjectForecastInput): ProjectForecast => {
   const { firstRate, firstTicket, repeatRate, repeatTicket } = input.params;
@@ -49,7 +52,15 @@ export const projectForecast = (input: ProjectForecastInput): ProjectForecast =>
 
   const firstAmount = firstRate != null && firstTicket != null ? customers * firstRate * firstTicket : null;
   const repeatAmount = repeatRate != null && repeatTicket != null ? customers * repeatRate * repeatTicket : null;
-  // 复购是第二层补充：首次成交缺失时总额无意义；复购缺失时总额退化为首次成交。
+  /*
+   * 含复购总潜力 = 首次成交 + 复购（规格 3.6、4.1）。**这个加法成立的前提是两者互斥**：
+   * 首次成交只数 `deal_type = 0`（新诊），复购只数 `deal_type = 1`，两者相加等于全部成交。
+   * 如果参数来源把复购做成首次成交的**子集**（曾经就是那样），这里会把复购算两次——
+   * 而且总额看上去完全正常，只会偏大一点，从页面上看不出来。
+   * 网关已按 deal_type 改成互斥划分；口径再变时必须回来核对这一处。
+   *
+   * 另有两条退化规则：首次成交缺失时总额无意义（null）；复购缺失时总额退化为首次成交。
+   */
   const totalAmount = firstAmount == null ? null : firstAmount + (repeatAmount ?? 0);
 
   return {

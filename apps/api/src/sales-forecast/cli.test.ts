@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSnapshotWriter, parseArgs } from './cli';
+import { createSnapshotWriter, main, parseArgs, parseBacktestArgs } from './cli';
 import { BRAND_TARGET, teamTarget } from './forecast-view';
 import type { WorkbenchStore } from '../store';
 import type { ForecastSnapshotClient } from './gateway-normalize';
@@ -59,6 +59,51 @@ describe('CLI 参数', () => {
     expect(parseArgs(['--base-month', '26-6']).ok).toBe(false);
     expect(parseArgs(['--brand']).ok).toBe(false);
     expect(parseArgs(['--verbose']).ok).toBe(false);
+  });
+});
+
+describe('backtest 子命令', () => {
+  it('解析区间与品牌，缺省交给默认区间', () => {
+    expect(parseBacktestArgs(['--from', '2025-08', '--to', '2026-06'])).toEqual({ ok: true, options: { from: '2025-08', to: '2026-06', brands: ['ZHENYAN', 'YEMEI'] } });
+    expect(parseBacktestArgs(['--from=2025-08', '--brand', 'yemei'])).toMatchObject({ ok: true, options: { from: '2025-08', to: null, brands: ['YEMEI'] } });
+    expect(parseBacktestArgs([])).toEqual({ ok: true, options: { from: null, to: null, brands: ['ZHENYAN', 'YEMEI'] } });
+  });
+
+  it('拒绝 ALL、非法月份与未知参数', () => {
+    expect(parseBacktestArgs(['--brand', 'ALL']).ok).toBe(false);
+    expect(parseBacktestArgs(['--from', '2025-13']).ok).toBe(false);
+    expect(parseBacktestArgs(['--months', '12']).ok).toBe(false);
+  });
+
+  it('走子命令时逐月回测并把记录写库', async () => {
+    const written: any[] = [];
+    const store = {
+      upsertSalesForecastBacktest: vi.fn(async (input: unknown) => { written.push(input); return undefined; }),
+      disconnect: vi.fn(async () => undefined),
+    } as unknown as WorkbenchStore;
+    const calls: Array<{ baseMonth: string; dataCutoffMonth: string }> = [];
+    const source = {
+      cohorts: async (input: { brand: 'ZHENYAN' | 'YEMEI'; baseMonth: string; dataCutoffMonth: string }) => { calls.push(input); return { base_month: input.baseMonth, data_cutoff_month: input.dataCutoffMonth, base_dispatch: [{ project: '玻尿酸', dispatch_customers: 1000 }], parameters: [{ project: '玻尿酸', lag1: { mature_customers: 30_000, first_customers: 300, first_amount: 6_000_000, repeat_customers: 0, repeat_amount: 0 }, lag2: { mature_customers: 30_000, first_customers: 300, first_amount: 6_000_000, repeat_customers: 0, repeat_amount: 0 } }], totals: { dispatch_customers: 1000 } }; },
+      actual: async () => ({ base_month: '2026-06', maturity: { lag1: true, lag2: true }, by_project: [], totals: { dispatch_customers: 1000, lag1: { first_customers: 10, first_amount: 210_000, repeat_customers: 0, repeat_amount: 0 }, lag2: { first_customers: 10, first_amount: 205_000, repeat_customers: 0, repeat_amount: 0 } } }),
+      brandUnitValue: async () => 100,
+    };
+    const lines: string[] = [];
+    const code = await main(['backtest', '--from', '2026-06', '--to', '2026-06', '--brand', 'ZHENYAN'], { store, source, log: (line) => lines.push(line) });
+    expect(code).toBe(0);
+    expect(calls).toEqual([{ brand: 'ZHENYAN', baseMonth: '2026-06', dataCutoffMonth: '2026-06' }]);
+    expect(written.map((record) => record.lag).sort()).toEqual([0, 1, 2]);
+    expect(lines.join('\n')).toContain('汇总');
+    expect(lines.join('\n')).toContain('已写入 SalesForecastBacktest：3 条');
+    // 只打印聚合值：输出里不应出现任何客户级标识
+    expect(lines.join('\n')).not.toMatch(/customer_id|customerId|客户ID/);
+  });
+
+  it('参数错误时退出码为 2，且不去打网关', async () => {
+    const store = { disconnect: vi.fn(async () => undefined) } as unknown as WorkbenchStore;
+    const lines: string[] = [];
+    const code = await main(['backtest', '--brand', 'ALL'], { store, log: (line) => lines.push(line) });
+    expect(code).toBe(2);
+    expect(lines.join('\n')).toContain('参数错误');
   });
 });
 
