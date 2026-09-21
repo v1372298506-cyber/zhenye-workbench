@@ -65,7 +65,6 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [preview, setPreview] = useState(false);
   const [submittedStatus, setSubmittedStatus] = useState<LibraryResource['status']>();
   const [confirmClose, setConfirmClose] = useState(false);
-  const [confirmPublish, setConfirmPublish] = useState(false);
   const limits = options.limits;
 
   const loadDetail = async (targetId: string, fillLocal: boolean) => {
@@ -228,22 +227,28 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     }
   };
 
-  const saveDraft = async (silent = false) => {
-    if (!id) return false;
+  /** 保存元数据与正文。由“保存草稿”和“直接发布”共用，避免发布过程把加载状态错误显示到另一个按钮上。 */
+  const persistDraft = async () => {
+    if (!id) throw new Error('DRAFT_NOT_FOUND');
+    await patchMeta();
+    if (bodyText !== savedBody) {
+      await uploadBody(bodyText);
+      setSavedBody(bodyText);
+    }
+    await loadDetail(id, false);
+    const trimmed: Meta = { ...meta, title: meta.title.trim(), summary: meta.summary.trim() };
+    setMeta(trimmed);
+    setSnapshot(trimmed);
+    setBodyMissing(false);
+    setBodyReadFailed('');
+  };
+
+  const saveDraft = async () => {
+    if (!id || busy) return false;
     setBusy('save');
     try {
-      await patchMeta();
-      if (bodyText !== savedBody) {
-        await uploadBody(bodyText);
-        setSavedBody(bodyText);
-      }
-      await loadDetail(id, false);
-      const trimmed: Meta = { ...meta, title: meta.title.trim(), summary: meta.summary.trim() };
-      setMeta(trimmed);
-      setSnapshot(trimmed);
-      setBodyMissing(false);
-      setBodyReadFailed('');
-      if (!silent) message.success('草稿已保存（正文保存在私有对象存储，数据库只留索引）');
+      await persistDraft();
+      message.success('草稿已保存（正文保存在私有对象存储，数据库只留索引）');
       onSaved(id);
       return true;
     } catch (error) {
@@ -271,18 +276,16 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     if (!id || busy) return;
     const blocker = submitBlockers();
     if (blocker) { message.warning(blocker); return; }
-    // 总超管的投稿直接发布、不可撤回，先让他确认一次。确认层必须高于编辑抽屉，
-    // 否则两个组件的默认层级相同，抽屉会把确认层盖住，用户会误以为点击没有反应。
-    if (options.publishesDirectly) { setConfirmPublish(true); return; }
     await runSubmit();
   };
 
   const runSubmit = async () => {
-    if (!id) return false;
-    const saved = await saveDraft(true);
-    if (!saved) return false;
+    if (!id || busy) return false;
     setBusy('submit');
     try {
+      // “提交并直接发布”本身就是明确动作，不再额外打开可能被编辑抽屉遮住的二次确认层。
+      // 保存阶段也保持提交按钮加载，用户始终知道当前点击正在处理。
+      await persistDraft();
       const updated = await api<LibraryResource>(`/learning-library/resources/${id}/submit`, { method: 'POST' });
       setSubmittedStatus(updated.status);
       message.success(options.publishesDirectly ? '已直接发布：同事现在就能看到这篇资料' : '已提交审核：通过后才会对同事可见');
@@ -601,29 +604,6 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         </Card>}
       </Spin>}
     </Drawer>
-
-    <Modal
-      open={confirmPublish}
-      zIndex={1200}
-      title="确认直接发布"
-      okText="确认发布"
-      cancelText="再检查一下"
-      okButtonProps={{ danger: true }}
-      confirmLoading={busy === 'submit'}
-      onCancel={() => setConfirmPublish(false)}
-      onOk={() => {
-        if (busy) return;
-        void runSubmit().then((ok) => { if (ok) setConfirmPublish(false); });
-      }}
-    >
-      <Space direction="vertical" size={8}>
-        <Typography.Text>你的投稿不进入审核队列：提交后立即发布，同事马上就能看到。</Typography.Text>
-        <Typography.Text type="secondary">发布范围：{brandScope ? scopeLabelForViewer(brandScope, data.user) : '未确定'}。</Typography.Text>
-        {delegated && <Typography.Text type="warning">这篇稿件由 {authorLabel} 发布，你正在代管修改，发布会直接替换线上内容。</Typography.Text>}
-        {detail?.status === 'PUBLISHED' && <Typography.Text type="secondary">当前已发布版本会被这次提交的内容替换，旧版本保留在审计记录里。</Typography.Text>}
-        <Typography.Text type="secondary">发布后如需调整，可以再次编辑并提交，新的改动同样会直接生效。</Typography.Text>
-      </Space>
-    </Modal>
 
     <Modal
       open={confirmClose}
