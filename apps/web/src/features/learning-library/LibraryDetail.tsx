@@ -59,9 +59,9 @@ export function LibraryBodyView({ bodyUrl, onReauthorize }: { bodyUrl: string | 
 }
 
 /** 媒体区：封面、图片、视频。视频不自动播放，图片可放大；读不到地址时说明原因而不是留空白。 */
-export function LibraryMediaGallery({ coverUrl, media, form, onReauthorize }: { coverUrl: string | null; media: LibraryMediaItem[]; form: LibraryResource['form']; onReauthorize: () => void }) {
+export function LibraryMediaGallery({ coverUrl, media, form, onReauthorize, mode = 'ALL' }: { coverUrl: string | null; media: LibraryMediaItem[]; form: LibraryResource['form']; onReauthorize: () => void; mode?: 'ALL' | 'VIDEO_ONLY' }) {
   // 无权读取时服务端会把 url 置空，所以「可读」是分类的前提；读不到的条目不猜测类型，统一按序号提示。
-  const images = media.filter((item) => item.url && (item.mimeType?.startsWith('image/') || (!item.mimeType && !item.url.includes('.mp4'))));
+  const images = mode === 'VIDEO_ONLY' ? [] : media.filter((item) => item.url && (item.mimeType?.startsWith('image/') || (!item.mimeType && !item.url.includes('.mp4'))));
   const videos = media.filter((item) => item.url && (item.mimeType?.startsWith('video/') || item.url.includes('.mp4')));
   const unavailable = media.filter((item) => !item.url);
   const cover = signedUrl(coverUrl);
@@ -75,7 +75,7 @@ export function LibraryMediaGallery({ coverUrl, media, form, onReauthorize }: { 
       description={<Space direction="vertical" size={8}><span>这篇稿件的形式是「{formLabels[form]}」，但当前没有可用的图片或视频地址：可能媒体的上传授权已过期，或你对该稿件没有读取权限。</span><Button size="small" icon={<ReloadOutlined />} onClick={onReauthorize}>重新获取授权</Button></Space>}
     />}
 
-    {cover && <div className="library-media-cover">
+    {mode === 'ALL' && cover && <div className="library-media-cover">
       <Typography.Text type="secondary">封面</Typography.Text>
       <Image src={cover} alt="稿件封面" className="library-cover-preview" preview={{ mask: '点击放大' }} />
     </div>}
@@ -239,8 +239,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   const isAdminViewer = data.user?.role === 'SUPER_ADMIN' || data.user?.role === 'ZHENYAN_ADMIN' || data.user?.role === 'YEMEI_ADMIN';
   // 面向组长、组员的学习以吸收内容为第一目标：视频与正文同时可见；超管仍保留完整的管理阅读顺序。
   const useVideoStudyLayout = !showReviewerOnly && !isAdminViewer && detail.form === 'VIDEO';
-  return <div className={`library-detail ${showReviewerOnly ? 'library-detail-review' : 'library-detail-reader'}`}>
-    <header className="library-detail-head">
+  const detailHeader = <header className="library-detail-head">
       <Space wrap size={6}>
         <Tag color="purple">{categoryLabels[detail.category]}</Tag>
         <Tag>{formLabels[detail.form]}</Tag>
@@ -253,8 +252,9 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         投稿人：{memberName(data.members, detail.authorId, data.user?.id)} · 团队：{teamLabel(data.teams, data.members.find((member) => member.id === detail.authorId)?.teamId, data.user)}
         {detail.publishedAt ? ` · 发布于 ${formatDateLabel(detail.publishedAt)}` : ' · 尚未发布'} · 最后更新 {formatDateTime(detail.updatedAt)}
       </Typography.Text>
-    </header>
+    </header>;
 
+  const detailNotices = <>
     {detail.status === 'CHANGES_REQUESTED' && <Alert
       type="error"
       showIcon
@@ -266,39 +266,16 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
     {detail.status === 'DRAFT' && <Alert type="info" showIcon message="这是尚未提交的草稿" description="草稿只有你本人可见，提交审核后会进入超管的待审队列。" />}
 
     <SensitiveNotice hints={detail.sensitiveHints} />
+  </>;
 
-    <Card className="panel library-summary-card">
+  const detailSummary = <Card className="panel library-summary-card">
       <Typography.Text type="secondary">这篇能解决什么问题</Typography.Text>
       <p>{detail.summary || '作者没有填写摘要。'}</p>
       {detail.tags.length > 0 && <div className="library-detail-tags">{detail.tags.map((tag) => <Tag key={tag}>#{tag}</Tag>)}</div>}
       {detail.category === 'DAILY_LEAD_TOP' && <Alert className="library-statistic" type="info" showIcon message={`统计日期：${detail.statisticDate ?? '未填写'}`} description="每日客资 TOP 分享是经核验的经验文章，不是实时 CRM 榜单；请勿把它当作实时排名引用。" />}
-    </Card>
+    </Card>;
 
-    {useVideoStudyLayout ? <section className="library-video-study-layout">
-      <Card className="panel library-video-study-body" title="正文与学习要点">
-        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
-      </Card>
-      <Card className="panel library-video-study-player" title="视频学习">
-        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
-      </Card>
-    </section> : <>
-      <Card className="panel" title="正文">
-        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
-      </Card>
-
-      <Card className="panel" title="图片与视频">
-        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
-      </Card>
-    </>}
-
-    {showReviewerOnly && <Descriptions className="library-detail-facts" size="small" column={2} items={[
-      { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
-      { key: 'scope', label: '发布范围', children: scopeLabelForViewer(detail.brandScope, data.user) },
-      { key: 'updated', label: '最近提交 / 更新', children: formatDateTime(detail.updatedAt) },
-      { key: 'submitted', label: '发布时间', children: detail.publishedAt ? formatDateTime(detail.publishedAt) : '尚未发布' },
-    ]} />}
-
-    {!showReviewerOnly && <div className="library-detail-actions">
+  const readerActions = !showReviewerOnly && <div className="library-detail-actions">
       <Space wrap>
         <Button type={detail.favorited ? 'default' : 'primary'} loading={favoritePending} icon={detail.favorited ? <StarFilled /> : <StarOutlined />} onClick={() => void toggleFavorite()}>
           {detail.favorited ? '已收藏（点击取消）' : '收藏到我的书签'}
@@ -320,7 +297,40 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         </Tooltip>}
         {detail.canArchive && <Button danger onClick={() => setArchiveOpen(true)}>归档</Button>}
       </Space>
-    </div>}
+    </div>;
+
+  return <div className={`library-detail ${showReviewerOnly ? 'library-detail-review' : 'library-detail-reader'} ${useVideoStudyLayout ? 'library-video-study-full' : ''}`}>
+    {useVideoStudyLayout ? <section className="library-video-study-layout">
+      <aside className="library-video-study-copy">
+        {detailHeader}
+        {detailNotices}
+        {detailSummary}
+        <Card className="panel library-video-study-body" title="正文与学习要点">
+          <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+        </Card>
+        {readerActions}
+      </aside>
+      <section className="library-video-study-stage" aria-label="视频学习播放器">
+        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} mode="VIDEO_ONLY" />
+      </section>
+    </section> : <>
+      {detailHeader}
+      {detailNotices}
+      <>{detailSummary}</>
+      <Card className="panel" title="正文">
+        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+      </Card>
+      <Card className="panel" title="图片与视频">
+        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
+      </Card>
+      {showReviewerOnly && <Descriptions className="library-detail-facts" size="small" column={2} items={[
+        { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
+        { key: 'scope', label: '发布范围', children: scopeLabelForViewer(detail.brandScope, data.user) },
+        { key: 'updated', label: '最近提交 / 更新', children: formatDateTime(detail.updatedAt) },
+        { key: 'submitted', label: '发布时间', children: detail.publishedAt ? formatDateTime(detail.publishedAt) : '尚未发布' },
+      ]} />}
+      {readerActions}
+    </>}
 
     {detail.canHardDelete && <div className="library-danger-zone">
       <div>

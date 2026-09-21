@@ -95,7 +95,18 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
   const [visitedTabs, setVisitedTabs] = useState<string[]>(['BROWSE']);
   const [refreshToken, setRefreshToken] = useState(0);
   const [detailId, setDetailId] = useState<string>();
+  const [videoStudyFullscreen, setVideoStudyFullscreen] = useState(false);
   const [editor, setEditor] = useState<{ resourceId?: string }>();
+
+  const openDetail = (id: string) => {
+    setVideoStudyFullscreen(false);
+    setDetailId(id);
+  };
+
+  const closeDetail = () => {
+    setVideoStudyFullscreen(false);
+    setDetailId(undefined);
+  };
 
   const switchTab = (key: string) => {
     setActiveTab(key);
@@ -122,7 +133,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
       message.warning('当前账号没有可投稿范围，请联系管理员核对团队归属后再投稿。');
       return;
     }
-    setDetailId(undefined);
+    closeDetail();
     setEditor({ resourceId });
   };
 
@@ -165,12 +176,12 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         {
           key: 'BROWSE',
           label: '浏览',
-          children: visitedTabs.includes('BROWSE') ? <LibraryBrowse data={data} options={options} refreshToken={refreshToken} onOpen={setDetailId} /> : null,
+          children: visitedTabs.includes('BROWSE') ? <LibraryBrowse data={data} options={options} refreshToken={refreshToken} onOpen={openDetail} /> : null,
         },
         {
           key: 'MINE',
           label: '我的投稿',
-          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} options={options} refreshToken={refreshToken} onOpen={setDetailId} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
+          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} options={options} refreshToken={refreshToken} onOpen={openDetail} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
         },
         ...(options.canReview ? [{
           key: 'REVIEW',
@@ -182,9 +193,9 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
 
     <Drawer
       open={!!detailId}
-      onClose={() => setDetailId(undefined)}
-      rootClassName="library-detail-drawer"
-      width="min(86vw, 1360px)"
+      onClose={closeDetail}
+      rootClassName={`library-detail-drawer${videoStudyFullscreen ? ' library-video-study-drawer' : ''}`}
+      width={videoStudyFullscreen ? '100vw' : 'min(86vw, 1360px)'}
       title="资料详情"
     >
       {detailId && <LibraryDetail
@@ -193,7 +204,11 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         options={options}
         onEdit={(id) => openEditor(id)}
         onChanged={bumpRefresh}
-        onDeleted={() => { setDetailId(undefined); bumpRefresh(); }}
+        onLoaded={(resource) => {
+          const isAdmin = data.user?.role === 'SUPER_ADMIN' || data.user?.role === 'ZHENYAN_ADMIN' || data.user?.role === 'YEMEI_ADMIN';
+          setVideoStudyFullscreen(!isAdmin && resource.form === 'VIDEO');
+        }}
+        onDeleted={() => { closeDetail(); bumpRefresh(); }}
       />}
     </Drawer>
 
@@ -204,7 +219,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
       open
       onClose={() => setEditor(undefined)}
       onSaved={() => bumpRefresh()}
-      onOpenDetail={(id) => { setEditor(undefined); setDetailId(id); }}
+      onOpenDetail={(id) => { setEditor(undefined); openDetail(id); }}
     />}
   </div>;
 }
