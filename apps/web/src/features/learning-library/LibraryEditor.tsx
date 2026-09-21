@@ -373,8 +373,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       if (!videoMimeTypes.includes(file.type)) { showActionIssue('视频仅支持 MP4（H.264）；若无法在线预览，请转码后重传。'); return; }
       if (file.size > limits.maxVideoBytes) { showActionIssue(`视频不能超过 ${formatBytes(limits.maxVideoBytes)}，请压缩或剪短后重传。`); return; }
     }
+    // 时长只用于展示，不再拦截：培训视频经常超过 1 小时。
     const durationMs = kind === 'VIDEO' ? await probeVideoDurationMs(file) : null;
-    if (durationMs && durationMs > limits.maxVideoMs) { showActionIssue(`视频时长 ${formatDuration(durationMs)} 超过上限 ${formatDuration(limits.maxVideoMs)}，请剪短后重传。`); return; }
     setActionIssue('');
     const task: UploadTask = { key: `${kind}-${Date.now()}-${file.name}`, name: file.name, kind, file, durationMs, status: 'UPLOADING' };
     setUploads((list) => [...list, task]);
@@ -600,7 +600,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
             message="上传前请先确认限额"
             description={<ul>
               <li>单篇最多 {limits.maxImages} 张图片，每张不超过 {formatBytes(limits.maxImageBytes)}，仅支持 JPG / PNG / WebP。</li>
-              <li>视频最多 {limits.maxVideos} 个，仅支持 MP4（H.264），不超过 {formatBytes(limits.maxVideoBytes)}、{formatDuration(limits.maxVideoMs)}。</li>
+              <li>视频最多 {limits.maxVideos} 个，仅支持 MP4（H.264），不超过 {formatBytes(limits.maxVideoBytes)}，时长不限。</li>
               <li>正文建议不超过 {limits.maxTextChars} 字；文件走浏览器直传私有 OSS，工作台不中转媒体。</li>
               <li>已上传的媒体第一版不支持删除，请确认后再上传。</li>
             </ul>}

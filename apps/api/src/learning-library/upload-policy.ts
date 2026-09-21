@@ -8,13 +8,14 @@ const positiveInt = (value: string | undefined, fallback: number) => {
 /**
  * 第一版上传限额。做成配置而不是写死在页面里，便于按实际带宽和成本调整。
  * 超限必须在上传前说明，不能传到一半才无声失败。
+ *
+ * 注意：视频时长不设上限（培训视频经常超过 1 小时）。正文/图片的上限仍然保留。
  */
 export const uploadLimits = {
   maxImages: positiveInt(process.env.LEARNING_LIBRARY_MAX_IMAGES, 12),
   maxImageBytes: positiveInt(process.env.LEARNING_LIBRARY_MAX_IMAGE_BYTES, 10 * 1024 * 1024),
   maxVideos: positiveInt(process.env.LEARNING_LIBRARY_MAX_VIDEOS, 1),
   maxVideoBytes: positiveInt(process.env.LEARNING_LIBRARY_MAX_VIDEO_BYTES, 300 * 1024 * 1024),
-  maxVideoMs: positiveInt(process.env.LEARNING_LIBRARY_MAX_VIDEO_MS, 15 * 60 * 1000),
   maxTextChars: positiveInt(process.env.LEARNING_LIBRARY_MAX_TEXT_CHARS, 30_000),
 };
 
@@ -41,7 +42,7 @@ export const validateUploadIntent = (intent: UploadIntent): string | null => {
     if (intent.existingVideos >= uploadLimits.maxVideos) return 'VIDEO_LIMIT_REACHED';
     if (!videoMimeTypes.includes(intent.mimeType)) return 'UNSUPPORTED_VIDEO_TYPE';
     if (intent.sizeBytes > uploadLimits.maxVideoBytes) return 'VIDEO_TOO_LARGE';
-    if (intent.durationMs != null && intent.durationMs > uploadLimits.maxVideoMs) return 'VIDEO_TOO_LONG';
+    // 视频时长不再校验：培训视频动辄超过 1 小时，按时长拦人只会逼着剪碎内容。
     return null;
   }
   if (intent.kind === 'IMAGE' || intent.kind === 'COVER') {

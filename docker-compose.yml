@@ -44,6 +44,13 @@ services:
       # 学习库存储。compose 只把这里显式列出的变量传进容器，
       # 漏掉一项就会出现「.env 里写了但容器读不到」的静默失效。
       LEARNING_LIBRARY_STORAGE: ${LEARNING_LIBRARY_STORAGE:-local}
+      # 上传限额。留空则用代码内默认值（代码里的 positiveInt 会把空字符串当未设置）。
+      # 这几项必须逐个列出：.env 文件本身不进容器，只有在这里出现的变量才过得去。
+      LEARNING_LIBRARY_MAX_IMAGES: ${LEARNING_LIBRARY_MAX_IMAGES:-}
+      LEARNING_LIBRARY_MAX_IMAGE_BYTES: ${LEARNING_LIBRARY_MAX_IMAGE_BYTES:-}
+      LEARNING_LIBRARY_MAX_VIDEOS: ${LEARNING_LIBRARY_MAX_VIDEOS:-}
+      LEARNING_LIBRARY_MAX_VIDEO_BYTES: ${LEARNING_LIBRARY_MAX_VIDEO_BYTES:-}
+      LEARNING_LIBRARY_MAX_TEXT_CHARS: ${LEARNING_LIBRARY_MAX_TEXT_CHARS:-}
       OSS_REGION: ${OSS_REGION:-}
       OSS_BUCKET: ${OSS_BUCKET:-}
       OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}

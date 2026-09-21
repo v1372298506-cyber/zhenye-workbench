@@ -35,11 +35,12 @@ describe('上传意图校验', () => {
     expect(validateUploadIntent(intent({ form: 'VIDEO', kind: 'VIDEO', mimeType: 'video/webm' }))).toBe('UNSUPPORTED_VIDEO_TYPE');
   });
 
-  it('视频只允许一个，且限制时长与体积', () => {
+  it('视频只允许一个，且限制体积，但不限制时长', () => {
     const video = { form: 'VIDEO' as const, kind: 'VIDEO' as const, mimeType: 'video/mp4', existingImages: 0 };
     expect(validateUploadIntent({ ...video, sizeBytes: 1024, existingVideos: 1 })).toBe('VIDEO_LIMIT_REACHED');
     expect(validateUploadIntent({ ...video, sizeBytes: uploadLimits.maxVideoBytes + 1, existingVideos: 0 })).toBe('VIDEO_TOO_LARGE');
-    expect(validateUploadIntent({ ...video, sizeBytes: 1024, existingVideos: 0, durationMs: uploadLimits.maxVideoMs + 1 })).toBe('VIDEO_TOO_LONG');
+    // 4 小时的培训视频也必须放行：时长不设上限
+    expect(validateUploadIntent({ ...video, sizeBytes: 1024, existingVideos: 0, durationMs: 4 * 60 * 60 * 1000 })).toBeNull();
     expect(validateUploadIntent({ ...video, sizeBytes: 1024, existingVideos: 0 })).toBeNull();
   });
 
