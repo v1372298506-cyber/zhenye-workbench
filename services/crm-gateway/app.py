@@ -25,10 +25,13 @@ CRM_READ_SLOTS = BoundedSemaphore(3)
 
 @app.middleware("http")
 async def limit_crm_read_burst(request, call_next):
+    # 读 ClickHouse 的端点必须逐个登记在这里。按路径白名单判断而不是按前缀，
+    # 是为了避免新端点被前缀规则意外放进保护范围外——漏登记会直接绕过 3 并发槽，
+    # 全历史扫描类端点（如 forecast-lifetime）漏登记尤其危险。
     if request.url.path not in {
         "/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees",
         "/v1/forecast-cohorts", "/v1/forecast-pool", "/v1/forecast-channels", "/v1/forecast-cities",
-        "/v1/forecast-actual",
+        "/v1/forecast-actual", "/v1/forecast-lifetime",
     }:
         return await call_next(request)
     acquired = await asyncio.to_thread(CRM_READ_SLOTS.acquire, True, 12)
@@ -106,6 +109,18 @@ class ForecastActualQuery(BaseModel):
     brand: str = "ZHENYAN"
     base_month: str
     crm_employee_ids: list[str] = []
+
+
+class ForecastLifetimeQuery(BaseModel):
+    """全周期项目产值：不按预测月拆分，只回答「派到某个项目的人最终值多少钱」。
+
+    与 forecast-cohorts 的区别：cohorts 按 lag 拆出第 1、2 月的成交率与客单价，
+    供正向预测使用；lifetime 把每个客户的**全部**成交额合起来算人均产值，
+    供「该派哪些项目」的决策地图使用。两者口径不同，不可互相替代。
+    """
+    brand: str = "ZHENYAN"
+    crm_employee_ids: list[str] = []
+    data_cutoff_month: str | None = None
 
 
 def authorize(value: str | None):
@@ -620,6 +635,66 @@ first_deal AS (
 )
 """
 
+# 全周期项目产值。与 FORECAST_COHORT_COMMON 的两处关键差异：
+#
+# 1. first_dispatch 不按 cohort_month 分组：一个客户只有一个「首次派单项目」，
+#    客户因此在项目之间互斥，各项目客户数之和等于实际派单客户总数，不重复计数。
+# 2. 成交额用客户全部有效成交的合计，不拆 lag、不区分首购复购 —— 这里要回答的是
+#    「这个人最终值多少钱」，而不是「第几个月成交」。
+#
+# 注意不要在这个口径下按「被派到过」分组客户：一个客户被派到多个项目时，
+# 其成交额会在多个项目各记一次，实测会让总额虚增约 35%（帧颜 4,335 万被算成 5,860 万）。
+FORECAST_LIFETIME_COMMON = """
+WITH brand_channels AS (
+    SELECT id FROM ods.channel WHERE del_flag = 0 AND __BRAND__
+),
+scoped AS (
+    SELECT c.id AS customer_id
+    FROM ods.customer c
+    WHERE c.tenant_id = 1 AND c.del_flag = 0
+      AND c.channel_id IN (SELECT id FROM brand_channels)__SCOPED_FILTER__
+),
+cohort_dispatch AS (
+    SELECT d.customer_id AS customer_id, d.id AS dispatch_id, d.create_time AS dispatch_time,
+           di.id AS item_id,
+           if(di.data_type = 0, p.project_name,
+              if(di.data_type = 1, pt.type_name, '未标记项目')) AS project
+    FROM ods.customer_dispatch d
+    INNER JOIN scoped s ON s.customer_id = d.customer_id
+    LEFT JOIN ods.dispatch_item di
+           ON di.dispatch_id = d.id AND di.tenant_id = 1 AND di.del_flag = 0
+    LEFT JOIN ods.project p
+           ON di.data_type = 0 AND di.data_id = p.id AND p.tenant_id = 1 AND p.del_flag = 0
+    LEFT JOIN ods.project_type pt
+           ON di.data_type = 1 AND di.data_id = pt.id AND pt.tenant_id = 1 AND pt.del_flag = 0
+    WHERE d.tenant_id = 1 AND d.del_flag = 0
+      AND d.create_time <= {cutoff_end:DateTime}
+),
+first_dispatch AS (
+    SELECT customer_id,
+           min(dispatch_time) AS dispatched_at,
+           argMin(project, tuple(dispatch_time, dispatch_id, item_id)) AS project
+    FROM cohort_dispatch
+    GROUP BY customer_id
+),
+valid_deals AS (
+    SELECT de.customer_id AS customer_id, toFloat64(de.amount) AS amount
+    FROM ods.customer_deal de
+    INNER JOIN ods.customer dc ON dc.id = de.customer_id
+    WHERE de.tenant_id = 1 AND de.del_flag = 0
+      AND de.deal_status != 2 AND de.transaction_type != 0
+      AND de.amount > 0
+      AND dc.tenant_id = 1 AND dc.del_flag = 0 AND dc.customer_type != 6
+      AND dc.channel_id IN (SELECT id FROM brand_channels)__DEAL_FILTER__
+      AND de.create_time <= {cutoff_end:DateTime}
+),
+customer_deal AS (
+    SELECT customer_id, sum(amount) AS amount, count() AS orders
+    FROM valid_deals
+    GROUP BY customer_id
+)
+"""
+
 
 def forecast_cohort_sql(brand: str, scoped_filter: str, deal_filter: str):
     return (FORECAST_COHORT_COMMON
@@ -801,6 +876,51 @@ ORDER BY base_dispatch_customers DESC, project
                        "projects_total": len(base_dispatch),
                        "projects_with_usable_lag1": usable[1],
                        "projects_with_usable_lag2": usable[2]}}
+
+
+@app.post("/v1/forecast-lifetime")
+def forecast_lifetime(body: ForecastLifetimeQuery, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    brand_condition(body.brand)
+    cutoff_month = resolve_cutoff_month(body.data_cutoff_month)
+    cutoff_end = month_span(cutoff_month)[1]
+    channel_ids, scoped_filter, deal_filter, unavailable = forecast_scope(body.crm_employee_ids)
+    empty_totals = {"dispatch_customers": 0, "converted_customers": 0, "amount": 0.0}
+    if unavailable:
+        return {"data_cutoff_month": cutoff_month, "projects": [], "totals": empty_totals,
+                "warning": "CRM员工ID尚未关联任何渠道"}
+    sql = (FORECAST_LIFETIME_COMMON
+           .replace("__BRAND__", brand_condition(body.brand))
+           .replace("__SCOPED_FILTER__", scoped_filter)
+           .replace("__DEAL_FILTER__", deal_filter))
+    rows = clickhouse_query(sql + """
+SELECT f.project AS project,
+       count() AS dispatch_customers,
+       countIf(coalesce(d.amount, 0) > 0) AS converted_customers,
+       sum(coalesce(d.amount, 0)) AS amount
+FROM first_dispatch f
+LEFT JOIN customer_deal d ON d.customer_id = f.customer_id
+GROUP BY f.project
+ORDER BY amount DESC
+""", parameters={"cutoff_end": cutoff_end, "channel_ids": channel_ids}).result_rows
+    projects = []
+    for project, customers, converted, amount in rows:
+        customers, converted = int(customers or 0), int(converted or 0)
+        total = money(amount)
+        projects.append({
+            "project": str(project),
+            "dispatch_customers": customers,
+            "converted_customers": converted,
+            "conversion_rate": round(converted / customers, 6) if customers else None,
+            "amount": total,
+            # 人均产值是本端点的核心输出：把全周期成交额摊到每个派单客户头上。
+            # 分母为 0 时给 None 而不是 0，避免页面把「没有样本」读成「一分钱不值」。
+            "per_capita": round(total / customers, 2) if customers else None,
+        })
+    return {"data_cutoff_month": cutoff_month, "projects": projects,
+            "totals": {"dispatch_customers": sum(item["dispatch_customers"] for item in projects),
+                       "converted_customers": sum(item["converted_customers"] for item in projects),
+                       "amount": money(sum(item["amount"] for item in projects))}}
 
 
 @app.post("/v1/forecast-pool")
