@@ -4,7 +4,7 @@ import { CloseCircleOutlined, ReloadOutlined, SearchOutlined, StarFilled } from 
 import { api } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource, LibraryResourceDetail } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { categoryLabels, formLabels, formatDateLabel, libraryErrorText, scopeColors, scopeLabels, signedUrl, statusColors, statusLabels, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateLabel, libraryErrorText, scopeColors, scopeLabelForViewer, signedUrl, statusColors, statusLabels, type LibraryWorkspaceData } from './library-shared';
 import { LibraryCollections } from './LibraryCollections';
 import './learning-library.css';
 
@@ -114,7 +114,7 @@ export function LibraryCard({ item, onOpen, footnote, author }: { item: LibraryR
       <div className="library-card-tags">
         <Tag color="purple">{categoryLabels[item.category]}</Tag>
         <Tag>{formLabels[item.form]}</Tag>
-        <Tag color={scopeColors[item.brandScope]}>{scopeLabels[item.brandScope]}</Tag>
+        <Tag color={scopeColors[item.brandScope]}>{scopeLabelForViewer(item.brandScope)}</Tag>
         {item.status !== 'PUBLISHED' && <Tag color={statusColors[item.status]}>{statusLabels[item.status]}</Tag>}
         {item.favorited && <Tag icon={<StarFilled />} color="gold">已收藏</Tag>}
       </div>
@@ -218,7 +218,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
           />
           <Select
             allowClear
-            placeholder="品牌范围"
+            placeholder="资料范围"
             style={{ width: 160 }}
             value={filters.scope}
             options={options.scopes.map((item) => ({ value: item.code, label: item.label }))}

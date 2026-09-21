@@ -17,7 +17,10 @@ export const categoryLabels: Record<LibraryCategory, string> = {
 
 export const formLabels: Record<LibraryForm, string> = { TEXT: '纯文字', IMAGE_TEXT: '图文', VIDEO: '视频' };
 
+/** 只有总超管能看到品牌实名；其余账号只知道「本品牌 / 共享资料」。 */
 export const scopeLabels: Record<LibraryBrandScope, string> = { ZHENYAN: '帧颜专属', YEMEI: '野美专属', SHARED: '两品牌通用' };
+export const scopeLabelForViewer = (scope: LibraryBrandScope, viewer?: User) =>
+  viewer?.role === 'SUPER_ADMIN' ? scopeLabels[scope] : scope === 'SHARED' ? '共享资料' : '本品牌资料';
 
 export const statusLabels: Record<LibraryStatus, string> = {
   DRAFT: '草稿',
@@ -37,24 +40,9 @@ export const statusColors: Record<LibraryStatus, string> = {
 
 export const scopeColors: Record<LibraryBrandScope, string> = { ZHENYAN: 'purple', YEMEI: 'magenta', SHARED: 'blue' };
 
-/** 审核记录里的状态是服务端下发的字符串，取值前统一兜底，避免出现 undefined。 */
+/** 状态是服务端下发的字符串，取值前统一兜底，避免出现 undefined。 */
 export const statusLabel = (code: string | null | undefined) => statusLabels[code as LibraryStatus] ?? code ?? '—';
 export const statusColor = (code: string | null | undefined) => statusColors[code as LibraryStatus] ?? 'default';
-
-/** 审核与操作记录的动作码 → 中文。 */
-export const auditActionLabels: Record<string, string> = {
-  LIBRARY_RESOURCE_CREATE: '创建草稿',
-  LIBRARY_RESOURCE_UPDATE: '更新稿件信息',
-  LIBRARY_UPLOAD_TICKET: '申请上传授权',
-  LIBRARY_UPLOAD_COMPLETE: '完成上传',
-  LIBRARY_SUBMIT: '提交审核',
-  LIBRARY_PUBLISH: '审核通过并发布',
-  LIBRARY_REQUEST_CHANGES: '退回修改',
-  LIBRARY_ARCHIVE: '归档',
-  LIBRARY_SHARED_PROPOSED: '提出转为两品牌通用',
-  LIBRARY_REVISION_CREATE: '开启待审新版本',
-  LIBRARY_HARD_DELETE: '彻底删除',
-};
 
 export const sensitiveHintLabels: Record<string, string> = {
   PHONE_NUMBER: '手机号',
@@ -78,12 +66,12 @@ export const sensitiveHintText = (hints: string[]) =>
  * 因此这里按仓库既有风格把错误码翻成能给用户看的提示。
  */
 const errorMessages: Record<string, string> = {
-  NO_BRAND_SCOPE: '缺少有效团队归属，无法投稿：请联系管理员核对你所属的团队与品牌。',
+  NO_BRAND_SCOPE: '缺少有效团队归属，无法投稿：请联系管理员核对你的团队归属。',
   FORBIDDEN: '当前账号没有学习库权限，请联系超管开通 LEARNING 权限。',
-  NOT_FOUND: '这篇资料不存在，或它属于另一个品牌（品牌隔离），你无法查看。',
+  NOT_FOUND: '这篇资料不存在，或当前账号无权查看。',
   INVALID_CATEGORY: '业务分类不在允许范围内，请重新选择四类分类之一。',
   INVALID_FORM: '内容形式不正确，请重新选择纯文字 / 图文 / 视频。',
-  INVALID_BRAND_SCOPE: '发布范围只能是帧颜专属、野美专属或两品牌通用。',
+  INVALID_BRAND_SCOPE: '发布范围不正确，请刷新后重试。',
   TITLE_REQUIRED: '请填写标题，标题会出现在卡片和搜索结果里。',
   SUMMARY_REQUIRED: '请用一句话写清「这篇能解决什么问题」，它是卡片首屏摘要。',
   BODY_REQUIRED: '正文还没有上传成功，请先在正文框填写内容并保存。',
@@ -116,7 +104,7 @@ const errorMessages: Record<string, string> = {
   DELETE_CONFIRM_REQUIRED: '彻底删除必须二次确认（需要输入稿件标题）；确认前不会删除任何内容。',
   INVALID_STATUS_TRANSITION: '当前状态不允许这一步操作，请刷新后查看最新状态。',
   REVIEW_REASON_REQUIRED: '退回必须写明原因，否则投稿人不知道要改什么。',
-  SHARED_REQUIRES_GLOBAL_ADMIN: '转为两品牌通用只能由总超管终审发布，品牌超管可以提出但无法自行发布。',
+  SHARED_REQUIRES_GLOBAL_ADMIN: '共享发布只能由总超管处理。',
   COLLECTION_TITLE_REQUIRED: '请填写合集名称。',
   INVALID_COLLECTION_RESOURCE: '合集只能收录当前范围内已发布的资料，请重新选择。',
   INVALID_COLLECTION_COVER: '请选择一篇已收录且含封面的资料作为合集封面。',
@@ -133,7 +121,7 @@ export const libraryErrorText = (error: unknown, fallback = '操作没有成功�
 /** 详情读取失败时的原因，避免出现空白页。 */
 export const libraryDetailErrorText = (error: unknown) => {
   const code = error instanceof Error ? error.message : '';
-  if (code === 'NOT_FOUND') return '这篇资料不存在，或它属于另一个品牌（品牌隔离），当前账号无法查看。';
+  if (code === 'NOT_FOUND') return '这篇资料不存在，或当前账号无权查看。';
   return libraryErrorText(error, '资料暂时无法读取，请稍后重试。');
 };
 
@@ -149,10 +137,10 @@ export const memberNameOrId = (members: User[], userId: string | null | undefine
   return members.find((member) => member.id === userId)?.name ?? userId;
 };
 
-export const teamLabel = (teams: Team[], teamId: string | null | undefined) => {
+export const teamLabel = (teams: Team[], teamId: string | null | undefined, viewer?: User) => {
   if (!teamId) return '未分配团队';
   const team = teams.find((item) => item.id === teamId);
-  return team ? `${team.name}（${team.brand === 'YEMEI' ? '野美' : '帧颜'}）` : '未分配团队';
+  return team ? (viewer?.role === 'SUPER_ADMIN' ? `${team.name}（${team.brand === 'YEMEI' ? '野美' : '帧颜'}）` : team.name) : '未分配团队';
 };
 
 export const formatDateLabel = (value: string | null | undefined, empty = '尚未发布') =>

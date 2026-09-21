@@ -24,31 +24,31 @@ export function ForecastTeamPanel({ comparison, level }: { comparison?: Forecast
       showIcon
       message="团队视角的可见范围"
       description={<Space direction="vertical" size={2}>
-        <span>组长可以看同品牌其他团队的聚合值，看不到其他团队的成员明细与个人 CRM 数据。</span>
+        <span>组长只能看到授权范围内其他团队的聚合值，看不到成员明细与个人 CRM 数据。</span>
         <span>{comparison.note}</span>
       </Space>}
     />
 
     <Row gutter={[16, 16]}>
       <Col xs={24} xl={10}>
-        <Card className="panel" title={`品牌汇总 · ${comparison.brand === 'YEMEI' ? '野美' : '帧颜'}`}>
+        <Card className="panel" title="当前范围汇总">
           {!aggregate
-            ? <Typography.Text type="secondary">该品牌还没有可用的成功快照，团队对比暂无数据。</Typography.Text>
+            ? <Typography.Text type="secondary">当前范围还没有可用的成功快照，团队对比暂无数据。</Typography.Text>
             : <>
               <Descriptions size="small" column={1} className="forecast-team-detail" items={[
                 { key: 'lag1', label: `${monthLabel(aggregate.lag1Month)} 含复购总潜力`, children: <ForecastAmountCell value={aggregate.lag1TotalAmount} level={level} /> },
                 { key: 'lag2', label: `${monthLabel(aggregate.lag2Month)} 含复购总潜力`, children: <ForecastAmountCell value={aggregate.lag2TotalAmount} level={level} /> },
                 { key: 'customers', label: '基准月派单客户', children: countText(aggregate.dispatchCustomers) },
                 { key: 'base', label: '基准月 / 数据截止', children: `${monthLabel(aggregate.baseMonth)} / ${monthLabel(aggregate.dataCutoffMonth)}月末` },
-                { key: 'scope', label: '口径', children: '全品牌口径，不能代表某个团队的真实水平' },
+                { key: 'scope', label: '口径', children: '当前范围口径，不能代表某个团队的真实水平' },
               ]} />
-              <AmountDisclaimer extra="品牌汇总不是团队数字：按团队取数需要各自生成快照。" />
+              <AmountDisclaimer extra="当前范围汇总不是团队数字：按团队取数需要各自生成快照。" />
             </>}
         </Card>
       </Col>
 
       <Col xs={24} xl={14}>
-        <Card className="panel" title="本团队与同品牌其他团队">
+        <Card className="panel" title="本团队与参考团队">
           {ownTeam && <Typography.Paragraph>
             本团队：<b>{ownTeam.teamName}</b>（{countText(ownTeam.memberCount)}）·
             {ownTeam.forecast
@@ -92,8 +92,8 @@ export function ForecastTeamPanel({ comparison, level }: { comparison?: Forecast
 
     <Card className="panel" title="成员级结构与可信度">
       <Typography.Text type="secondary">
-        成员级的结构差距与可信度需要按成员生成快照后才可展示。当前品牌级快照是品牌汇总，
-        把一个品牌平均拆成每个成员的数字会得到一个看起来精确、实际没有依据的结果，因此这里不做拆分。
+        成员级的结构差距与可信度需要按成员生成快照后才可展示。当前汇总快照是范围汇总，
+        把平均值拆成每个成员的数字会得到一个看起来精确、实际没有依据的结果，因此这里不做拆分。
         本团队可进入「团队成员」查看成员的真实经营数据；其他团队的成员明细在任何情况下都不展示。
       </Typography.Text>
     </Card>

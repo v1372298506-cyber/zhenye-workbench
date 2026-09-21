@@ -5,7 +5,7 @@ import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
 import { LibraryBodyView, LibraryMediaGallery, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -415,12 +415,12 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
                     onChange={setBrandScope}
                     options={options.writableScopes.map((item) => ({
                       value: item.code,
-                      label: item.code === 'SHARED' ? '两品牌通用（帧颜与野美都能看到）' : item.label,
+                      label: item.code === 'SHARED' ? '共享资料' : item.label,
                     }))}
                   />
-                  <Typography.Text type="secondary">你是总超管，可以自己决定发布范围：「两品牌通用」在发布后对两个品牌的所有同事可见。范围建立后不能再改，需要更换请新建投稿。</Typography.Text>
+                  <Typography.Text type="secondary">你是总超管，可以自己决定发布范围。范围建立后不能再改，需要更换请新建投稿。</Typography.Text>
                 </>
-                : <Typography.Text><Tag color="purple">{options.writableScopes[0] ? scopeLabels[options.writableScopes[0].code] : '未确定'}</Tag>品牌由服务端按你的团队归属判定，不能自行指定；需要两品牌通用时由总超管终审发布。</Typography.Text>}
+                : <Typography.Text><Tag color="purple">{options.writableScopes[0] ? scopeLabelForViewer(options.writableScopes[0].code, data.user) : '未确定'}</Tag>资料范围由服务端按你的团队归属判定，不能自行指定。</Typography.Text>}
             </div>
             <Button type="primary" size="large" loading={creating} onClick={() => void createDraft()}>建立草稿并继续</Button>
           </>}
@@ -476,7 +476,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           <div className="library-editor-facts">
             <span>业务分类<Tag color="purple">{category ? categoryLabels[category] : '—'}</Tag></span>
             <span>内容形式<Tag>{form ? formLabels[form] : '—'}</Tag></span>
-            <span>发布范围<Tag color="purple">{brandScope ? scopeLabels[brandScope] : '未确定'}</Tag></span>
+            <span>发布范围<Tag color="purple">{brandScope ? scopeLabelForViewer(brandScope, data.user) : '未确定'}</Tag></span>
           </div>
           <div className="library-editor-field">
             <Typography.Text>标题（必填）</Typography.Text>
@@ -585,7 +585,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           <Space wrap size={6}>
             {category && <Tag color="purple">{categoryLabels[category]}</Tag>}
             {form && <Tag>{formLabels[form]}</Tag>}
-            {brandScope && <Tag color="purple">{scopeLabels[brandScope]}</Tag>}
+            {brandScope && <Tag color="purple">{scopeLabelForViewer(brandScope, data.user)}</Tag>}
           </Space>
           <Typography.Title level={4}>{meta.title || '未命名资料'}</Typography.Title>
           <Typography.Text type="secondary">投稿人：{detail ? memberName(data.members, detail.authorId, data.user?.id) : (data.user?.name ?? '我')} · 尚未发布</Typography.Text>
@@ -613,7 +613,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     >
       <Space direction="vertical" size={8}>
         <Typography.Text>你的投稿不进入审核队列：提交后立即发布，同事马上就能看到。</Typography.Text>
-        <Typography.Text type="secondary">发布范围：{brandScope ? scopeLabels[brandScope] : '未确定'}。</Typography.Text>
+        <Typography.Text type="secondary">发布范围：{brandScope ? scopeLabelForViewer(brandScope, data.user) : '未确定'}。</Typography.Text>
         {delegated && <Typography.Text type="warning">这篇稿件由 {authorLabel} 发布，你正在代管修改，发布会直接替换线上内容。</Typography.Text>}
         {detail?.status === 'PUBLISHED' && <Typography.Text type="secondary">当前已发布版本会被这次提交的内容替换，旧版本保留在审计记录里。</Typography.Text>}
         <Typography.Text type="secondary">发布后如需调整，可以再次编辑并提交，新的改动同样会直接生效。</Typography.Text>

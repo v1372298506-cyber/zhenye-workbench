@@ -129,7 +129,7 @@ export class SalesForecastController {
 
     let reason = '';
     if (!available) {
-      if (!row) reason = `${brandLabels[brand]}还没有生成过成交预估快照，页面不显示任何金额`;
+      if (!row) reason = '当前范围还没有生成过成交预估快照，页面不显示任何金额';
       else if (row.status === 'FAILED') reason = `最近一次生成失败：${row.error ?? '原因未记录'}；且没有可用的上一版快照`;
       else reason = requestedBaseMonth ? `${requestedBaseMonth} 没有快照，请换一个基准月` : '快照内容为空，暂不可用';
     } else if (stale) {
@@ -202,7 +202,7 @@ export class SalesForecastController {
     const scope = forecastScopeFor(actor, this.teams, brand);
     const succeeded = (targetType: string, targetId: string) => available.some((row) => row.targetType === targetType && row.targetId === targetId && row.status === 'SUCCESS');
     const options: Array<{ targetType: 'BRAND' | 'TEAM' | 'MEMBER'; targetId: string; label: string }> = [];
-    if (succeeded('BRAND', '')) options.push({ targetType: 'BRAND', targetId: '', label: `${brandLabels[brand]}品牌汇总` });
+    if (succeeded('BRAND', '')) options.push({ targetType: 'BRAND', targetId: '', label: '当前范围汇总' });
     if (scope.level !== 'SELF') {
       for (const teamId of scope.aggregateTeamIds) {
         if (!succeeded('TEAM', teamId)) continue;
@@ -236,7 +236,7 @@ export class SalesForecastController {
     const own = resolveForecastBrand(actor, this.teams);
     const brands: ForecastBrand[] = actor.role === 'SUPER_ADMIN' ? ['ZHENYAN', 'YEMEI'] : own.ok ? [own.brand] : [];
     return {
-      options: brands.map((brand) => ({ brand, label: brandLabels[brand], current: brand === current })),
+      options: brands.map((brand) => ({ brand, label: actor.role === 'SUPER_ADMIN' ? brandLabels[brand] : '当前范围', current: brand === current })),
       requiresExplicitBrand: actor.role === 'SUPER_ADMIN',
     };
   }
@@ -285,11 +285,11 @@ export class SalesForecastController {
     const state = await this.snapshotState(resolved.brand, validMonth(baseMonth), selection.target);
     const scope = forecastScopeFor(actor as ScopeActor, this.teams, resolved.brand);
     const months = predictionMonthsOf(state.baseMonth || defaultBaseMonth());
-    const levelLabels = { BRAND: '品牌汇总', TEAM: '团队', MEMBER: '成员本人' } as const;
+    const levelLabels = { BRAND: '当前范围汇总', TEAM: '团队', MEMBER: '成员本人' } as const;
 
     return {
       brand: resolved.brand,
-      brandLabel: brandLabels[resolved.brand],
+      brandLabel: actor?.role === 'SUPER_ADMIN' ? brandLabels[resolved.brand] : '当前范围',
       brandSource: resolved.source,
       brandOptions: this.brandOptions(actor as ScopeActor, resolved.brand),
       baseMonth: state.baseMonth,
@@ -308,7 +308,7 @@ export class SalesForecastController {
         // 如实反映这一份数字的口径：有团队/成员快照时就不再是品牌汇总
         dataLevel: selection.level,
         dataLevelNote: selection.level === 'BRAND'
-          ? '当前展示的是品牌汇总口径；如果本账号范围内已有团队/成员快照，可用 targetType/targetId 指定后按对象查看'
+          ? '当前展示的是范围汇总口径；如果本账号范围内已有团队/成员快照，可按对象查看'
           : `当前展示的是${levelLabels[selection.level]}口径的快照`,
         targetOptions: this.availableTargetOptions(actor as ScopeActor, resolved.brand, available),
       },
@@ -340,16 +340,16 @@ export class SalesForecastController {
 
     return {
       brand: resolved.brand,
-      brandLabel: brandLabels[resolved.brand],
+      brandLabel: actor?.role === 'SUPER_ADMIN' ? brandLabels[resolved.brand] : '当前范围',
       baseMonth: state.baseMonth,
       model: { status: state.status, stale: state.stale, modelVersion: state.modelVersion, dataCutoffMonth: state.dataCutoffMonth, generatedAt: state.generatedAt },
       available: channels.length > 0,
-      reason: channels.length ? '' : '快照里还没有渠道榜单：生成快照时会一并写入，或该品牌本期没有可排名的渠道',
+      reason: channels.length ? '' : '快照里还没有渠道榜单：生成快照时会一并写入，或当前范围本期没有可排名的渠道',
       // 模板必须带参数来源：渠道榜只有结构，成交参数统一来自品牌同项目。
       channels: state.document ? channels.map((channel) => ({ ...channel, paramSources: channelParamSummary(state.document as SnapshotDocument, channel) })) : channels,
       cities: state.document?.cities ?? [],
       notes: [
-        '渠道榜单按品牌累计成交金额排名，项目结构取自基准月派单队列归因',
+        '渠道榜单按当前范围累计成交金额排名，项目结构取自基准月派单队列归因',
         '冲刺潜力复制的是该渠道的客户结构，不是客观预估',
         '城市仅供方向参考，不参与预估金额',
       ],
@@ -403,7 +403,7 @@ export class SalesForecastController {
 
     return {
       brand: resolved.brand,
-      brandLabel: brandLabels[resolved.brand],
+      brandLabel: actor?.role === 'SUPER_ADMIN' ? brandLabels[resolved.brand] : '当前范围',
       baseMonth: state.baseMonth,
       months: current.months,
       target: { targetType: selection.target.targetType, targetId: selection.target.targetId, level: selection.level, source: selection.source },
@@ -518,7 +518,7 @@ export class SalesForecastController {
 
     return {
       brand: resolved.brand,
-      brandLabel: brandLabels[resolved.brand],
+      brandLabel: actor?.role === 'SUPER_ADMIN' ? brandLabels[resolved.brand] : '当前范围',
       modelVersion: modelVersion || null,
       ...view,
     };

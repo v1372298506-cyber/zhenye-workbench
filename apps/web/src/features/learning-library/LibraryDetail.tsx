@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Descriptions, Image, Input, Modal, Skeleton, Space, Tag, Timeline, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Card, Descriptions, Image, Input, Modal, Skeleton, Space, Tag, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, EditOutlined, InboxOutlined, ReloadOutlined, ShareAltOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons';
 import { api } from '../../api';
-import type { LibraryAuditEntry, LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
+import type { LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { auditActionLabels, categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyObject, scopeColors, scopeLabels, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyObject, scopeColors, scopeLabelForViewer, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 /** 敏感信息提示：发布者与审核者都要在发布前核对脱敏。 */
@@ -112,21 +112,6 @@ export function LibraryMediaGallery({ coverUrl, media, form, onReauthorize }: { 
   </div>;
 }
 
-export function LibraryAuditTrail({ entries }: { entries: LibraryAuditEntry[] }) {
-  // 服务端在无权时返回空数组；这里再挡一次异常结构，避免审计记录读取异常拖垮整个详情页。
-  if (!Array.isArray(entries) || entries.length === 0) return null;
-  return <Card className="panel library-audit" title="审核与操作记录">
-    <Timeline items={entries.map((entry) => ({
-      color: entry.toStatus === 'PUBLISHED' ? 'green' : entry.toStatus === 'CHANGES_REQUESTED' ? 'red' : entry.toStatus === 'ARCHIVED' ? 'gray' : 'blue',
-      children: <div className="library-audit-item">
-        <div><b>{auditActionLabels[entry.action] ?? entry.action}</b>{entry.toStatus && <Tag color={statusColor(entry.toStatus)}>{entry.fromStatus ? `${statusLabel(entry.fromStatus)} → ` : ''}{statusLabel(entry.toStatus)}</Tag>}</div>
-        <span>{entry.actorName} · {formatDateTime(entry.createdAt)}</span>
-        {entry.note && <p>{entry.note}</p>}
-      </div>,
-    }))} />
-  </Card>;
-}
-
 export function LibraryDetail({ resourceId, data, options, variant = 'reader', onEdit, onChanged, onLoaded, onDeleted }: {
   resourceId: string;
   data: LibraryWorkspaceData;
@@ -141,7 +126,6 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   const [detail, setDetail] = useState<LibraryResourceDetail>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [audit, setAudit] = useState<LibraryAuditEntry[]>([]);
   const [reloadToken, setReloadToken] = useState(0);
   const [favoritePending, setFavoritePending] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -167,16 +151,6 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
     return () => { cancelled = true; };
     // onLoaded 常以行内函数传入，刻意不放进依赖，避免每次父组件渲染都重新拉取详情。
   }, [resourceId, reloadToken]);
-
-  useEffect(() => {
-    if (!detail) return;
-    if (variant !== 'review' && !detail.canEdit && !options.canReview) return;
-    let cancelled = false;
-    api<LibraryAuditEntry[]>(`/learning-library/resources/${resourceId}/audit`)
-      .then((entries) => { if (!cancelled) setAudit(entries); })
-      .catch(() => { if (!cancelled) setAudit([]); });
-    return () => { cancelled = true; };
-  }, [detail, resourceId, variant, options.canReview]);
 
   const reauthorize = useCallback(() => setReloadToken((value) => value + 1), []);
 
@@ -218,7 +192,8 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   /** 彻底删除：只对总超管开放，不可恢复，因此要求输入完整标题二次确认。 */
   const hardDelete = async () => {
     if (!detail) return;
-    if (deleteConfirmText.trim() !== detail.title.trim()) {
+    const confirmationTitle = detail.title.trim() || '未命名资料';
+    if (deleteConfirmText.trim() !== confirmationTitle) {
       message.warning('请输入完整的稿件标题以确认删除。');
       return;
     }
@@ -226,7 +201,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
     try {
       const result = await api<{ success: boolean; deletedRevisions: number; deletedObjects: number }>(`/admin/learning-library/resources/${resourceId}`, {
         method: 'DELETE',
-        body: JSON.stringify({ confirm: true }),
+        body: JSON.stringify({ confirm: true, confirmTitle: confirmationTitle }),
       });
       message.success(`已彻底删除「${detail.title || '未命名资料'}」：${result.deletedRevisions} 个版本、${result.deletedObjects} 个存储对象，不可恢复`);
       setDeleteOpen(false);
@@ -244,7 +219,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
     setSubmitting(true);
     try {
       await api(`/admin/learning-library/resources/${resourceId}/propose-shared`, { method: 'POST', body: JSON.stringify({ reason: sharedReason.trim() || undefined }) });
-      message.success('已提出转为两品牌通用；需要总超管终审发布才会生效');
+      message.success('已提交共享发布申请，请在审核页面确认发布范围。');
       setSharedOpen(false);
       setSharedReason('');
       reauthorize();
@@ -257,7 +232,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
 
   if (loading) return <div className="library-detail"><FeedbackState kind="loading" title="正在读取资料" detail="正文与图片会在授权校验通过后按需加载" /></div>;
   if (error || !detail) return <div className="library-detail">
-    <Alert type="warning" showIcon message="资料无法打开" description={<Space direction="vertical" size={10}><span>{error || '资料暂时无法读取。'}</span><span>如果这是你自己投稿的稿件，可以到「我的投稿」确认状态；如果是品牌隔离，请确认你没有拿另一个品牌的资源 ID 直连。</span><Button size="small" icon={<ReloadOutlined />} onClick={reauthorize}>重新读取</Button></Space>} />
+    <Alert type="warning" showIcon message="资料无法打开" description={<Space direction="vertical" size={10}><span>{error || '资料暂时无法读取。'}</span><span>如果这是你自己投稿的稿件，可以到「我的投稿」确认状态；也可以重新读取后再试。</span><Button size="small" icon={<ReloadOutlined />} onClick={reauthorize}>重新读取</Button></Space>} />
   </div>;
 
   const showReviewerOnly = variant === 'review';
@@ -266,13 +241,13 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       <Space wrap size={6}>
         <Tag color="purple">{categoryLabels[detail.category]}</Tag>
         <Tag>{formLabels[detail.form]}</Tag>
-        <Tag color={scopeColors[detail.brandScope]}>{scopeLabels[detail.brandScope]}</Tag>
+        <Tag color={scopeColors[detail.brandScope]}>{scopeLabelForViewer(detail.brandScope, data.user)}</Tag>
         <Tag color={statusColor(detail.status)}>{statusLabel(detail.status)}</Tag>
         {detail.revisionVersion && <Tag>第 {detail.revisionVersion} 版</Tag>}
       </Space>
       <Typography.Title level={3}>{detail.title || '未命名资料'}</Typography.Title>
       <Typography.Text type="secondary">
-        投稿人：{memberName(data.members, detail.authorId, data.user?.id)} · 团队：{teamLabel(data.teams, data.members.find((member) => member.id === detail.authorId)?.teamId)}
+        投稿人：{memberName(data.members, detail.authorId, data.user?.id)} · 团队：{teamLabel(data.teams, data.members.find((member) => member.id === detail.authorId)?.teamId, data.user)}
         {detail.publishedAt ? ` · 发布于 ${formatDateLabel(detail.publishedAt)}` : ' · 尚未发布'} · 最后更新 {formatDateTime(detail.updatedAt)}
       </Typography.Text>
     </header>
@@ -281,10 +256,10 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       type="error"
       showIcon
       message="这篇稿件被退回修改"
-      description={<Space direction="vertical" size={4}><span>{detail.reviewNote || '审核人没有填写退回原因，请联系审核人确认。'}</span><span>修改后重新提交即可；退回原因与审核记录都会保留。</span></Space>}
+      description={<Space direction="vertical" size={4}><span>{detail.reviewNote || '审核人没有填写退回原因，请联系审核人确认。'}</span><span>修改后重新提交即可。</span></Space>}
     />}
     {detail.status === 'PENDING_REVIEW' && <Alert type="info" showIcon message="这篇稿件正在审核中" description="审核通过后才会对其他同事可见；审核期间的修改需要先被退回。" />}
-    {detail.status === 'ARCHIVED' && <Alert type="warning" showIcon message="这篇资料已归档" description="归档内容不再出现在列表，也不再向普通用户签发媒体读取地址；审核记录仍然保留。" />}
+    {detail.status === 'ARCHIVED' && <Alert type="warning" showIcon message="这篇资料已归档" description="归档内容不再出现在列表，也不再向普通用户签发媒体读取地址。" />}
     {detail.status === 'DRAFT' && <Alert type="info" showIcon message="这是尚未提交的草稿" description="草稿只有你本人可见，提交审核后会进入超管的待审队列。" />}
 
     <SensitiveNotice hints={detail.sensitiveHints} />
@@ -304,11 +279,9 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
     </Card>
 
-    {(variant === 'review' || detail.canEdit || options.canReview) && <LibraryAuditTrail entries={audit} />}
-
     {showReviewerOnly && <Descriptions className="library-detail-facts" size="small" column={2} items={[
       { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
-      { key: 'scope', label: '发布范围', children: scopeLabels[detail.brandScope] },
+      { key: 'scope', label: '发布范围', children: scopeLabelForViewer(detail.brandScope, data.user) },
       { key: 'updated', label: '最近提交 / 更新', children: formatDateTime(detail.updatedAt) },
       { key: 'submitted', label: '发布时间', children: detail.publishedAt ? formatDateTime(detail.publishedAt) : '尚未发布' },
     ]} />}
@@ -330,13 +303,12 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         {!detail.canEdit && detail.authorId === data.user?.id && detail.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档内容不能再编辑或改版；如需继续维护，请新建一篇投稿。</Typography.Text>}
       </Space>
       <Space wrap>
-        {detail.canProposeShared && detail.brandScope !== 'SHARED' && <Tooltip title="这里只是「提出」：品牌超管可以提出转为通用，但只有总超管终审发布后才会对另一个品牌可见">
-          <Button icon={<ShareAltOutlined />} onClick={() => setSharedOpen(true)}>提出转为两品牌通用</Button>
+        {detail.canProposeShared && detail.brandScope !== 'SHARED' && <Tooltip title="共享发布仅由总超管处理。">
+          <Button icon={<ShareAltOutlined />} onClick={() => setSharedOpen(true)}>设为共享资料</Button>
         </Tooltip>}
         {detail.canArchive && <Button danger onClick={() => setArchiveOpen(true)}>归档</Button>}
       </Space>
     </div>}
-    {!showReviewerOnly && !detail.canProposeShared && detail.brandScope !== 'SHARED' && <Typography.Text type="secondary" className="library-detail-note">需要两个品牌共同阅读时，可请品牌超管在审核时提出「转为两品牌通用」，由总超管终审发布。</Typography.Text>}
 
     {detail.canHardDelete && <div className="library-danger-zone">
       <div>
@@ -356,23 +328,23 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       onOk={() => void archive()}
     >
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
-        <Typography.Text>归档不会删除已发布内容和审核记录；归档后资料不再出现在列表，也不再向普通用户签发媒体链接。</Typography.Text>
+        <Typography.Text>归档不会删除已发布内容；归档后资料不再出现在列表，也不再向普通用户签发媒体链接。</Typography.Text>
         <Input.TextArea rows={3} maxLength={200} showCount placeholder="归档原因（可留空）" value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} />
       </Space>
     </Modal>
 
     <Modal
       open={sharedOpen}
-      title="提出转为两品牌通用"
-      okText="提交给总超管"
+      title="设为共享资料"
+      okText="确认设置"
       cancelText="取消"
       confirmLoading={submitting}
       onCancel={() => setSharedOpen(false)}
       onOk={() => void proposeShared()}
     >
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
-        <Typography.Text>品牌超管与总超管都可以提出，但只有总超管能终审发布。这里只会留下「提出」记录并通知总超管，稿件范围不会立即改变，另一个品牌在终审通过前看不到它。</Typography.Text>
-        <Input.TextArea rows={3} maxLength={200} showCount placeholder="说明为什么两个品牌都需要这篇资料（可留空）" value={sharedReason} onChange={(event) => setSharedReason(event.target.value)} />
+        <Typography.Text>设为共享后，具备共享范围权限的同事可以阅读。请确认内容不含不应跨范围传播的信息。</Typography.Text>
+        <Input.TextArea rows={3} maxLength={200} showCount placeholder="共享说明（可留空）" value={sharedReason} onChange={(event) => setSharedReason(event.target.value)} />
       </Space>
     </Modal>
 
@@ -381,7 +353,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       title="彻底删除这篇资料"
       okText="确认彻底删除"
       cancelText="取消"
-      okButtonProps={{ danger: true, disabled: deleteConfirmText.trim() !== detail.title.trim() || !detail.title.trim() }}
+      okButtonProps={{ danger: true, disabled: deleteConfirmText.trim() !== (detail.title.trim() || '未命名资料') }}
       confirmLoading={submitting}
       onCancel={() => setDeleteOpen(false)}
       onOk={() => void hardDelete()}

@@ -6,14 +6,14 @@ import type { LibraryOptions, LibraryResource, LibraryReviewQueues } from '../..
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { LibraryCard } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
-import { categoryLabels, formLabels, formatDateTime, libraryErrorText, memberName, reviewBlockers, scopeLabels, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateTime, libraryErrorText, memberName, reviewBlockers, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const queueOrder: Array<{ key: keyof LibraryReviewQueues; label: string; hint: string }> = [
   { key: 'PENDING_REVIEW', label: '待审', hint: '需要你审核后才能发布' },
   { key: 'CHANGES_REQUESTED', label: '退回修改', hint: '等待投稿人修改后重新提交' },
   { key: 'PUBLISHED', label: '已发布', hint: '已对其他同事可见' },
-  { key: 'ARCHIVED', label: '已归档', hint: '不再出现在列表，只保留审计' },
+  { key: 'ARCHIVED', label: '已归档', hint: '不再出现在阅读列表' },
 ];
 
 type Decision = { mode: 'APPROVE' | 'REJECT'; item: LibraryResource };
@@ -91,7 +91,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
         body: JSON.stringify({ approved: decision.mode === 'APPROVE', feedback: reason, ...(requestedShared ? { brandScope: 'SHARED' } : {}) }),
       });
       message.success(decision.mode === 'APPROVE'
-        ? (requestedShared ? '已通过并发布为两品牌通用' : '已通过审核，稿件已发布给对应品牌')
+        ? (requestedShared ? '已通过并发布为共享资料' : '已通过审核，稿件已发布到对应范围')
         : '已退回修改，投稿人会看到你写的原因');
       setDecision(undefined);
       setPreviewId(undefined);
@@ -109,7 +109,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
     setSubmitting(true);
     try {
       await api(`/admin/learning-library/resources/${previewDetail.id}/propose-shared`, { method: 'POST', body: JSON.stringify({ reason: proposeReason.trim() || undefined }) });
-      message.success('已提出转为两品牌通用；需要总超管终审发布才会对另一个品牌可见');
+      message.success('已提交共享发布申请，请在审核页面确认发布范围。');
       setProposeOpen(false);
       setProposeReason('');
       refresh();
@@ -138,7 +138,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
     }
   };
 
-  if (!options.canReview) return <Card className="panel"><Alert type="warning" showIcon message="当前账号不是审核人" description="投稿审核只对品牌超管和总超管开放；组员、组长可以投稿，但不能自审自批。" /></Card>;
+  if (!options.canReview) return <Card className="panel"><Alert type="warning" showIcon message="当前账号不是审核人" description="投稿审核只对审核管理员开放；组员、组长可以投稿，但不能自审自批。" /></Card>;
 
   const items = queues?.[active] ?? [];
   const current = queueOrder.find((item) => item.key === active)!;
@@ -177,7 +177,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
                 {item.status === 'PENDING_REVIEW' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => void quickApprove(item)}>通过</Button>}
                 {item.status === 'PENDING_REVIEW' && <Button size="small" danger icon={<CloseOutlined />} onClick={() => { setPreviewDetail(undefined); setPreviewId(item.id); setDecision({ mode: 'REJECT', item }); }}>退回</Button>}
                 {item.status !== 'ARCHIVED' && <Button size="small" onClick={() => setArchiveTarget(item)}>归档</Button>}
-                <Typography.Text type="secondary">{categoryLabels[item.category]} · {formLabels[item.form]} · {scopeLabels[item.brandScope]}</Typography.Text>
+                <Typography.Text type="secondary">{categoryLabels[item.category]} · {formLabels[item.form]} · {scopeLabelForViewer(item.brandScope, data.user)}</Typography.Text>
                 <Typography.Text type="secondary">最近更新 {formatDateTime(item.updatedAt)}</Typography.Text>
               </div>}
             />)}
@@ -194,7 +194,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
           <Button danger icon={<CloseOutlined />} disabled={previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('REJECT')}>退回修改</Button>
         </Space>
         <Space>
-          {previewDetail.canProposeShared && previewDetail.brandScope !== 'SHARED' && <Button onClick={() => setProposeOpen(true)}>提出转为两品牌通用</Button>}
+          {previewDetail.canProposeShared && previewDetail.brandScope !== 'SHARED' && <Button onClick={() => setProposeOpen(true)}>提交共享发布申请</Button>}
           <Button disabled={previewDetail.status === 'ARCHIVED'} onClick={() => setArchiveTarget(previewDetail)}>归档</Button>
           <Button onClick={() => { setPreviewId(undefined); setPreviewDetail(undefined); }}>关闭</Button>
         </Space>
@@ -223,18 +223,18 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
       {decision && <Space direction="vertical" size={10} style={{ width: '100%' }}>
         <Typography.Text><b>{decision.item.title || '未命名资料'}</b></Typography.Text>
         {decision.mode === 'APPROVE'
-          ? <Typography.Text type="secondary">通过后稿件立即对「{scopeLabels[sharedScope ? 'SHARED' : decision.item.brandScope]}」可见；请确认已核对敏感信息与数字来源。</Typography.Text>
+          ? <Typography.Text type="secondary">通过后稿件立即对「{scopeLabelForViewer(sharedScope ? 'SHARED' : decision.item.brandScope, data.user)}」可见；请确认已核对敏感信息与数字来源。</Typography.Text>
           : <Typography.Text type="secondary">退回必须写明原因，投稿人会看到这段话并据此修改；退回后可以重新提交审核。</Typography.Text>}
         <Input.TextArea
           rows={3}
           maxLength={200}
           showCount
-          placeholder={decision.mode === 'APPROVE' ? '审核备注（可留空，会记入审计）' : '退回原因（必填，例如：截图里有客户手机号，请脱敏后重新提交）'}
+          placeholder={decision.mode === 'APPROVE' ? '审核备注（可留空）' : '退回原因（必填，例如：截图里有客户手机号，请脱敏后重新提交）'}
           value={feedback}
           onChange={(event) => setFeedback(event.target.value)}
         />
         {decision.mode === 'APPROVE' && previewDetail?.canPromoteShared && decision.item.brandScope !== 'SHARED' && <Checkbox checked={sharedScope} onChange={(event) => setSharedScope(event.target.checked)}>
-          审核通过并放开为「两品牌通用」（只有总超管有终审权；品牌超管只能先「提出」，由总超管放行）
+          审核通过并设为「共享资料」
         </Checkbox>}
       </Space>}
     </Modal>
@@ -250,15 +250,15 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
     >
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
         <Typography.Text>{archiveTarget?.title || '未命名资料'}</Typography.Text>
-        <Typography.Text type="secondary">归档是终态：不会再出现在列表，也不再向普通用户签发媒体链接，但审核记录与历史版本保留。</Typography.Text>
+        <Typography.Text type="secondary">归档后不会再出现在阅读列表，也不再向普通用户开放访问。</Typography.Text>
         <Input.TextArea rows={3} maxLength={200} showCount placeholder="归档原因（可留空）" value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} />
       </Space>
     </Modal>
 
     <Modal
       open={proposeOpen}
-      title="提出转为两品牌通用"
-      okText="提交给总超管"
+      title="提交共享发布申请"
+      okText="确认提交"
       cancelText="取消"
       confirmLoading={submitting}
       onCancel={() => setProposeOpen(false)}
@@ -266,8 +266,8 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
     >
       <Space direction="vertical" size={10} style={{ width: '100%' }}>
         <Typography.Text>{previewDetail?.title || '未命名资料'}</Typography.Text>
-        <Typography.Text type="secondary">品牌超管只能「提出」：这里会留下提出记录并通知总超管，稿件范围不会立即改变，必须由总超管终审发布后另一个品牌才可见。</Typography.Text>
-        <Input.TextArea rows={3} maxLength={200} showCount placeholder="说明为什么两个品牌都需要这篇资料（可留空）" value={proposeReason} onChange={(event) => setProposeReason(event.target.value)} />
+        <Typography.Text type="secondary">提交后请在审核时确认发布范围；范围不会在提交时立即改变。</Typography.Text>
+        <Input.TextArea rows={3} maxLength={200} showCount placeholder="补充发布说明（可留空）" value={proposeReason} onChange={(event) => setProposeReason(event.target.value)} />
       </Space>
     </Modal>
   </div>;

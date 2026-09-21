@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {Alert,Button,DatePicker,Drawer,Empty,Input,Segmented,Select,Space,Tag} from 'antd';
+import {Alert,Button,DatePicker,Drawer,Empty,Input,Segmented,Space,Tag} from 'antd';
 import type {ColumnsType} from 'antd/es/table';
 import dayjs from 'dayjs';
 import {api} from '../../api';
@@ -53,7 +53,7 @@ export function SalesBoard({teamId,month,personal=false}:{teamId:string;month:st
     ...(['gmv','deal_orders'] as const).map(key=>({title:key==='gmv'?'成交金额':'成交订单数',width:180,sorter:(a:Member,b:Member)=>(a.current?.[key]??-1)-(b.current?.[key]??-1),render:(_:unknown,r:Member)=>r.status==='SUCCESS'?<span>{key==='gmv'?'¥ ':''}{number(r.current?.[key]??0)}{r.previousStatus==='SUCCESS'?delta(r.current?.[key]??0,r.previous?.[key]??0):<small>上期数据不可用</small>}</span>:'—'})),
     {title:'客单价',width:170,render:(_,r)=>r.status==='SUCCESS'?`¥ ${number(r.current?.deal_orders?(r.current.gmv/r.current.deal_orders):0)}`:'—'},
     {title:'团队贡献占比',width:200,render:(_,r)=>r.status==='SUCCESS'?`${ratio(r.current?.gmv??0,data?.current.gmv??0).toFixed(1)}%`:'—'}];
-  const salesFilters=<><Select aria-label="渠道" value={brand} onChange={setBrand} options={[{label:'全部渠道',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/><DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/><Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button></>;
+  const salesFilters=<><DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/><Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button></>;
   return <section className="sales-board">
     <div className="sales-toolbar"><div><div className="sales-eyebrow">成交分析</div><h3>{personal?'我的成交看板':'团队成交看板'}</h3><p>看清项目表现，把精力放在有依据的方向上。</p></div><Space className="sales-filter-controls" wrap>{salesFilters}</Space><Button className="mobile-filter-trigger" onClick={()=>setFiltersOpen(true)}>筛选与时间</Button></div>
     <Drawer className="mobile-filter-drawer" title="成交看板筛选" placement="bottom" height="auto" open={filtersOpen} onClose={()=>setFiltersOpen(false)}><Space direction="vertical" style={{width:'100%'}}>{salesFilters}</Space></Drawer>

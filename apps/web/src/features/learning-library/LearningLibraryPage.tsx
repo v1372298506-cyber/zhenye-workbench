@@ -8,7 +8,7 @@ import { LibraryBrowse, LibraryCard } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
 import { LibraryEditor } from './LibraryEditor';
 import { LibraryReview } from './LibraryReview';
-import { formatDateTime, libraryErrorText, memberName, scopeLabels, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { formatDateTime, libraryErrorText, memberName, scopeLabelForViewer, statusLabel, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 // 已发布稿件也允许编辑：编辑器会先开一个待审新版本，旧版本在审核期间继续对同事可见。
@@ -56,7 +56,7 @@ function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }
   if (error) return <Card className="panel"><FeedbackState kind="error" title="我的投稿读取失败" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card>;
   if (loading && items.length === 0) return <Card className="panel"><FeedbackState kind="loading" title="正在读取我的投稿" /></Card>;
   if (items.length === 0) return <Card className="panel library-empty">
-    <FeedbackState kind="empty" title="还没有投过稿" detail="把你验证过的做法写下来，审核通过后全品牌（或两品牌通用）的同事都能用。" />
+    <FeedbackState kind="empty" title="还没有投过稿" detail="把你验证过的做法写下来，审核通过后会在对应可见范围内帮助同事。" />
     <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>写第一篇投稿</Button>
   </Card>;
 
@@ -79,7 +79,7 @@ function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }
             ? '点「编辑」会开启新版本，提交后直接发布，同事立即看到新内容。'
             : '点「编辑」会开启待审新版本，审核通过前同事看到的仍是当前版本。'}
         </Typography.Text>}
-        {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表；审核记录保留。</Typography.Text>}
+        {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表。</Typography.Text>}
       </div>}
     />)}
   </div>;
@@ -119,14 +119,14 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
     // 只有新建时才受投稿范围限制：打开已存在的稿件不受影响。
     // writableScope 是单值时代的兼容字段，多选（总超管）时为 null，不能用它判断「不能投稿」。
     if (!resourceId && options && options.writableScopes.length === 0) {
-      message.warning('当前账号没有可投稿的品牌范围，请联系管理员核对团队归属后再投稿。');
+      message.warning('当前账号没有可投稿范围，请联系管理员核对团队归属后再投稿。');
       return;
     }
     setDetailId(undefined);
     setEditor({ resourceId });
   };
 
-  if (loading) return <div className="page"><FeedbackState kind="loading" title="正在打开学习库" detail="按你的品牌与权限加载可读资料" /></div>;
+  if (loading) return <div className="page"><FeedbackState kind="loading" title="正在打开学习库" detail="按你的权限加载可读资料" /></div>;
   if (error || !options) return <div className="page"><Card className="panel"><FeedbackState kind="error" title="学习库暂时无法打开" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card></div>;
 
   return <div className="page library-page">
@@ -149,10 +149,10 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         <Button size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</Button>
         <Typography.Text className="library-hero-note">
           {options.writableScopes.length === 0
-            ? '你的账号没有可投稿的品牌范围，请联系管理员核对团队归属'
+            ? '你的账号没有可投稿范围，请联系管理员核对团队归属'
             : options.choosesBrandScope
               ? `你可以投稿到：${options.writableScopes.map((scope) => scope.label).join(' / ')}（在新建时选择）`
-              : `你的投稿范围：${scopeLabels[options.writableScopes[0].code]}`}
+              : `你的投稿范围：${scopeLabelForViewer(options.writableScopes[0].code, data.user)}`}
         </Typography.Text>
         {options.publishesDirectly && options.writableScopes.length > 0 && <Typography.Text className="library-hero-note">总超管投稿不经审核：提交后直接发布。</Typography.Text>}
       </div>

@@ -23,8 +23,8 @@ const buildQuery = (params: Record<string, string | undefined>) => {
  * 选出后 context 会返回权威的 brandOptions（谁能选哪些由服务端决定），兜底列表随即被替换。
  */
 const FALLBACK_BRANDS: Array<{ value: string; label: string }> = [
-  { value: 'ZHENYAN', label: '帧颜' },
-  { value: 'YEMEI', label: '野美' },
+  { value: 'ZHENYAN', label: '范围一' },
+  { value: 'YEMEI', label: '范围二' },
 ];
 
 /**

@@ -66,6 +66,8 @@ const libraryCollectionSummary = (collection:any,itemCount:number,coverUrl:strin
   id:collection.id,brandScope:collection.brandScope,title:collection.title,description:collection.description,
   itemCount,coverUrl,sort:collection.sort,updatedAt:collection.updatedAt.toISOString(),createdAt:collection.createdAt.toISOString(),
 });
+const libraryScopeLabel = (actor:any, scope:keyof typeof brandScopeLabels) =>
+  isGlobalAdmin(actor) ? brandScopeLabels[scope] : scope==='SHARED' ? '共享资料' : '本品牌资料';
 /** 请求体数组一律规范为非空 string[]，避免把未知值传到 Prisma 查询。 */
 const collectionResourceIds = (value:unknown):string[] => Array.isArray(value)
   ? [...new Set(value.map((item)=>String(item).trim()).filter((item)=>item.length>0))].slice(0,60)
@@ -318,10 +320,10 @@ class ApiController {
     const actor=currentUser(id),me=libraryActorOf(actor);
     const writable=writableBrandScopes(me,store.teams);
     return {categories:resourceCategories,forms:resourceForms,
-      scopes:readableBrandScopes(me,store.teams).map((code)=>({code,label:brandScopeLabels[code]})),
+      scopes:readableBrandScopes(me,store.teams).map((code)=>({code,label:libraryScopeLabel(actor,code)})),
       // writableScope 是单值时代的兼容字段：只有一个可投范围时给出它，多选时交给 writableScopes。
       writableScope:writable.length===1?writable[0]:null,
-      writableScopes:writable.map((code)=>({code,label:brandScopeLabels[code]})),
+      writableScopes:writable.map((code)=>({code,label:libraryScopeLabel(actor,code)})),
       choosesBrandScope:choosesBrandScope(me),
       publishesDirectly:publishesDirectly(me),
       limits:uploadLimits,canReview:isAdmin(actor),canManageCollections:isAdmin(actor)};
@@ -438,8 +440,8 @@ class ApiController {
       canHardDelete:canHardDeleteResource(me),
       canReview:viewerCanReview&&resource.status==='PENDING_REVIEW',
       canArchive:(viewerIsAuthor||viewerCanReview)&&resource.status!=='ARCHIVED',
-      // 品牌超管可以提出转为两品牌通用，但只有总超管能终审发布，两个权限位分开。
-      canProposeShared:isAdmin(actor)&&(viewerCanReview||canManageSharedResource(me)),
+      // 跨范围共享仅总超管处理，品牌账号不会看到其他品牌存在的线索。
+      canProposeShared:canManageSharedResource(me),
       canPromoteShared:canManageSharedResource(me),
       sensitiveHints:sensitiveHints([viewing?.title,viewing?.summary,...(viewing?.tags??[])].join(' '))};
   }
@@ -605,7 +607,8 @@ class ApiController {
     if(!canHardDeleteResource(me))return LIBRARY_NOT_FOUND;
     const resource=await store.libraryResource(resourceId);
     if(!resource)return LIBRARY_NOT_FOUND;
-    if(body?.confirm!==true)return {error:'DELETE_CONFIRM_REQUIRED'};
+    const expectedTitle=resource.title.trim()||'未命名资料';
+    if(body?.confirm!==true||String(body?.confirmTitle??'').trim()!==expectedTitle)return {error:'DELETE_CONFIRM_REQUIRED'};
     const revisions=await store.libraryRevisions(resourceId);
     const keys=revisions.flatMap((revision)=>[revision.bodyKey,revision.coverKey,...revision.mediaKeys]).filter((key):key is string=>!!key);
     // 存储对象清理尽力而为：对象缺失不应阻断数据库记录的删除。
@@ -667,20 +670,11 @@ class ApiController {
     const actor=currentUser(id),me=libraryActorOf(actor);
     const resource=await store.libraryResource(resourceId);
     if(!resource)return LIBRARY_NOT_FOUND;
-    // 品牌超管可以提出通用，但只能由总超管终审发布，这里只留痕不改范围。
-    if(!isAdmin(actor))return LIBRARY_NOT_FOUND;
-    if(!canReviewResource(me,store.teams,resource)&&!canManageSharedResource(me))return LIBRARY_NOT_FOUND;
+    // 共享范围只允许总超管操作，避免品牌管理员越出自己的资料范围。
+    if(!canManageSharedResource(me))return LIBRARY_NOT_FOUND;
     await store.libraryAudit({id:randomUUID(),resourceId,actorId:actor.id,actorName:actor.name,action:'LIBRARY_SHARED_PROPOSED',note:String(body.reason??'').slice(0,200)||null});
     await this.audit(id,'LIBRARY_SHARED_PROPOSED','LEARNING_RESOURCE',resourceId);
     return {proposed:true};
-  }
-  @Get('learning-library/resources/:id/audit') async libraryAuditTrail(@Headers('x-demo-user') id:string|undefined,@Param('id') resourceId:string) {
-    const actor=currentUser(id),me=libraryActorOf(actor);
-    const resource=await store.libraryResource(resourceId);
-    if(!resource||!canReadResource(me,store.teams,resource)&&resource.authorId!==actor.id)return LIBRARY_NOT_FOUND;
-    const trail=await store.libraryAuditTrail(resourceId);
-    // 审核记录只在有权限时披露，普通读者拿不到审核人与退回原因。
-    return isAdmin(actor)||resource.authorId===actor.id?trail:[];
   }
   @Put('learning-library/local-objects') async libraryLocalUpload(@Query('key') key:string,@Query('expires') expires:string,@Query('token') token:string,@Req() req:any,@Res() res:Response) {
     if(!(libraryStorage instanceof LocalLibraryStorage))return res.status(404).json({error:'NOT_FOUND'});
@@ -947,7 +941,7 @@ class ApiController {
     const brandTeamIds=new Set(store.teams.filter(item=>(item.brand??'ZHENYAN')===brand).map(item=>item.id));
     const brandMembers=store.members.filter(member=>!!member.teamId&&brandTeamIds.has(member.teamId)&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN');
     const [personal,teamAverage,brandAverage]=await Promise.all([this.historicalMemberAverage(members,endDate),this.historicalMemberAverage(teamMembers,endDate),this.historicalMemberAverage(brandMembers,endDate)]);
-    return {month,...personal,benchmarks:{team:teamAverage,brand:brandAverage,brandName:brand==='YEMEI'?'野美':'帧颜'}};
+    return {month,...personal,benchmarks:{team:teamAverage,brand:brandAverage,brandName:isGlobalAdmin(actor)?(brand==='YEMEI'?'野美':'帧颜'):'当前范围'}};
   }
   @Get('metrics/historical-dispatch-values') async historicalDispatchValues(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('memberIds') requestedIds='') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
@@ -1213,8 +1207,8 @@ class ApiController {
     const crm=crmEmployeeIds.length?await this.crm.summary({date,brand,crmEmployeeIds,bindingRequired:true},isGlobalAdmin(actor)?8:4):null;
     const reliable=!!crm&&crm.syncStatus==='SUCCESS'&&!crm.warning;
     const expiresAt=Date.now()+5*60_000;
-    const label=brand==='ZHENYAN'?'帧颜':brand==='YEMEI'?'野美':'全站';
-    const value={brand,label,date,syncStatus:reliable?'SUCCESS':'STALE',syncedAt:crm?.syncedAt??new Date().toISOString(),cacheValidUntil:new Date(expiresAt).toISOString(),warning:crm?.warning??(!crmEmployeeIds.length?'当前品牌没有已绑定 CRM 的在岗成员':unbound?`${unbound} 名成员未绑定 CRM 员工 ID，昨日总数据未覆盖其 CRM 产出。`:null),summary:{memberCount:members.length,targetMemberCount:targets.filter((target)=>target>0).length,noRequirement:targets.filter((target)=>target===0).length,onLeave:onLeave.size,unbound,dailyLeadTarget:targets.reduce((sum,target)=>sum+target,0),validLeads:reliable?Number(crm?.values.valid_leads??0):null,totalCustomers:reliable?Number(crm?.values.total_customers??0):null,dispatchCustomers:reliable?Number(crm?.values.dispatch_customers??0):null,gmv:reliable?Number(crm?.values.gmv??0):null}};
+    const label=isGlobalAdmin(actor)?(brand==='ZHENYAN'?'帧颜':brand==='YEMEI'?'野美':'全站'):'当前范围';
+    const value={brand,label,date,syncStatus:reliable?'SUCCESS':'STALE',syncedAt:crm?.syncedAt??new Date().toISOString(),cacheValidUntil:new Date(expiresAt).toISOString(),warning:crm?.warning??(!crmEmployeeIds.length?'当前范围没有已绑定 CRM 的在岗成员':unbound?`${unbound} 名成员未绑定 CRM 员工 ID，昨日总数据未覆盖其 CRM 产出。`:null),summary:{memberCount:members.length,targetMemberCount:targets.filter((target)=>target>0).length,noRequirement:targets.filter((target)=>target===0).length,onLeave:onLeave.size,unbound,dailyLeadTarget:targets.reduce((sum,target)=>sum+target,0),validLeads:reliable?Number(crm?.values.valid_leads??0):null,totalCustomers:reliable?Number(crm?.values.total_customers??0):null,dispatchCustomers:reliable?Number(crm?.values.dispatch_customers??0):null,gmv:reliable?Number(crm?.values.gmv??0):null}};
     this.adminYesterdayBriefingCache.set(cacheKey,{expiresAt,value});return value;
   }
   @Get('management-follow-ups') async listManagementFollowUps(@Headers('x-demo-user') id?:string,@Query('teamId') requestedTeamId?:string) {const actor=currentUser(id);if(actor.role==='OPERATOR')return store.managementFollowUps({memberId:actor.id});const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(!teamId)return [];if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};return store.managementFollowUps({teamId});}
