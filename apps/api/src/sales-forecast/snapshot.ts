@@ -15,6 +15,7 @@ import type { CohortOutcome } from './cohort';
 import { resolveProjectParams } from './fallback';
 import type { ProjectParamCandidate, ProjectParamSource } from './fallback';
 import type { ProjectParams } from './formula';
+import type { LifetimeProject } from './gateway-client';
 
 export const MODEL_VERSION = 'v2.0.0';
 
@@ -238,6 +239,14 @@ export type SnapshotPayload = {
   brandParameters?: { lag1: LagParams; lag2: LagParams };
   /** 本次预测覆盖了多少派单量/项目——把「没算全」和「算不准」分开。 */
   coverage?: CoverageSnapshot;
+  /**
+   * 全周期项目产值。**不参与 lag 预测**，供「该派哪些项目」的决策地图使用。
+   *
+   * 与 `projects[].lag1/lag2` 的口径差异：这里不拆 lag、含全部成交（含第 3 个月及以后、
+   * 含复购），因此**不能**拿它的 per_capita 去替代表里的「成交率 × 客单价」。
+   * 缺失时不补 0，页面据此显示「该部分不可用」。
+   */
+  lifetime?: LifetimeProject[];
 };
 
 /** 网关 `totals` 里的覆盖计数（未含品牌整体回退）。 */
@@ -292,6 +301,8 @@ export const buildSnapshot = (input: {
   brandParameters?: RawBrandParameters | null;
   /** 网关的覆盖计数，用于对账「本项目解决了多少覆盖缺口」。 */
   coverage?: CoverageInput;
+  /** 全周期项目产值。回测链路不消费它，因此可选；缺失时不写进 payload。 */
+  lifetime?: LifetimeProject[];
 }): SnapshotPayload => {
   const brandParameters = brandLagParamsFrom(input.brandParameters);
   const projects = input.projects.map((raw) => {
@@ -338,6 +349,7 @@ export const buildSnapshot = (input: {
     warnings,
     brandParameters: brandParameters ?? undefined,
     coverage,
+    lifetime: input.lifetime?.length ? input.lifetime : undefined,
   };
 };
 

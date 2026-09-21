@@ -94,6 +94,33 @@ export type PoolResponse = {
   totals?: { dispatch_customers?: number; unconverted_customers?: number; mature_customers?: number };
 };
 
+/**
+ * 全周期项目产值。回答的是「派到某个项目的人最终值多少钱」，供「该派哪些项目」的决策地图使用。
+ *
+ * 与 `CohortsResponse.parameters` 的口径差异必须分清：
+ * - cohorts 拆 lag，只算派单后第 1、2 月的首次成交与复购 → 用于正向预测；
+ * - lifetime 不拆 lag，算客户**全部**成交额 → 用于项目取舍。
+ *
+ * 两者都按「首次派单项目」让客户互斥，所以同一批客户在两个口径下会被归到同一个项目，
+ * 但金额不同（lifetime 含第 3 个月及以后、含复购）。
+ */
+export type LifetimeProject = {
+  project: string;
+  dispatch_customers: number;
+  converted_customers: number;
+  /** 无样本时为 null，不是 0——0 会被页面读成「一分钱不值」。 */
+  conversion_rate: number | null;
+  amount: number;
+  /** 人均产值 = amount / dispatch_customers。分母为 0 时为 null。 */
+  per_capita: number | null;
+};
+
+export type LifetimeResponse = {
+  data_cutoff_month: string;
+  projects: LifetimeProject[];
+  totals: { dispatch_customers: number; converted_customers: number; amount: number };
+};
+
 export type CitiesResponse = {
   base_month: string;
   cities: Array<{ city: string; dispatch_customers: number; dispatches?: number; share: number; top_projects?: string[] }>;
@@ -197,6 +224,14 @@ export class ForecastGatewayClient {
 
   cities(scope: GatewayScope, baseMonth: string) {
     return this.post<CitiesResponse>('/v1/forecast-cities', { brand: scope.brand, base_month: baseMonth, ...this.scopeBody(scope) });
+  }
+
+  /**
+   * 全周期项目产值。`dataCutoffMonth` 与 cohorts 同义：回测时把可见数据截到与基准月对齐，
+   * 避免参数看到预测窗口内的成交。
+   */
+  lifetime(scope: GatewayScope, dataCutoffMonth?: string) {
+    return this.post<LifetimeResponse>('/v1/forecast-lifetime', { brand: scope.brand, ...this.cutoffBody(dataCutoffMonth), ...this.scopeBody(scope) });
   }
 
   /**

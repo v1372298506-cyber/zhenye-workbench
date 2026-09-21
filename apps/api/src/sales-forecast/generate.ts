@@ -100,8 +100,10 @@ export const generateSnapshot = async (input: {
       );
     }
 
-    // 其余三块并行取，任一块失败都让整份失败。
-    const [pool, cities] = await Promise.all([client.pool(scope, input.baseMonth), client.cities(scope, input.baseMonth)]);
+    // 其余几块并行取，任一块失败都让整份失败。
+    const [pool, cities, lifetime] = await Promise.all([
+      client.pool(scope, input.baseMonth), client.cities(scope, input.baseMonth), client.lifetime(scope),
+    ]);
 
     const payload = buildSnapshot({
       brand: input.brand,
@@ -118,6 +120,9 @@ export const generateSnapshot = async (input: {
       })),
       brandParameters: cohorts.brand_parameters,
       coverage: coverageInputFrom(cohorts.totals),
+      // 全周期产值用于项目取舍，不参与 lag 预测。取不到就不写进 payload，
+      // 页面据此显示「该部分不可用」——不要用 lag 参数凑一个替代值。
+      lifetime: lifetime.projects ?? [],
     });
 
     const durationMs = Date.now() - startedAt;

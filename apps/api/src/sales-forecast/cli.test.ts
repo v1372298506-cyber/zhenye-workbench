@@ -79,6 +79,7 @@ describe('对象维度生成', () => {
     pool: vi.fn(async () => ({ as_of_month: '2026-06', bands: [] })),
     cities: vi.fn(async () => ({ base_month: '2026-06', cities: [] })),
     channels: vi.fn(async () => ({ base_month: '2026-06', channels: [] })),
+    lifetime: vi.fn(async () => ({ data_cutoff_month: '2026-06', projects: [], totals: { dispatch_customers: 0, converted_customers: 0, amount: 0 } })),
     diagnosticsFor: vi.fn(() => ({ warnings: [], notes: [] })),
     dispatchCustomersTotalFor: vi.fn(() => 100),
   }) as unknown as ForecastSnapshotClient;
