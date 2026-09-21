@@ -131,6 +131,11 @@
 .library-editor-preview{border:1px dashed #d8d0f5!important;background:linear-gradient(150deg,#fff,#fbfaff)!important}
 .library-editor-preview h4{margin:8px 0 4px!important}
 .library-editor-preview-summary{margin:10px 0;color:#4a4555;line-height:1.75}
+/* 编辑器会从“资料详情”抽屉继续打开。独立层级避免详情遮罩截获上传与提交点击；
+   正文只在 body 内滚动，操作栏始终是最上层可点击区域。 */
+.library-editor-drawer .ant-drawer-content{isolation:isolate}
+.library-editor-drawer .ant-drawer-body{position:relative;z-index:1;overflow-y:auto}
+.library-editor-drawer .ant-drawer-footer{position:relative;z-index:2;pointer-events:auto;background:#fff;box-shadow:0 -8px 22px rgba(40,34,70,.06)}
 .library-editor-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 
 .library-review{display:grid;gap:16px}

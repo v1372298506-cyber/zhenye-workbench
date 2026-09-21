@@ -358,9 +358,13 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
 
   return <>
     <Drawer
+      rootClassName="library-editor-drawer"
       open={open}
       onClose={close}
       width={920}
+      // 编辑器从“资料详情”抽屉中打开时，必须高于详情抽屉及其遮罩。
+      // 否则视觉上在最前面，实际点击却会被下层遮罩截走。
+      zIndex={1200}
       maskClosable={false}
       title={<Space><span>{title}</span>{dirty && <Tag color="gold">有未保存的修改</Tag>}</Space>}
       footer={id && !submittedStatus && !loadError ? <div className="library-editor-footer">
