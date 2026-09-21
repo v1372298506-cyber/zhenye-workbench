@@ -136,6 +136,8 @@
 .library-editor-drawer .ant-drawer-content{isolation:isolate}
 .library-editor-drawer .ant-drawer-body{position:relative;z-index:1;overflow-y:auto}
 .library-editor-drawer .ant-drawer-footer{position:relative;z-index:2;pointer-events:auto;background:#fff;box-shadow:0 -8px 22px rgba(40,34,70,.06)}
+.library-editor-footer-shell{display:grid;gap:10px}
+.library-editor-submit-check{margin:0!important;font-size:12px}
 .library-editor-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 
 .library-review{display:grid;gap:16px}

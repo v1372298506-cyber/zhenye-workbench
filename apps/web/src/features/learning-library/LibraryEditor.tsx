@@ -65,6 +65,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [preview, setPreview] = useState(false);
   const [submittedStatus, setSubmittedStatus] = useState<LibraryResource['status']>();
   const [confirmClose, setConfirmClose] = useState(false);
+  const [actionIssue, setActionIssue] = useState('');
   const limits = options.limits;
 
   const loadDetail = async (targetId: string, fillLocal: boolean) => {
@@ -241,6 +242,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     setSnapshot(trimmed);
     setBodyMissing(false);
     setBodyReadFailed('');
+    setActionIssue('');
   };
 
   const saveDraft = async () => {
@@ -252,7 +254,9 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       onSaved(id);
       return true;
     } catch (error) {
-      message.error(libraryErrorText(error, '保存没有成功，请稍后重试。'));
+      const issue = libraryErrorText(error, '保存没有成功，请稍后重试。');
+      setActionIssue(issue);
+      message.error(issue);
       return false;
     } finally {
       setBusy(null);
@@ -272,10 +276,34 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     return null;
   };
 
+  /** 抽屉打开时，全局 toast 容易被遮罩覆盖；关键原因必须同时留在操作栏内。 */
+  const showActionIssue = (issue: string) => {
+    setActionIssue(issue);
+    message.warning(issue);
+  };
+
+  const focusFirstBlockingField = (issue: string) => {
+    const targetId = issue.includes('标题') ? 'library-editor-title'
+      : issue.includes('摘要') ? 'library-editor-summary'
+        : issue.includes('正文') ? 'library-editor-body'
+          : 'library-editor-media';
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(targetId);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (target instanceof HTMLElement) target.focus?.();
+    });
+  };
+
+  const currentSubmitBlocker = submitBlockers();
+
   const submit = async () => {
     if (!id || busy) return;
-    const blocker = submitBlockers();
-    if (blocker) { message.warning(blocker); return; }
+    if (currentSubmitBlocker) {
+      showActionIssue(currentSubmitBlocker);
+      focusFirstBlockingField(currentSubmitBlocker);
+      return;
+    }
+    setActionIssue('');
     await runSubmit();
   };
 
@@ -288,11 +316,14 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       await persistDraft();
       const updated = await api<LibraryResource>(`/learning-library/resources/${id}/submit`, { method: 'POST' });
       setSubmittedStatus(updated.status);
+      setActionIssue('');
       message.success(options.publishesDirectly ? '已直接发布：同事现在就能看到这篇资料' : '已提交审核：通过后才会对同事可见');
       onSaved(id);
       return true;
     } catch (error) {
-      message.error(libraryErrorText(error, options.publishesDirectly ? '发布没有成功，请稍后重试。' : '提交审核没有成功，请稍后重试。'));
+      const issue = libraryErrorText(error, options.publishesDirectly ? '发布没有成功，请稍后重试。' : '提交审核没有成功，请稍后重试。');
+      setActionIssue(issue);
+      message.error(issue);
       return false;
     } finally {
       setBusy(null);
@@ -317,28 +348,32 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       if (!result.success) throw new Error('OBJECT_NOT_FOUND');
       await loadDetail(id, false);
       setUploads((list) => list.filter((item) => item.key !== task.key));
+      setActionIssue('');
       message.success(`${uploadKindLabels[task.kind]}上传完成`);
       onSaved(id);
     } catch (error) {
-      setUploads((list) => list.map((item) => (item.key === task.key ? { ...item, status: 'FAILED', error: libraryErrorText(error, '上传没有成功，请重试。') } : item)));
+      const issue = libraryErrorText(error, '上传没有成功，请重试。');
+      setUploads((list) => list.map((item) => (item.key === task.key ? { ...item, status: 'FAILED', error: issue } : item)));
+      setActionIssue(issue);
     }
   };
 
   const pickFile = async (kind: 'COVER' | 'IMAGE' | 'VIDEO', file: File) => {
     if (!id) return;
     if (kind !== 'VIDEO') {
-      if (form === 'TEXT') { message.warning('纯文字稿件不能上传图片：请改为图文形式（需新建投稿）或删掉图片。'); return; }
-      if (kind === 'IMAGE' && imageCount + uploads.filter((task) => task.kind === 'IMAGE').length >= limits.maxImages) { message.warning(`单篇最多 ${limits.maxImages} 张图片，请删减后再上传。`); return; }
-      if (!imageMimeTypes.includes(file.type)) { message.warning('图片仅支持 JPG / PNG / WebP，请转换格式后重传。'); return; }
-      if (file.size > limits.maxImageBytes) { message.warning(`单张图片不能超过 ${formatBytes(limits.maxImageBytes)}，请压缩后重传。`); return; }
+      if (form === 'TEXT') { showActionIssue('纯文字稿件不能上传图片：请改为图文形式（需新建投稿）或删掉图片。'); return; }
+      if (kind === 'IMAGE' && imageCount + uploads.filter((task) => task.kind === 'IMAGE').length >= limits.maxImages) { showActionIssue(`单篇最多 ${limits.maxImages} 张图片，请删减后再上传。`); return; }
+      if (!imageMimeTypes.includes(file.type)) { showActionIssue('图片仅支持 JPG / PNG / WebP，请转换格式后重传。'); return; }
+      if (file.size > limits.maxImageBytes) { showActionIssue(`单张图片不能超过 ${formatBytes(limits.maxImageBytes)}，请压缩后重传。`); return; }
     } else {
-      if (form !== 'VIDEO') { message.warning('只有「视频」形式的稿件才能上传视频，请新建一个视频投稿。'); return; }
-      if (videoCount >= limits.maxVideos || pendingVideo) { message.warning('单篇最多 1 个视频。'); return; }
-      if (!videoMimeTypes.includes(file.type)) { message.warning('视频仅支持 MP4（H.264）；若无法在线预览，请转码后重传。'); return; }
-      if (file.size > limits.maxVideoBytes) { message.warning(`视频不能超过 ${formatBytes(limits.maxVideoBytes)}，请压缩或剪短后重传。`); return; }
+      if (form !== 'VIDEO') { showActionIssue('只有「视频」形式的稿件才能上传视频，请新建一个视频投稿。'); return; }
+      if (videoCount >= limits.maxVideos || pendingVideo) { showActionIssue('单篇最多 1 个视频。'); return; }
+      if (!videoMimeTypes.includes(file.type)) { showActionIssue('视频仅支持 MP4（H.264）；若无法在线预览，请转码后重传。'); return; }
+      if (file.size > limits.maxVideoBytes) { showActionIssue(`视频不能超过 ${formatBytes(limits.maxVideoBytes)}，请压缩或剪短后重传。`); return; }
     }
     const durationMs = kind === 'VIDEO' ? await probeVideoDurationMs(file) : null;
-    if (durationMs && durationMs > limits.maxVideoMs) { message.warning(`视频时长 ${formatDuration(durationMs)} 超过上限 ${formatDuration(limits.maxVideoMs)}，请剪短后重传。`); return; }
+    if (durationMs && durationMs > limits.maxVideoMs) { showActionIssue(`视频时长 ${formatDuration(durationMs)} 超过上限 ${formatDuration(limits.maxVideoMs)}，请剪短后重传。`); return; }
+    setActionIssue('');
     const task: UploadTask = { key: `${kind}-${Date.now()}-${file.name}`, name: file.name, kind, file, durationMs, status: 'UPLOADING' };
     setUploads((list) => [...list, task]);
     void runUpload(task);
@@ -367,17 +402,27 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       zIndex={1200}
       maskClosable={false}
       title={<Space><span>{title}</span>{dirty && <Tag color="gold">有未保存的修改</Tag>}</Space>}
-      footer={id && !submittedStatus && !loadError ? <div className="library-editor-footer">
-        <Space>
-          <Button icon={<SaveOutlined />} loading={busy === 'save'} onClick={() => void saveDraft()}>保存草稿</Button>
-          <Button type="primary" icon={<SendOutlined />} loading={busy === 'submit'} onClick={() => void submit()}>
-            {options.publishesDirectly ? '提交并直接发布' : '提交审核'}
-          </Button>
-        </Space>
-        <Space>
-          <Button icon={<EyeOutlined />} onClick={() => setPreview((value) => !value)}>{preview ? '收起预览' : '预览效果'}</Button>
-          <Button onClick={close}>关闭</Button>
-        </Space>
+      footer={id && !submittedStatus && !loadError ? <div className="library-editor-footer-shell">
+        {(currentSubmitBlocker || actionIssue) && <Alert
+          className="library-editor-submit-check"
+          type="warning"
+          showIcon
+          closable={!currentSubmitBlocker}
+          onClose={() => setActionIssue('')}
+          message={currentSubmitBlocker ? `发布前还需完成：${currentSubmitBlocker}` : actionIssue}
+        />}
+        <div className="library-editor-footer">
+          <Space>
+            <Button icon={<SaveOutlined />} loading={busy === 'save'} onClick={() => void saveDraft()}>保存草稿</Button>
+            <Button type="primary" icon={<SendOutlined />} loading={busy === 'submit'} onClick={() => void submit()}>
+              {options.publishesDirectly ? '提交并直接发布' : '提交审核'}
+            </Button>
+          </Space>
+          <Space>
+            <Button icon={<EyeOutlined />} onClick={() => setPreview((value) => !value)}>{preview ? '收起预览' : '预览效果'}</Button>
+            <Button onClick={close}>关闭</Button>
+          </Space>
+        </div>
       </div> : undefined}
     >
       {!id && <Card className="panel library-editor-create">
@@ -488,11 +533,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </div>
           <div className="library-editor-field">
             <Typography.Text>标题（必填）</Typography.Text>
-            <Input maxLength={200} showCount placeholder="例如：私信开场三句话，把「在吗」换成具体需求" value={meta.title} onChange={(event) => setMeta((current) => ({ ...current, title: event.target.value }))} disabled={!!submittedStatus} />
+            <Input id="library-editor-title" maxLength={200} showCount placeholder="例如：私信开场三句话，把「在吗」换成具体需求" value={meta.title} onChange={(event) => setMeta((current) => ({ ...current, title: event.target.value }))} disabled={!!submittedStatus} />
           </div>
           <div className="library-editor-field">
             <Typography.Text>摘要：这篇能解决什么问题（必填，卡片首屏会显示这一句）</Typography.Text>
-            <Input.TextArea rows={2} maxLength={500} showCount placeholder="用一句话说明适用场景与解决方式，例如：新客私信第一句不知道说什么时，用这三句话把回复率提上来。" value={meta.summary} onChange={(event) => setMeta((current) => ({ ...current, summary: event.target.value }))} disabled={!!submittedStatus} />
+            <Input.TextArea id="library-editor-summary" rows={2} maxLength={500} showCount placeholder="用一句话说明适用场景与解决方式，例如：新客私信第一句不知道说什么时，用这三句话把回复率提上来。" value={meta.summary} onChange={(event) => setMeta((current) => ({ ...current, summary: event.target.value }))} disabled={!!submittedStatus} />
           </div>
           <div className="library-editor-field">
             <Typography.Text>标签（可选，最多 20 个，用于搜索）</Typography.Text>
@@ -513,6 +558,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         <Card className="panel library-editor-section" title="正文">
           {bodyMissing && <Typography.Text type="secondary" className="library-editor-note">这篇稿件还没有保存过正文：直接写在下面，保存草稿或提交审核时会把正文作为对象上传到私有 OSS。</Typography.Text>}
           <Input.TextArea
+            id="library-editor-body"
             rows={12}
             value={bodyText}
             disabled={!!submittedStatus}
@@ -527,7 +573,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </div>
         </Card>
 
-        <Card className="panel library-editor-section" title="封面与媒体">
+        <Card id="library-editor-media" className="panel library-editor-section" title="封面与媒体">
           <Alert
             className="library-editor-limits"
             type="info"
@@ -548,10 +594,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
               <Button icon={<CloudUploadOutlined />} disabled={!id || !!submittedStatus || form === 'TEXT'}>上传图片（{imageCount}/{limits.maxImages}）</Button>
             </Upload>
             <Upload accept="video/mp4" showUploadList={false} disabled={!id || !!submittedStatus || form !== 'VIDEO'} beforeUpload={(file) => { void pickFile('VIDEO', file); return false; }}>
-              <Button icon={<VideoCameraOutlined />} disabled={!id || !!submittedStatus || form !== 'VIDEO'}>上传视频（{videoCount}/{limits.maxVideos}）</Button>
+              <Button icon={<VideoCameraOutlined />} disabled={!id || !!submittedStatus || form !== 'VIDEO'} onClick={() => { if (form === 'VIDEO' && videoCount < limits.maxVideos) setActionIssue('已打开本机文件选择：请选择 1 个 MP4（H.264）视频。'); }}>上传视频（{videoCount}/{limits.maxVideos}）</Button>
             </Upload>
           </div>
           {form === 'TEXT' && <Typography.Text type="secondary">当前是纯文字稿件：不需要也不能上传图片或视频。</Typography.Text>}
+          {form === 'VIDEO' && videoCount === 0 && <Typography.Text type="warning">发布前还需要上传 1 个 MP4（H.264）视频；选择文件后会在这里显示上传进度与失败原因。</Typography.Text>}
 
           {uploads.length > 0 && <div className="library-upload-list">
             {uploads.map((task) => <div className={`library-upload-item is-${task.status.toLowerCase()}`} key={task.key}>
