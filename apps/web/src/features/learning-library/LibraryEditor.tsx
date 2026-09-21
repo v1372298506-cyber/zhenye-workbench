@@ -268,10 +268,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   };
 
   const submit = async () => {
-    if (!id) return;
+    if (!id || busy) return;
     const blocker = submitBlockers();
     if (blocker) { message.warning(blocker); return; }
-    // 总超管的投稿直接发布、不可撤回，先让他确认一次。
+    // 总超管的投稿直接发布、不可撤回，先让他确认一次。确认层必须高于编辑抽屉，
+    // 否则两个组件的默认层级相同，抽屉会把确认层盖住，用户会误以为点击没有反应。
     if (options.publishesDirectly) { setConfirmPublish(true); return; }
     await runSubmit();
   };
@@ -603,13 +604,17 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
 
     <Modal
       open={confirmPublish}
+      zIndex={1200}
       title="确认直接发布"
       okText="确认发布"
       cancelText="再检查一下"
       okButtonProps={{ danger: true }}
       confirmLoading={busy === 'submit'}
       onCancel={() => setConfirmPublish(false)}
-      onOk={() => { void runSubmit().then((ok) => { if (ok) setConfirmPublish(false); }); }}
+      onOk={() => {
+        if (busy) return;
+        void runSubmit().then((ok) => { if (ok) setConfirmPublish(false); });
+      }}
     >
       <Space direction="vertical" size={8}>
         <Typography.Text>你的投稿不进入审核队列：提交后立即发布，同事马上就能看到。</Typography.Text>
