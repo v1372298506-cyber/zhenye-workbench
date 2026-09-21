@@ -236,7 +236,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   </div>;
 
   const showReviewerOnly = variant === 'review';
-  return <div className="library-detail">
+  return <div className={`library-detail ${showReviewerOnly ? 'library-detail-review' : 'library-detail-reader'}`}>
     <header className="library-detail-head">
       <Space wrap size={6}>
         <Tag color="purple">{categoryLabels[detail.category]}</Tag>

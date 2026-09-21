@@ -75,7 +75,12 @@
 .library-empty-copy small{color:#8d879b}
 .library-load-more{display:flex;justify-content:center;margin:6px 0 12px}
 
-.library-detail{display:grid;gap:16px}
+.library-detail-drawer .ant-drawer-header{padding:18px clamp(22px,3vw,42px)}
+.library-detail-drawer .ant-drawer-body{padding:26px clamp(22px,3vw,42px) 42px}
+.library-detail{display:grid;gap:16px;min-width:0}
+.library-detail-reader{max-width:1180px;margin:0 auto}
+.library-detail-reader .library-detail-head{max-width:960px}
+.library-detail-reader .library-summary-card{max-width:960px}
 .library-detail-head h3{margin:8px 0 4px!important}
 .library-summary-card{background:linear-gradient(135deg,#fff,#faf9ff)!important;border:1px solid #ece9f7!important}
 .library-summary-card p{margin:6px 0 0;font-size:15px;line-height:1.75;color:#2d2b36}
@@ -86,9 +91,12 @@
 .library-sensitive li{line-height:1.7}
 .library-body-skeleton{padding:6px 2px}
 .library-body-text{white-space:pre-wrap;overflow-wrap:anywhere;padding:18px 20px;border-radius:16px;background:#f7f7fb;color:#2d2b36;font-size:15px;line-height:2}
+.library-detail-reader .library-body-text{max-width:920px;margin:0 auto;padding:clamp(20px,2.5vw,32px);font-size:16px;line-height:2.05}
 .library-media{display:grid;gap:16px}
+.library-detail-reader .library-media{max-width:920px;margin:0 auto}
 .library-media-cover{display:grid;gap:6px}
 .library-cover-preview{width:100%;max-width:520px;border-radius:16px;overflow:hidden}
+.library-detail-reader .library-cover-preview{max-width:780px}
 .library-media-block{display:grid;gap:8px}
 .library-media-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .library-media-grid .library-media-image,.library-media-image{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:13px;overflow:hidden}
@@ -159,6 +167,11 @@
 .library-hero-actions .ant-typography{text-align:left}
 .library-search{max-width:none}
 .library-media-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.library-detail-drawer .ant-drawer-content-wrapper{width:100vw!important}
+.library-detail-drawer .ant-drawer-header{padding:16px 20px}
+.library-detail-drawer .ant-drawer-body{padding:20px 18px 32px}
+.library-detail-reader{max-width:none}
+.library-detail-reader .library-detail-head,.library-detail-reader .library-summary-card{max-width:none}
 }
 @media(max-width:767px){
 .page.library-page{padding:20px 14px 40px}

@@ -183,7 +183,8 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
     <Drawer
       open={!!detailId}
       onClose={() => setDetailId(undefined)}
-      width={920}
+      rootClassName="library-detail-drawer"
+      width="min(86vw, 1360px)"
       title="资料详情"
     >
       {detailId && <LibraryDetail
