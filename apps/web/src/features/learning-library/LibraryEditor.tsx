@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Alert, Button, Card, DatePicker, Drawer, Input, Modal, Progress, Select, Space, Spin, Tag, Typography, Upload, message } from 'antd';
 import { CloudUploadOutlined, DeleteOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -66,6 +66,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [submittedStatus, setSubmittedStatus] = useState<LibraryResource['status']>();
   const [confirmClose, setConfirmClose] = useState(false);
   const [actionIssue, setActionIssue] = useState('');
+  // 不再依赖 Upload 组件嵌套的隐藏 input。编辑抽屉叠在详情抽屉上时，浏览器会偶发丢失它的点击事件。
+  const videoFileInputRef = useRef<HTMLInputElement>(null);
   const limits = options.limits;
 
   const loadDetail = async (targetId: string, fillLocal: boolean) => {
@@ -379,6 +381,23 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     void runUpload(task);
   };
 
+  const chooseVideoFile = () => {
+    if (!id || submittedStatus || form !== 'VIDEO') return;
+    if (videoCount >= limits.maxVideos || pendingVideo) {
+      showActionIssue('单篇最多 1 个视频；请等待当前视频上传完成。');
+      return;
+    }
+    setActionIssue('已打开本机文件选择：请选择 1 个 MP4（H.264）视频。');
+    videoFileInputRef.current?.click();
+  };
+
+  const onVideoFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    // 清空后同一个文件也能重新选择，用于上传失败后的重试。
+    event.currentTarget.value = '';
+    if (file) void pickFile('VIDEO', file);
+  };
+
   const hints = useMemo(() => {
     const server = detail?.sensitiveHints ?? [];
     const local = localBodyHints(bodyText).filter((hint) => !server.includes(hint));
@@ -593,12 +612,24 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
             <Upload accept="image/jpeg,image/png,image/webp" multiple showUploadList={false} disabled={!id || !!submittedStatus || form === 'TEXT'} beforeUpload={(file) => { void pickFile('IMAGE', file); return false; }}>
               <Button icon={<CloudUploadOutlined />} disabled={!id || !!submittedStatus || form === 'TEXT'}>上传图片（{imageCount}/{limits.maxImages}）</Button>
             </Upload>
-            <Upload accept="video/mp4" showUploadList={false} disabled={!id || !!submittedStatus || form !== 'VIDEO'} beforeUpload={(file) => { void pickFile('VIDEO', file); return false; }}>
-              <Button icon={<VideoCameraOutlined />} disabled={!id || !!submittedStatus || form !== 'VIDEO'} onClick={() => { if (form === 'VIDEO' && videoCount < limits.maxVideos) setActionIssue('已打开本机文件选择：请选择 1 个 MP4（H.264）视频。'); }}>上传视频（{videoCount}/{limits.maxVideos}）</Button>
-            </Upload>
+            <input
+              ref={videoFileInputRef}
+              className="library-video-file-input"
+              type="file"
+              accept="video/mp4"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={onVideoFileSelected}
+            />
+            <Button
+              icon={<VideoCameraOutlined />}
+              disabled={!id || !!submittedStatus || form !== 'VIDEO' || videoCount >= limits.maxVideos || pendingVideo}
+              onClick={chooseVideoFile}
+            >上传视频（{videoCount}/{limits.maxVideos}）</Button>
           </div>
           {form === 'TEXT' && <Typography.Text type="secondary">当前是纯文字稿件：不需要也不能上传图片或视频。</Typography.Text>}
           {form === 'VIDEO' && videoCount === 0 && <Typography.Text type="warning">发布前还需要上传 1 个 MP4（H.264）视频；选择文件后会在这里显示上传进度与失败原因。</Typography.Text>}
+          {actionIssue && <Alert className="library-editor-media-issue" type="warning" showIcon message={actionIssue} />}
 
           {uploads.length > 0 && <div className="library-upload-list">
             {uploads.map((task) => <div className={`library-upload-item is-${task.status.toLowerCase()}`} key={task.key}>
