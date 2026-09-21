@@ -1,5 +1,7 @@
-/* 学习库：浏览瀑布流、详情、投稿编辑、投稿审核共用样式。桌面 3~4 列，窄屏 1 列。 */
-.library-page{display:grid;gap:18px}
+/* 学习库：浏览瀑布流、详情、投稿编辑、投稿审核共用样式。
+ * 这是内容型页面，不能沿用普通业务页的 1380px 居中上限：侧栏收起后，空出的宽度必须立即交给资料流。 */
+.page.library-page{display:grid;gap:22px;width:100%;max-width:none;margin:0;padding:28px clamp(24px,3vw,56px) 56px}
+.library-browse{display:grid;gap:20px;min-width:0}
 .library-hero{display:flex;justify-content:space-between;align-items:flex-start;gap:28px;padding:30px 34px;border-radius:26px;background:linear-gradient(130deg,#16142a 0%,#2f2a63 58%,#6d5dfc 148%);color:#fff;box-shadow:0 22px 52px rgba(38,32,78,.2)}
 .library-hero h2{margin:8px 0!important;color:#fff!important;font-size:32px!important}
 .library-hero .ant-typography{color:rgba(255,255,255,.76)}
@@ -10,12 +12,12 @@
 .library-hero-actions .ant-typography{margin:0;text-align:right}
 
 .library-toolbar .ant-card-body{padding:18px 20px}
-.library-collections{display:grid;gap:14px;margin-bottom:18px}
+.library-collections{display:grid;gap:14px;padding:2px 0 0}
 .library-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
 .library-section-heading h4{margin:4px 0!important;font-size:21px!important}
 .library-section-heading .ant-typography{display:block}
-.library-collection-row{display:flex;gap:14px;overflow-x:auto;padding:2px 2px 8px;scroll-snap-type:x proximity}
-.library-collection-card{flex:0 0 280px;overflow:hidden;border:1px solid #ece9f7;border-radius:18px;background:#fff;box-shadow:0 10px 24px rgba(38,32,78,.05);scroll-snap-align:start;transition:border-color .2s ease,box-shadow .2s ease,transform .2s ease}
+.library-collection-row{display:flex;gap:14px;overflow-x:auto;padding:2px 2px 8px;scroll-snap-type:x proximity;scroll-padding-inline:2px}
+.library-collection-card{flex:0 0 clamp(272px,19vw,328px);overflow:hidden;border:1px solid #ece9f7;border-radius:18px;background:#fff;box-shadow:0 10px 24px rgba(38,32,78,.05);scroll-snap-align:start;transition:border-color .2s ease,box-shadow .2s ease,transform .2s ease}
 .library-collection-card:hover{transform:translateY(-2px);box-shadow:0 15px 28px rgba(48,40,104,.1)}
 .library-collection-card.is-active{border-color:#6d5dfc;box-shadow:0 0 0 3px rgba(109,93,252,.13),0 15px 28px rgba(48,40,104,.1)}
 .library-collection-open{display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:left;cursor:pointer}
@@ -38,8 +40,9 @@
 .library-search{max-width:520px;flex:1 1 320px}
 .library-toolbar-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;flex-wrap:wrap}
 
-.library-grid{column-count:3;column-gap:16px}
+.library-grid{column-count:3;column-gap:18px}
 @media(min-width:1560px){.library-grid{column-count:4}}
+@media(min-width:2040px){.library-grid{column-count:5}}
 @media(max-width:1180px){.library-grid{column-count:2}}
 @media(max-width:767px){.library-grid{column-count:1}}
 .library-card{display:inline-block;width:100%;break-inside:avoid;-webkit-column-break-inside:avoid;margin:0 0 16px;border:1px solid rgba(109,93,252,.1);border-radius:18px;background:#fff;box-shadow:0 10px 26px rgba(32,37,48,.05);cursor:pointer;overflow:hidden;transition:transform .2s ease,box-shadow .2s ease}
@@ -142,6 +145,7 @@
 .library-review-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 
 @media(max-width:1023px){
+.page.library-page{padding:24px 22px 48px}
 .library-hero{padding:24px;flex-direction:column;gap:18px}
 .library-hero h2{font-size:26px!important}
 .library-hero-actions{align-items:flex-start;width:100%}
@@ -150,7 +154,7 @@
 .library-media-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:767px){
-.library-page{padding:20px 14px 40px}
+.page.library-page{padding:20px 14px 40px}
 .library-section-heading{gap:12px}
 .library-section-heading h4{font-size:19px!important}
 .library-collection-card{flex-basis:246px}
