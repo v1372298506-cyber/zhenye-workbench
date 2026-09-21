@@ -236,6 +236,9 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   </div>;
 
   const showReviewerOnly = variant === 'review';
+  const isAdminViewer = data.user?.role === 'SUPER_ADMIN' || data.user?.role === 'ZHENYAN_ADMIN' || data.user?.role === 'YEMEI_ADMIN';
+  // 面向组长、组员的学习以吸收内容为第一目标：视频与正文同时可见；超管仍保留完整的管理阅读顺序。
+  const useVideoStudyLayout = !showReviewerOnly && !isAdminViewer && detail.form === 'VIDEO';
   return <div className={`library-detail ${showReviewerOnly ? 'library-detail-review' : 'library-detail-reader'}`}>
     <header className="library-detail-head">
       <Space wrap size={6}>
@@ -271,13 +274,22 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
       {detail.category === 'DAILY_LEAD_TOP' && <Alert className="library-statistic" type="info" showIcon message={`统计日期：${detail.statisticDate ?? '未填写'}`} description="每日客资 TOP 分享是经核验的经验文章，不是实时 CRM 榜单；请勿把它当作实时排名引用。" />}
     </Card>
 
-    <Card className="panel" title="正文">
-      <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
-    </Card>
+    {useVideoStudyLayout ? <section className="library-video-study-layout">
+      <Card className="panel library-video-study-body" title="正文与学习要点">
+        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+      </Card>
+      <Card className="panel library-video-study-player" title="视频学习">
+        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
+      </Card>
+    </section> : <>
+      <Card className="panel" title="正文">
+        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+      </Card>
 
-    <Card className="panel" title="图片与视频">
-      <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
-    </Card>
+      <Card className="panel" title="图片与视频">
+        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
+      </Card>
+    </>}
 
     {showReviewerOnly && <Descriptions className="library-detail-facts" size="small" column={2} items={[
       { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
