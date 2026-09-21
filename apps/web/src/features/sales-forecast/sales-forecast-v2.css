@@ -89,3 +89,16 @@
   .forecast-coverage-line{grid-template-columns:1fr;gap:3px}
   .forecast-amount.is-hero .forecast-amount-value{font-size:26px}
 }
+
+/* ── 项目派单试算器 ───────────────────────────────────── */
+.forecast-calculator{display:flex;flex-direction:column;gap:16px}
+.forecast-calculator-total .forecast-calculator-amount{margin:0;font-variant-numeric:tabular-nums}
+
+/* 2×2 决策地图：颜色只做象限区分，不表示金额大小 */
+.forecast-quadrant-map{width:100%;height:auto;max-height:340px;color:var(--forecast-ink,#333)}
+.forecast-quadrant-dot{stroke:#fff;stroke-width:1.5}
+.forecast-quadrant-dot.is-core{fill:#52c41a}
+.forecast-quadrant-dot.is-verify{fill:#fa8c16}
+.forecast-quadrant-dot.is-base{fill:#1677ff}
+.forecast-quadrant-dot.is-trim{fill:#bfbfbf}
+.forecast-quadrant-legend{display:flex;flex-direction:column;gap:4px;margin-top:12px}

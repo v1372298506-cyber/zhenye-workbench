@@ -5,6 +5,7 @@ import { FeedbackState } from '../../shared/components/FeedbackState';
 import type { ForecastAccuracy, ForecastContext, ForecastSimulation, ForecastTeamComparison, ForecastTemplates } from '../../types';
 import { ForecastConditions, type ForecastSelection } from './ForecastConditions';
 import { ForecastHeadline } from './ForecastHeadline';
+import { ForecastProjectCalculator } from './ForecastProjectCalculator';
 import { ForecastStructurePanel } from './ForecastStructurePanel';
 import { ForecastTeamPanel } from './ForecastTeamPanel';
 import { SIMULATION_NOTE, forecastErrorText, monthLabel } from './sales-forecast-shared';
@@ -262,6 +263,21 @@ export default function SalesForecastV2Page() {
           children: visitedTabs.includes('STRUCTURE') ? (simulation
             ? <ForecastStructurePanel simulation={simulation} templates={templates} pool={context?.pool ?? null} overrides={overrides} level={level} onOverridesChange={setOverrides} />
             : <Card className="panel"><FeedbackState kind="empty" title="还没有可试算的结构" detail="需要该品牌该基准月有可用的成交预估快照。" /></Card>) : null,
+        },
+        {
+          key: 'CALCULATOR',
+          label: '项目派单试算',
+          // 这一页从空白开始填自己的计划，不依赖 simulation——它读的是全周期产值，
+          // 与基准月无关。所以只要求 context 里有 lifetime，没有也能明确说明原因。
+          children: visitedTabs.includes('CALCULATOR') ? <>
+            {context?.lifetime
+              ? <ForecastProjectCalculator lifetime={context.lifetime} level={level} />
+              : <Card className="panel"><FeedbackState
+                kind="empty"
+                title="这个品牌还没有全周期项目产值"
+                detail="它随快照一起生成。如果快照是在本功能上线前生成的，需要重新生成一次快照才会出现。"
+              /></Card>}
+          </> : null,
         },
         ...(showTeamTab ? [{
           key: 'TEAM',

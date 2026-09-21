@@ -157,6 +157,14 @@ export type ForecastCoverage = {
 export type ForecastConfidence = { level:ForecastConfidenceLevel;reason:string;fromTypeSafe:boolean;label:string;provisional:boolean;note:string };
 
 export type ForecastPoolBand = { band:string;label:string;customers:number;unconvertedCustomers:number;unconvertedEstimated:boolean;rate:number|null;ticket:number|null;matureCustomers:number;estimate:number|null;awaitingParams:boolean };
+/** 2×2 决策象限：主力 / 值得验证 / 基本面 / 优化空间。分界线由服务端判定，页面不自己算。 */
+export type ForecastQuadrant = 'CORE'|'VERIFY'|'BASE'|'TRIM';
+export type ForecastLifetimeRow = { project:string;parentGroup:ForecastParentGroup;customers:number;share:number;converted:number;conversionRate:number|null;amount:number;perCapita:number;quadrant:ForecastQuadrant };
+/**
+ * 全周期项目产值。与 `ForecastSimulation` 的按月预估是**两套口径**：
+ * 这里不拆 lag、含第 3 个月及以后、含复购，因此 perCapita 不能与「成交率 × 客单价」互相换算。
+ */
+export type ForecastLifetime = { totalCustomers:number;totalAmount:number;averagePerCapita:number|null;medianShare:number|null;rows:ForecastLifetimeRow[] };
 export type ForecastPool = { totalCustomers:number;pendingCustomers:number;amountBaseEstimated:boolean;bands:ForecastPoolBand[];estimate:number|null;complete:boolean;unresolvedBands:string[];note:string };
 
 export type ForecastContext = {
@@ -173,6 +181,8 @@ export type ForecastContext = {
   /** 没有可用快照时为 null，页面显示不可用而不是 0。 */
   structure:ForecastStructure|null;
   pool:ForecastPool|null;
+  /** 全周期项目产值，供项目试算器使用。快照里没有这段时为 null。 */
+  lifetime:ForecastLifetime|null;
   notes:string[];
 };
 

@@ -34,6 +34,7 @@ import {
   predictionMonthsOf,
   structureView,
   targetForecastSummaryOf,
+  lifetimeView,
   teamComparisonView,
   teamTarget,
   trialTargetView,
@@ -320,9 +321,13 @@ export class SalesForecastController {
       // 结构、池子都来自同一份快照，没有快照时为 null，由页面显示不可用而不是 0。
       structure: state.document ? structureView(state.document) : null,
       pool: state.document ? poolView(state.document.pool) : null,
+      // 全周期项目产值：供「该派哪些项目」的试算器使用，与 baseMonth 无关，
+      // 所以放在 context 而不是 simulate——改基准月不必重新取它。
+      lifetime: state.document ? lifetimeView(state.document) : null,
       notes: [
         '金额是历史成熟样本的期望值，不是保证成交金额',
         '城市与历史客户池只作方向参考，历史池金额不计入基准月派单队列的客观预估',
+        '项目试算用的「人均产值」是全周期口径（含第 3 个月及以后、含复购），与上面按月的预估口径不同，两者不可互相换算',
       ],
     };
   }

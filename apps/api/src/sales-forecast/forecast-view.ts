@@ -580,6 +580,56 @@ export const trialTargetView = (value: unknown): TargetView | null => {
  * 那就退化成全部客户数并把 `unconvertedEstimated` 标出来（历史快照同理），
  * 绝不静默按相等处理。
  */
+/**
+ * 全周期项目产值的决策地图（2×2）。
+ *
+ * 横轴「客户占比」用**中位数**而不是平均值分界：玻尿酸一个项目就占了约一半客户，
+ * 用平均值会把分界线推到所有项目之上，只剩它自己在「人多」那一侧。
+ *
+ * 纵轴「人均产值」用**全体平均**分界，因为它要回答的是「这个项目值不值得做」，
+ * 基准就该是整体平均水平，一句话能解释。
+ *
+ * 分界线和象限都在这里判定，页面直接用——否则「是否高于平均」会在前后端各算一次。
+ */
+export const lifetimeView = (document: SnapshotDocument) => {
+  const projects = (document.lifetime ?? []).filter((item) => item.dispatch_customers > 0 && item.per_capita != null);
+  if (!projects.length) return null;
+  const totalCustomers = projects.reduce((sum, item) => sum + item.dispatch_customers, 0);
+  const totalAmount = projects.reduce((sum, item) => sum + item.amount, 0);
+  const averagePerCapita = totalCustomers ? totalAmount / totalCustomers : null;
+  const shares = projects.map((item) => item.dispatch_customers / totalCustomers).sort((a, b) => a - b);
+  const medianShare = shares.length === 0
+    ? null
+    : shares.length % 2 === 1
+      ? shares[(shares.length - 1) / 2]
+      : (shares[shares.length / 2 - 1] + shares[shares.length / 2]) / 2;
+
+  return {
+    totalCustomers,
+    totalAmount,
+    averagePerCapita,
+    medianShare,
+    rows: projects.map((item) => {
+      const share = totalCustomers ? item.dispatch_customers / totalCustomers : 0;
+      const highValue = averagePerCapita != null && item.per_capita! >= averagePerCapita;
+      const manyCustomers = medianShare != null && share >= medianShare;
+      return {
+        project: item.project,
+        parentGroup: parentGroupOf(item.project),
+        customers: item.dispatch_customers,
+        share,
+        converted: item.converted_customers,
+        conversionRate: item.conversion_rate,
+        amount: item.amount,
+        perCapita: item.per_capita!,
+        // CORE 主力 / VERIFY 值得验证 / BASE 基本面 / TRIM 优化空间
+        quadrant: (highValue ? (manyCustomers ? 'CORE' : 'VERIFY') : (manyCustomers ? 'BASE' : 'TRIM')) as
+          'CORE' | 'VERIFY' | 'BASE' | 'TRIM',
+      };
+    }).sort((a, b) => b.perCapita - a.perCapita),
+  };
+};
+
 export const poolView = (pool: PoolSnapshot) => {
   const bands = pool.bands.map((band) => {
     const usable = band.rate != null && band.ticket != null;
