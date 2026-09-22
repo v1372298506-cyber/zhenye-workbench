@@ -11,6 +11,7 @@ import {
   formalTargetsFor,
   lagMaturityOf,
   latestPerTarget,
+  lifetimeView,
   memberTarget,
   normalizeOverrides,
   paramCoverageOf,
@@ -145,6 +146,37 @@ describe('参数覆盖度与空快照', () => {
     const damaged = asSnapshotDocument({ brand: 'ZHENYAN', baseMonth: '2026-06', projects: 'oops' });
     expect(damaged.projects).toEqual([]);
     expect(damaged.pool.bands).toEqual([]);
+  });
+
+  /**
+   * 解析器是白名单：往 payload 加字段却忘了同步这里，会表现成
+   * 「库里明明有、页面却说没有」。lifetime 上线时就踩过一次，
+   * 所以这条测试锁住「能原样带出来」，而不是只测「不抛异常」。
+   */
+  it('payload 里的全周期产值要原样带出来，不能被白名单丢掉', () => {
+    const row = { project: '玻尿酸', dispatch_customers: 100, converted_customers: 5, conversion_rate: 0.05, amount: 80000, per_capita: 800 };
+    const doc = asSnapshotDocument({ brand: 'ZHENYAN', baseMonth: '2026-08', lifetime: [row] });
+    expect(doc.lifetime).toEqual([row]);
+    // 缺失或结构不对时是 undefined（页面据此显示「不可用」），不能补成空数组冒充「没有产值」
+    expect(asSnapshotDocument({ brand: 'ZHENYAN' }).lifetime).toBeUndefined();
+    expect(asSnapshotDocument({ brand: 'ZHENYAN', lifetime: 'oops' }).lifetime).toBeUndefined();
+  });
+
+  it('全周期产值按「高于全体人均 / 高于占比中位」划四象限', () => {
+    const view = lifetimeView(asSnapshotDocument({
+      brand: 'ZHENYAN', baseMonth: '2026-08',
+      lifetime: [
+        { project: '主力', dispatch_customers: 300, converted_customers: 30, conversion_rate: 0.1, amount: 600000, per_capita: 2000 },
+        { project: '值得验证', dispatch_customers: 100, converted_customers: 10, conversion_rate: 0.1, amount: 200000, per_capita: 2000 },
+        { project: '基本面', dispatch_customers: 300, converted_customers: 9, conversion_rate: 0.03, amount: 150000, per_capita: 500 },
+        { project: '优化空间', dispatch_customers: 100, converted_customers: 3, conversion_rate: 0.03, amount: 50000, per_capita: 500 },
+      ],
+    }));
+    // 全体人均 = 1,000,000 / 800 = 1250；占比中位 = (0.125 + 0.375) / 2 = 0.25
+    expect(view?.averagePerCapita).toBeCloseTo(1250, 6);
+    expect(view?.medianShare).toBeCloseTo(0.25, 6);
+    const quadrant = Object.fromEntries((view?.rows ?? []).map((r) => [r.project, r.quadrant]));
+    expect(quadrant).toEqual({ 主力: 'CORE', 值得验证: 'VERIFY', 基本面: 'BASE', 优化空间: 'TRIM' });
   });
 });
 

@@ -63,6 +63,14 @@ export const channelRowsFrom = (channels: ChannelsResponse['channels']): Channel
   }));
 
 /** 读到的 payload 不保证结构完整（可能是旧版本或被手工改过），缺什么就补成空而不是抛异常。 */
+/**
+ * 把数据库里的 payload 还原成快照文档。
+ *
+ * 这是一份**白名单**：只拷贝这里显式列出的字段。往 `SnapshotPayload` 里加了新字段
+ * 却忘了加到这里，表现是「数据明明写进了库、页面却说没有」——上游生成、写入、
+ * 校验全部通过，只有读取这一环把它丢掉，排查时最容易怀疑错方向。
+ * 2026-09-22 的 lifetime 就踩过这个坑。
+ */
 export const asSnapshotDocument = (payload: unknown): SnapshotDocument => {
   const raw = (payload ?? {}) as Partial<SnapshotDocument>;
   const pool = raw.pool as PoolSnapshot | undefined;
@@ -76,6 +84,8 @@ export const asSnapshotDocument = (payload: unknown): SnapshotDocument => {
     cities: Array.isArray(raw.cities) ? raw.cities : [],
     channels: Array.isArray(raw.channels) ? raw.channels : undefined,
     warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+    // 全周期项目产值。缺字段和空数组都按「没有」处理，由页面显示不可用而不是 0。
+    lifetime: Array.isArray(raw.lifetime) ? raw.lifetime : undefined,
   };
 };
 
