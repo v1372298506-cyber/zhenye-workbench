@@ -79,6 +79,7 @@ import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
 import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
 import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
+import { canViewDispatchReference } from './app/access';
 export { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 import type {
   Goal,
@@ -127,6 +128,7 @@ const { Header, Sider, Content } = Layout;
 const { RangePicker } = DatePicker;
 const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
+const DispatchReferenceCalculator=lazy(()=>import('./features/dispatch-reference/DispatchReferenceCalculator'));
 const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
 const LearningLibraryPage=lazy(()=>import('./features/learning-library/LearningLibraryPage'));
 const roleLabel = {
@@ -2064,9 +2066,11 @@ export default function App() {
       ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" }]:[]),
       ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
       ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
+      ...(canViewDispatchReference(data.user,data.teams)?[{key:'/dispatch-reference',icon:<BarChartOutlined/>,label:'派单成交参考'}]:[]),
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
     ] : [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
+      ...(canViewDispatchReference(data.user,data.teams)?[{key:'/dispatch-reference',icon:<BarChartOutlined/>,label:'派单成交参考'}]:[]),
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: isAdminRole(data.user?.role)?"学习中心":"学习地图" }]:[]),
       ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
@@ -2083,7 +2087,7 @@ export default function App() {
         ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
-    [isAdmin, data.user?.role, data.user?.permissions],
+    [isAdmin, data.user, data.teams],
   );
   const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(key=>menu.some(item=>item.key===key));
   const mobilePrimaryKeys=data.user?.role==='MANAGER'?['/','/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]:['/','/daily-reports','/tasks'];
@@ -2174,6 +2178,7 @@ export default function App() {
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} />} />
+            <Route path="/dispatch-reference" element={canViewDispatchReference(data.user,data.teams)?<div className="page"><DispatchReferenceCalculator/></div>:<Navigate to="/" replace/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />

@@ -1,0 +1,9 @@
+.dispatch-reference { max-width: 1440px; margin: 0 auto; }
+.dispatch-reference-inputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-bottom: 12px; }
+.dispatch-reference-inputs label { display: flex; flex-direction: column; gap: 8px; font-weight: 600; }
+.dispatch-reference-inputs .ant-select, .dispatch-reference-inputs .ant-input-number-group-wrapper { width: 100%; }
+.dispatch-reference-meta { margin: 20px 0 12px; }
+.dispatch-reference-results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+.dispatch-reference-results .ant-statistic { margin-bottom: 12px; }
+.dispatch-reference-total { border-color: #4096ff; }
+.dispatch-reference .ant-descriptions { margin: 20px 0; }

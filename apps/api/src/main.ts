@@ -16,6 +16,7 @@ import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
 import { CrmGatewayClient } from './crm-gateway';
 import { WorkbenchStore } from './store';
+import { DispatchReferenceController } from './dispatch-reference/api';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
@@ -1268,7 +1269,7 @@ class ApiController {
   @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId)||isBrandScopedAdmin(actor)&&!canAccessTeamScope(actor,task.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
-@Module({ controllers: [ApiController], providers: [{ provide: WorkbenchStore, useValue: store }] })
+@Module({ controllers: [ApiController, DispatchReferenceController], providers: [{ provide: WorkbenchStore, useValue: store }] })
 class AppModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
 }

@@ -9,6 +9,7 @@ dist
 apps/api/prisma/dev.db
 data/workbench.json
 data/workbench.json.tmp
+data/dispatch-reference/
 secrets/
 __pycache__/
 *.pyc
