@@ -35,7 +35,6 @@ import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } fro
 import { filterResources, sortByPublishedDesc } from './learning-library/search';
 import { LocalLibraryStorage, verifyLocalToken } from './learning-library/storage';
 import { createLibraryStorage } from './learning-library/create-storage';
-import { SalesForecastController } from './sales-forecast/api';
 
 const store = new WorkbenchStore();
 const currentUser = (id?: string) => store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0];
@@ -175,14 +174,8 @@ class ApiController {
   }
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
-  private forecastModel(){return this.runtimeFile(resolve(__dirname,'forecast-model.json'));}
   private async syncJoinedAt(members:typeof store.members){const bound=members.filter((member)=>member.crmEmployeeId);if(!bound.length)return 0;try{const profiles=await this.crm.employees(bound.map((member)=>member.crmEmployeeId!));const byId=new Map(profiles.map((item)=>[item.crmEmployeeId,item.createdAt]));let changed=0;for(const member of bound){const date=byId.get(member.crmEmployeeId!);if(!date)continue;const joinedAt=new Date(`${date}T00:00:00+08:00`).toISOString();if(member.joinedAt!==joinedAt||member.joinedAtSource!=='CRM'){member.joinedAt=joinedAt;member.joinedAtSource='CRM';changed++;}}if(changed)await store.save();return changed;}catch(error){console.error('CRM employee joined-at sync failed',error);return 0;}}
   @Get('health') health() { return { status: 'ok', time: new Date().toISOString() }; }
-  @Get('sales-forecast/model') salesForecastModel(@Headers('x-demo-user') id?:string) {
-    if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};
-    const payload=this.forecastModel();
-    return payload??{error:'FORECAST_MODEL_UNAVAILABLE'};
-  }
   async runAutomaticInspection(){const sourceDate=shiftDate(shanghaiDate(),-1),existing=await store.inspectionRun(sourceDate);if(existing?.status==='COMPLETED')return existing;await store.startInspection(sourceDate);const admin=store.members.find(member=>member.active&&member.role==='SUPER_ADMIN');let completed=0;try{for(const team of store.teams){await this.managerDashboard(admin?.id,sourceDate,team.id);completed++;}return await store.finishInspection(sourceDate,'COMPLETED',completed);}catch(error){await store.finishInspection(sourceDate,'FAILED',completed,error instanceof Error?error.message:'UNKNOWN_ERROR');throw error;}}
   @Post('evidence-files')
   @UseInterceptors(FileInterceptor('file',{storage:diskStorage({destination:(_req,_file,done)=>{const dir=evidenceDirectory();mkdirSync(dir,{recursive:true});done(null,dir);},filename:(_req,file,done)=>done(null,`${randomUUID()}${extname(file.originalname).toLowerCase()}`)}),limits:{fileSize:12*1024*1024},fileFilter:(_req,file,done)=>done(null,/^(image\/(jpeg|png|webp)|audio\/(mpeg|mp4|wav|x-m4a)|application\/pdf)$/.test(file.mimetype))}))
@@ -1275,9 +1268,7 @@ class ApiController {
   @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId)||isBrandScopedAdmin(actor)&&!canAccessTeamScope(actor,task.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
-// 成交预估用独立控制器（独占目录 sales-forecast/），但共用同一个 WorkbenchStore 实例：
-// 它要读成员与团队做范围判定，另建一个实例会多开一份 Prisma 连接与内存镜像。
-@Module({ controllers: [ApiController, SalesForecastController], providers: [{ provide: WorkbenchStore, useValue: store }] })
+@Module({ controllers: [ApiController], providers: [{ provide: WorkbenchStore, useValue: store }] })
 class AppModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
 }

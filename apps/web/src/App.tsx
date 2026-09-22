@@ -9,7 +9,6 @@ import { FeedbackState } from './shared/components/FeedbackState';
 import { CrmDataStatus } from './shared/components/CrmDataStatus';
 import { NewcomerTag } from './shared/components/NewcomerTag';
 import { newcomerInfo } from './newcomer';
-import { SalesForecastPage } from './features/sales/SalesForecastPage';
 import { BoundedTable as Table } from './shared/components/BoundedTable';
 import './shared/components/desktop-scroll.css';
 import { monthPace } from './goal-progress';
@@ -130,8 +129,6 @@ const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({T
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
 const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
 const LearningLibraryPage=lazy(()=>import('./features/learning-library/LearningLibraryPage'));
-/** 成交预估 V2：新页面已接入菜单，用独立权限码 SALES_FORECAST 控制（规格第 1、9 节）。 */
-const SalesForecastV2Page=lazy(()=>import('./features/sales-forecast/SalesForecastV2Page'));
 const roleLabel = {
   OPERATOR: "业务专员",
   MANAGER: "组长",
@@ -2068,7 +2065,6 @@ export default function App() {
       ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
       ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
-      ...(canViewFeature(data.user,'SALES_FORECAST')?[{ key: "/sales-forecast-v2", icon: <BarChartOutlined />, label: "成交预估" }]:[]),
     ] : [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
@@ -2076,8 +2072,6 @@ export default function App() {
       ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
       { key: "/daily-reports", icon: <MessageOutlined />, label: data.user?.role==='OPERATOR'?'每日数据填报':'数据核验' },
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
-      // 成交预估：总超管的入口在下面 SUPER_ADMIN 专属菜单里（与作战流程等同组），这里排除它，避免超管出现两个同名入口。
-      ...(data.user?.role!=='SUPER_ADMIN'&&canViewFeature(data.user,'SALES_FORECAST')?[{ key: "/sales-forecast-v2", icon: <BarChartOutlined />, label: "成交预估" }]:[]),
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
@@ -2086,7 +2080,7 @@ export default function App() {
           ]
         : []),
       ...(data.user?.role === "SUPER_ADMIN"
-        ? [{key:'/sales-forecast-v2',icon:<BarChartOutlined/>,label:'成交预估'},{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
+        ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
     [isAdmin, data.user?.role, data.user?.permissions],
@@ -2193,10 +2187,6 @@ export default function App() {
             <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
-            <Route path="/sales-forecast" element={data.user?.role==='SUPER_ADMIN'?<SalesForecastPage/>:<Navigate to="/" replace/>}/>
-            {/* 成交预估 V2：新页面用独立权限码 SALES_FORECAST 控制（组长/组员由超管开通），超管按角色始终可进。
-                旧静态模型页面仍保留在 /sales-forecast（仅总超管直达），菜单不再指向它，等新页面验收通过后再移除。 */}
-            <Route path="/sales-forecast-v2" element={canViewFeature(data.user,'SALES_FORECAST')?<SalesForecastV2Page/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
               element={

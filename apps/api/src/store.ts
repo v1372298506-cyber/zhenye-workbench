@@ -3,8 +3,6 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Role } from './data';
-import { targetKeyOf } from './sales-forecast/forecast-view';
-import type { SnapshotTarget, SnapshotTargetType } from './sales-forecast/forecast-view';
 import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
 export type StoredApp = (typeof seedApps)[number];
@@ -57,68 +55,6 @@ export class WorkbenchStore {
   async historicalDispatchValueCache(id:string){return this.prisma.historicalDispatchValueCache.findUnique({where:{id}});}
   async upsertHistoricalDispatchValueCache(input:{id:string;memberId:string;crmEmployeeId:string;brand:string;startDate:string;endDate:string;dispatchCustomers:number;dealAmount:number;dispatchCustomerValue:number|null}){
     return this.prisma.historicalDispatchValueCache.upsert({where:{id:input.id},create:input,update:{dispatchCustomers:input.dispatchCustomers,dealAmount:input.dealAmount,dispatchCustomerValue:input.dispatchCustomerValue,cachedAt:new Date()}});
-  }
-  /* ── 成交预估快照与回测 ──────────────────────────────────────────────
-   * 和学习库同理：走 Prisma 直写，不进入 StoreData 内存镜像。
-   * 快照按月版本持续累积，persistDatabase 的 deleteMany + createMany 全表重写会把它们冲掉。
-   * 写入按 (brand, baseMonth, modelVersion, targetType, targetId) 幂等 upsert：
-   * 品牌级、团队级、成员级各一行，重跑同一个对象不会产生重复行。
-   * 默认对象是品牌级（targetId 为空串），读品牌视图时必须显式限定，否则会读到团队行。
-   */
-  async upsertSalesForecastSnapshot(input:{id:string;brand:string;baseMonth:string;dataCutoffMonth:string;modelVersion:string;status:string;error:string|null;payload:unknown;durationMs:number;target?:SnapshotTarget}){
-    const target=targetKeyOf(input.target);
-    return this.prisma.salesForecastSnapshot.upsert({
-      where:{brand_baseMonth_modelVersion_targetType_targetId:{brand:input.brand,baseMonth:input.baseMonth,modelVersion:input.modelVersion,...target}},
-      create:{id:input.id,brand:input.brand,baseMonth:input.baseMonth,dataCutoffMonth:input.dataCutoffMonth,modelVersion:input.modelVersion,status:input.status,error:input.error,payload:input.payload as any,durationMs:input.durationMs,...target},
-      // 更新时不带 id：同一行原地更新，避免把生成时间/唯一键改坏。
-      update:{dataCutoffMonth:input.dataCutoffMonth,status:input.status,error:input.error,payload:input.payload as any,durationMs:input.durationMs,generatedAt:new Date()},
-    });
-  }
-  /** 最近一次生成（含失败）。页面据此显示「上次生成失败」而不是悄悄用旧数据。 */
-  async latestSalesForecastSnapshot(input:{brand:string;baseMonth?:string;target?:SnapshotTarget}){
-    return this.prisma.salesForecastSnapshot.findFirst({where:{brand:input.brand,baseMonth:input.baseMonth,...targetKeyOf(input.target)},orderBy:{generatedAt:'desc'}});
-  }
-  /** 上一次成功快照：生成失败时把它的 payload 带下来，避免一次失败抹掉可用数据。 */
-  async lastSuccessfulSalesForecastSnapshot(input:{brand:string;target?:SnapshotTarget}){
-    return this.prisma.salesForecastSnapshot.findFirst({where:{brand:input.brand,...targetKeyOf(input.target),status:'SUCCESS'},orderBy:{generatedAt:'desc'}});
-  }
-  /** 不带 payload 的清单，用于页面的基准月选择与模型状态展示（默认品牌级）。 */
-  async salesForecastSnapshotIndex(input:{brand:string;target?:SnapshotTarget}){
-    return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,...targetKeyOf(input.target)},select:{baseMonth:true,status:true,modelVersion:true,dataCutoffMonth:true,error:true,generatedAt:true},orderBy:{generatedAt:'desc'}});
-  }
-  /**
-   * 生成器要用的名册：团队与成员（含 CRM 员工 ID）。
-   * 直接查库而不是读 DATA_FILE 的内存镜像——那个 JSON 是应急恢复文件，可能落后于数据库，
-   * 而「谁绑定过 CRM 员工 ID」决定了要不要生成这个人的快照，不能用过期的。
-   */
-  async salesForecastRoster(){
-    const [teams,members]=await Promise.all([
-      this.prisma.team.findMany({select:{id:true,name:true,brand:true},orderBy:{id:'asc'}}),
-      this.prisma.member.findMany({select:{id:true,name:true,teamId:true,crmEmployeeId:true,active:true,employmentStatus:true},orderBy:{id:'asc'}}),
-    ]);
-    return {teams,members};
-  }
-  /**
-   * 某个品牌下已生成过哪些对象（只取定位字段，不带 payload）。
-   * 页面「预测对象」选择器与「当前能给哪一级数字」的判断都用它，一次查询覆盖全部对象。
-   */
-  async salesForecastSnapshotTargets(brand:string){
-    return this.prisma.salesForecastSnapshot.findMany({where:{brand},select:{targetType:true,targetId:true,baseMonth:true,status:true,generatedAt:true},orderBy:{generatedAt:'desc'},take:2000});
-  }
-  /** 某一类对象的全部快照行（读团队/成员视图用），按生成时间倒序，由调用方取每对象最新一条。 */
-  async salesForecastSnapshotsOfType(input:{brand:string;targetType:SnapshotTargetType;baseMonth?:string;take?:number}){
-    return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,targetType:input.targetType,baseMonth:input.baseMonth},orderBy:{generatedAt:'desc'},take:Math.min(200,Math.max(1,input.take??60))});
-  }
-  /** 回测结果按 (brand, modelVersion, asOfMonth, targetMonth, lag) 幂等 upsert：重跑同一区间不会翻倍。 */
-  async upsertSalesForecastBacktest(input:{id:string;brand:string;modelVersion:string;asOfMonth:string;targetMonth:string;lag:number;wape:number|null;amountBias:number|null;samples:number;baselineWape:number|null;coverage?:number|null}){
-    return this.prisma.salesForecastBacktest.upsert({
-      where:{brand_modelVersion_asOfMonth_targetMonth_lag:{brand:input.brand,modelVersion:input.modelVersion,asOfMonth:input.asOfMonth,targetMonth:input.targetMonth,lag:input.lag}},
-      create:{...input,coverage:input.coverage??null},
-      update:{wape:input.wape,amountBias:input.amountBias,samples:input.samples,baselineWape:input.baselineWape,coverage:input.coverage??null},
-    });
-  }
-  async salesForecastBacktests(input:{brand:string;modelVersion?:string;take?:number}){
-    return this.prisma.salesForecastBacktest.findMany({where:{brand:input.brand,modelVersion:input.modelVersion},orderBy:[{asOfMonth:'desc'},{lag:'asc'}],take:Math.min(200,Math.max(1,input.take??120))});
   }
   async managementReviews(input:{date:string;teamId?:string;managerId?:string}){return this.prisma.managementReview.findMany({where:{date:input.date,teamId:input.teamId,managerId:input.managerId},orderBy:{submittedAt:'desc'}});}
   async upsertManagementReview(input:{id:string;date:string;managerId:string;teamId:string;issueSummary:string;actions:string;followUpMemberIds:string[];tomorrowPlan:string;submittedAt:Date}){return this.prisma.managementReview.upsert({where:{date_managerId:{date:input.date,managerId:input.managerId}},create:input,update:{teamId:input.teamId,issueSummary:input.issueSummary,actions:input.actions,followUpMemberIds:input.followUpMemberIds,tomorrowPlan:input.tomorrowPlan,submittedAt:input.submittedAt}});}
