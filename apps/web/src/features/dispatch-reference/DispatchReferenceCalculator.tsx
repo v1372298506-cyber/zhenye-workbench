@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Collapse, Descriptions, InputNumber, Select, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
 import { api } from '../../api';
-import { calculateReference, reliability, type ReferenceResponse } from './reference-model';
+import { buyerSignal, calculateReference, reliabilityProfile, type ReferenceResponse } from './reference-model';
 import './dispatch-reference.css';
 
 const money = (n: number | null | undefined) => n == null ? '暂无' : `${n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })} 元`;
 const rate = (n: number | null | undefined) => n == null ? '暂无' : `${(n * 100).toFixed(1)}%`;
 const days = (n: number | null | undefined) => n == null ? '无成交周期样本' : `${n.toFixed(1)} 天`;
+const moneyRange = (low: number | null, high: number | null) => low === null || high === null ? '暂无' : `${(low / 10000).toFixed(1)}–${(high / 10000).toFixed(1)} 万元`;
+const tierColor = (tier: 'REFERENCE' | 'DIRECTIONAL' | 'INSUFFICIENT') => tier === 'REFERENCE' ? 'green' : tier === 'DIRECTIONAL' ? 'orange' : 'red';
 
 export default function DispatchReferenceCalculator() {
   const [response, setResponse] = useState<ReferenceResponse>();
@@ -38,6 +40,9 @@ export default function DispatchReferenceCalculator() {
   const selected = children.find(p => p.id === child) ?? selectedParent;
   const estimate = calculateReference(selected, customers);
   const metrics = selected?.parameters;
+  const profile = reliabilityProfile(selected);
+  const signal = buyerSignal(selected, customers);
+  const lowVolume = !!signal && signal.expectedBuyers60 < 1;
   const expired = model && Date.now() - Date.parse(model.cutoffExclusive) > 90 * 86400000;
 
   return <div className="dispatch-reference">
@@ -60,25 +65,43 @@ export default function DispatchReferenceCalculator() {
           <Typography.Text type="secondary">同项目重复派单只计1人。选择父类时，旗下多个子项目按客户合并去重；各项目预估不可直接相加。</Typography.Text>
           <div className="dispatch-reference-meta">
             <Tag>固定一年参数</Tag><Tag>{selected?.source === 'PARENT' ? `参考父类：${selected.sourceName}` : '本项目历史参数'}</Tag>
-            {selected && <Tag color="orange">{reliability(selected)}</Tag>}
+            <Tag color={tierColor(profile.tier)}>{profile.label}</Tag>
           </div>
-          {selected?.source === 'PARENT' && <Alert type="info" showIcon
-            message={`${selected.name}历史样本为${selected.observed.samples}名派单客户、${selected.observed.buyers60}名60天成交客户，暂采用${selected.sourceName}的整套参数。`} />}
+          {profile.tier === 'INSUFFICIENT' && <Alert type="warning" showIcon
+            message="该项目自身样本不足，暂不输出金额"
+            description={`${selected?.name ?? '该项目'}目前仅有${selected?.observed.samples ?? 0}名成熟派单客户、${selected?.observed.buyers60 ?? 0}名60天成交客户。${selected?.source === 'PARENT' ? `不能把${selected.sourceName}的金额当作该子项目预测；可切换到父类查看方向。` : profile.reason}`} />}
           {expired && <Alert type="warning" showIcon message="模型数据截止已超过90天，建议复核并更新参数后再用于计划。" />}
-          {!metrics ? <Alert type="warning" message="该项目及所属父类样本不足，暂不展示金额。" />
+          {profile.tier === 'INSUFFICIENT' || !metrics ? null
             : !estimate ? <Alert type="info" message="请输入0到1000000之间的整数人数。" />
             : <>
-              <div className="dispatch-reference-results">
+              {(profile.tier === 'DIRECTIONAL' || lowVolume) && signal && <>
+                <Alert className="dispatch-reference-signal" type="info" showIcon
+                  message={lowVolume ? `这批${customers}人按历史均值相当于${signal.expectedBuyers60.toFixed(2)}名60天成交客户` : '该项目历史波动较大，金额只用于判断方向'}
+                  description={lowVolume ? `这类小批量更接近“本期可能0单或1单”，不适合把金额均值当作成交目标；约${signal.customersForOneBuyer}人派单才相当于1名60天内历史平均成交客户。` : profile.reason} />
+                <div className="dispatch-reference-results dispatch-reference-signal-results">
+                  <Card><Statistic title="60天成交客户历史均值" value={signal.expectedBuyers60} precision={2} suffix="人" />
+                    <Typography.Text type="secondary">不是承诺成交人数</Typography.Text>
+                  </Card>
+                  <Card><Typography.Text type="secondary">历史单笔成交金额</Typography.Text><div className="dispatch-reference-ticket">{moneyRange(signal.ticketLow, signal.ticketHigh)}</div>
+                    <Typography.Text type="secondary">按前30天与第31—60天成交客户均值</Typography.Text>
+                  </Card>
+                  <Card className="dispatch-reference-total"><Statistic title="两个月数学均值（辅助）" value={estimate.total} precision={0} suffix="元" />
+                    <div>已包含CRM复购贡献 {money(estimate.repeatTotal)}</div>
+                    <Typography.Text type="secondary">不作为保底目标</Typography.Text>
+                  </Card>
+                </div>
+              </>}
+              {profile.tier === 'REFERENCE' && !lowVolume && <div className="dispatch-reference-results">
                 {estimate.windows.map(w => <Card key={w.month}>
-                  <Statistic title={w.month === 1 ? '第1个月参考金额（前30天）' : '第2个月参考金额（第31—60天）'} value={w.amount} precision={0} suffix="元" />
+                  <Statistic title={w.month === 1 ? '第1个月参考均值（前30天）' : '第2个月参考均值（第31—60天）'} value={w.amount} precision={0} suffix="元" />
                   <div>其中CRM复购贡献 {money(w.repeatAmount)}</div>
-                  <Typography.Text type="secondary">预计该时段成交 {w.customers.toFixed(1)} 人</Typography.Text>
+                  <Typography.Text type="secondary">历史均值相当于 {w.customers.toFixed(1)} 名成交客户</Typography.Text>
                 </Card>)}
-                <Card className="dispatch-reference-total"><Statistic title="两个月累计参考金额" value={estimate.total} precision={0} suffix="元" />
-                  <div>已包含复购贡献 {money(estimate.repeatTotal)}</div>
+                <Card className="dispatch-reference-total"><Statistic title="两个月累计参考均值" value={estimate.total} precision={0} suffix="元" />
+                  <div>已包含CRM复购贡献 {money(estimate.repeatTotal)}</div>
                   <Typography.Text type="secondary">历史平均参考，不是保证业绩</Typography.Text>
                 </Card>
-              </div>
+              </div>}
               <Table size="small" rowKey="month" pagination={false} dataSource={metrics.windows}
                 columns={[
                   { title: '计算依据', render: (_,w) => w.month === 1 ? '前30天' : '第31—60天' },
@@ -87,7 +110,7 @@ export default function DispatchReferenceCalculator() {
                   { title: '该时段历史成交客户', dataIndex: 'buyers' },
                   { title: '计算公式', render: (_,w) => `${customers}人 × ${rate(w.rate)} × ${money(w.ticket)}` },
                 ]} scroll={{ x: 850 }} />
-              <Typography.Paragraph type="secondary">展示参数经过四舍五入，结果使用未舍入参数计算。第2个月包含新成交及再次成交；两个月成交人数不可直接相加。复购已含在金额中。</Typography.Paragraph>
+              <Typography.Paragraph type="secondary">展示参数经过四舍五入，结果使用未舍入参数计算。第2个月包含新成交及再次成交；两个月成交人数不可直接相加。复购已含在金额中。{profile.tier === 'DIRECTIONAL' ? '本项目的金额均值仅作为辅助，不用于制定保底目标。' : ''}</Typography.Paragraph>
               <Descriptions size="small" column={3} items={[
                 { key: 'samples', label: '参数派单样本', children: `${metrics.samples.toLocaleString()} 人` },
                 { key: 'buyers', label: '60天成交客户', children: `${metrics.buyers60.toLocaleString()} 人` },

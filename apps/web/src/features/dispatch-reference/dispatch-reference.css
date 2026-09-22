@@ -6,4 +6,7 @@
 .dispatch-reference-results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
 .dispatch-reference-results .ant-statistic { margin-bottom: 12px; }
 .dispatch-reference-total { border-color: #4096ff; }
+.dispatch-reference-signal { margin: 20px 0; }
+.dispatch-reference-signal-results { margin-top: 0; }
+.dispatch-reference-ticket { color: #1677ff; font-size: 26px; font-weight: 700; line-height: 1.8; }
 .dispatch-reference .ant-descriptions { margin: 20px 0; }
