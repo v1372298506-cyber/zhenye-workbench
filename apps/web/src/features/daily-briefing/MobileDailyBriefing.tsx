@@ -76,10 +76,11 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   const loadError=user.role==='MANAGER'?briefingDashboardError:personalError;
   const totalPages=cards.length+(user.role==='MANAGER'&&cards.length?1:0);
   const allViewed=cards.length>0&&visited.size>=cards.length;
-  const summaryReady=user.role!=='MANAGER'||!isSummaryPage||!!directionsByMember.TEAM;
-  const canFinish=manualOpen||(allViewed&&(!automaticOpen||(isSummaryPage&&summaryReady)||user.role!=='MANAGER'))||!!loadError||(!waiting&&cards.length===0);
+  // 阅览门槛只看“成员卡与团队汇总是否看完”，获客方向是异步补充数据；
+  // 不能因为一项延迟加载让用户已经看完日报却无法进入工作台。
+  const canFinish=manualOpen||(allViewed&&(!automaticOpen||isSummaryPage||user.role!=='MANAGER'))||!!loadError||(!waiting&&cards.length===0);
   const goTo=(next:number)=>{const value=Math.max(0,Math.min(totalPages-1,next));const feed=feedRef.current;if(feed)feed.scrollTo({top:value*feed.clientHeight,behavior:'smooth'});setIndex(value);};
-  const finish=()=>{if(!canFinish)return;if(automaticOpen){try{localStorage.setItem(storageKey,'done');}catch{/* Restricted storage: allow this session to continue. */}setDismissed(true);}setManualOpen(false);};
+  const finish=()=>{if(!canFinish)return;if(automaticOpen){try{localStorage.setItem(storageKey,'done');}catch{/* Restricted storage: allow this session to continue. */}setDismissed(true);}setManualOpen(false);window.requestAnimationFrame(()=>{document.body.style.overflow='';});};
   if(!open)return null;
   if(adminUser)return <AdminYesterdayBriefingPanel overview={adminOverview} error={adminOverviewError} onClose={()=>setManualOpen(false)}/>;
 

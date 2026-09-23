@@ -9,8 +9,12 @@ export function nextTrendState(previous:{status:string;sourceDate:string;consecu
 }
 
 export function alertLight(input:{followUpStatuses:string[];alertLevels:string[];dataComplete:boolean}):AlertLight {
-  if(input.followUpStatuses.includes('RED')||input.alertLevels.includes('RED'))return 'RED';
-  if(input.followUpStatuses.includes('YELLOW')||input.alertLevels.includes('YELLOW'))return 'YELLOW';
+  // 已建立的管理跟进是对异常的处理状态：未逾期时应展示为黄灯“跟进中”，
+  // 逾期才回到红灯。否则组长已处理，卡片仍显示原始红灯，会造成“点了没用”的误解。
+  if(input.followUpStatuses.includes('RED'))return 'RED';
+  if(input.followUpStatuses.includes('YELLOW'))return 'YELLOW';
+  if(input.alertLevels.includes('RED'))return 'RED';
+  if(input.alertLevels.includes('YELLOW'))return 'YELLOW';
   if(!input.dataComplete)return 'GRAY';
   return 'GREEN';
 }
