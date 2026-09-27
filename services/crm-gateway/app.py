@@ -331,10 +331,11 @@ def data() -> Metrics:
 def health() -> dict[str, str]:
     try:
         source = mirror()
-        source.client.ping()
-        # Keep the container reachable while the first private mirror is being
-        # built.  Data endpoints still call require_ready() and return an
-        # explicit pending state rather than invented zeroes.
+        # Docker calls this endpoint frequently.  It must only report local
+        # gateway readiness, not turn every container health probe into an
+        # upstream API request and exhaust the Open Platform rate limit.
+        # Business endpoints and scheduled syncs still fail closed when the
+        # provider is unavailable.
         return {"status": "ok" if source.meta("bootstrap_status") == "COMPLETE" else "syncing"}
     except OpenPlatformError as error:
         if error.detail == "OPEN_PLATFORM_NOT_CONFIGURED":
