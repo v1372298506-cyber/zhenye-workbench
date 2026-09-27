@@ -1,7 +1,7 @@
 import copy
 import unittest
 from datetime import date
-from dispatch_reference import aggregate, backtest, build_model, period, sql_text, validate_row
+from dispatch_reference import aggregate, backtest, build_model, mirror_rows, period, validate_row
 
 
 def row(month="2025-09-01", project="微整注射"):
@@ -54,17 +54,26 @@ class ReferenceTest(unittest.TestCase):
         unknown=next(p for p in m["projects"] if p["name"]=="鼻部整形")
         self.assertIsNone(unknown["parameters"])
 
-    def test_sql_boundaries_and_all_history_start(self):
-        sql=sql_text("channel_name LIKE '%帧颜%'")
-        self.assertNotIn("+WITH",sql)
-        self.assertNotIn("customer_type",sql)
-        self.assertIn("min(dispatched_at)",sql)
-        self.assertIn("HAVING first_at >=",sql)
-        self.assertIn("dateDiff('day',first_at,x.1)<30",sql)
-        self.assertIn("dateDiff('day',first_at,x.1)>=30",sql)
-        self.assertIn("addDays(toDate(f.first_at),60)",sql)
-        self.assertIn("GROUP BY de.id",sql)
-        self.assertIn("max_threads=2,max_execution_time=20",sql)
+    def test_mirror_rows_keep_first_dispatch_and_sixty_day_windows(self):
+        records={
+            "channels":[{"channel_id":1,"channel_name":"帧颜渠道"}],
+            "customers":[{"customer_id":101,"channel_id":1}],
+            "projects":[{"project_id":9,"project_name":"肉毒素"}], "project_types":[],
+            "dispatches":[{"dispatch_id":3,"customer_id":101,"create_time":"2026-07-01 10:00:00"}],
+            "dispatch_items":[{"item_id":7,"dispatch_id":3,"data_id":9,"data_type":0,"create_time":"2026-07-01 10:00:01"}],
+            "deals":[
+                {"deal_id":10,"customer_id":101,"amount":1000,"deal_status":1,"transaction_type":2,"deal_type":0,"create_time":"2026-07-03 10:00:00"},
+                {"deal_id":11,"customer_id":101,"amount":500,"deal_status":1,"transaction_type":2,"deal_type":1,"create_time":"2026-08-05 10:00:00"},
+            ],
+        }
+        source=type("Source",(),{"records":lambda self,kind:records.get(kind,[])})()
+        rows=mirror_rows(source,date(2026,9,1))
+        child=next(item for item in rows if item["project"]=="肉毒素")
+        self.assertEqual(child["samples"],1)
+        self.assertEqual(child["buyers60"],1)
+        self.assertEqual(child["month1_amount"],1000)
+        self.assertEqual(child["month2_amount"],500)
+        self.assertEqual(child["repeat_after_first_buyers"],1)
 
 
 if __name__ == '__main__': unittest.main()

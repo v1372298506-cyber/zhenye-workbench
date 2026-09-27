@@ -1,47 +1,33 @@
-import hmac
-import json
-import runpy
-import asyncio
-from calendar import monthrange
-from datetime import datetime, timedelta, timezone
-from os import environ
-from threading import BoundedSemaphore
-from time import sleep
-from urllib.request import Request, urlopen
+"""Internal CRM gateway backed only by the Taoxi Open Platform.
 
-import clickhouse_connect
-import pymysql
+Public workbench APIs continue to call /v1/query, /v1/deep-dive and related
+routes. This compatibility boundary lets the browser remain unchanged while
+the gateway migrates away from direct CRM database connections.
+"""
+from __future__ import annotations
+
+import hmac
+import os
+import threading
+from calendar import monthrange
+from collections import defaultdict
+from datetime import date, datetime
+from functools import lru_cache
+from typing import Any, Optional
+
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
+from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
+
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-# The CRM ClickHouse cluster occasionally rejects bursts with code 745.  Keep a
-# small number of expensive report reads in flight, then retry only that
-# transient overload instead of surfacing a raw 500 to workbench users.
-CRM_READ_SLOTS = BoundedSemaphore(3)
-
-
-@app.middleware("http")
-async def limit_crm_read_burst(request, call_next):
-    # 读 ClickHouse 的端点必须逐个登记在这里。按路径白名单判断而不是按前缀，
-    # 是为了避免新端点被前缀规则意外放进保护范围外——漏登记会直接绕过 3 并发槽，
-    # 全历史扫描类端点漏登记尤其危险。
-    if request.url.path not in {
-        "/v1/query", "/v1/deep-dive", "/v1/recent-deals", "/v1/employees",
-    }:
-        return await call_next(request)
-    acquired = await asyncio.to_thread(CRM_READ_SLOTS.acquire, True, 12)
-    if not acquired:
-        return JSONResponse({"detail": "CRM_BUSY_RETRY"}, status_code=503)
-    try:
-        return await call_next(request)
-    finally:
-        CRM_READ_SLOTS.release()
-
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "deal_customers", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
+REFRESH_SECONDS = max(60, int(os.environ.get("OPEN_PLATFORM_REFRESH_SECONDS", "300")))
+_refresh_lock = threading.Lock()
+_refreshing = False
 
 
 class Filter(BaseModel):
@@ -59,10 +45,10 @@ class Query(BaseModel):
 
 
 class DeepDiveQuery(BaseModel):
-    month: str | None = None
-    date: str | None = None
-    date_from: str | None = None
-    date_to: str | None = None
+    month: Optional[str] = None
+    date: Optional[str] = None
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
     brand: str = "ZHENYAN"
     crm_employee_ids: list[str] = []
 
@@ -71,394 +57,343 @@ class RecentDealsQuery(BaseModel):
     month: str
     crm_employee_ids: list[str] = []
     limit: int = 8
+    brand: str = "ZHENYAN"
 
 
 class EmployeeQuery(BaseModel):
     crm_employee_ids: list[str]
 
 
-def authorize(value: str | None):
-    expected = environ.get("CRM_GATEWAY_TOKEN", "")
+def authorize(value: str | None) -> None:
+    expected = os.environ.get("CRM_GATEWAY_TOKEN", "")
     actual = (value or "").removeprefix("Bearer ")
     if not expected or not hmac.compare_digest(expected, actual):
         raise HTTPException(401, "unauthorized")
 
 
-def month_range(value: str):
+def to_http(error: Exception) -> HTTPException:
+    if isinstance(error, HTTPException):
+        return error
+    if isinstance(error, OpenPlatformError):
+        return HTTPException(error.status, error.detail)
+    # Do not leak provider request details, local paths, or environment data.
+    return HTTPException(503, "CRM_GATEWAY_UNAVAILABLE")
+
+
+def month_range(value: str) -> tuple[str, str]:
     try:
-        start = datetime.strptime(value, "%Y-%m")
-    except ValueError as exc:
-        raise HTTPException(400, "invalid month") from exc
-    end = start.replace(day=monthrange(start.year, start.month)[1], hour=23, minute=59, second=59)
-    return start - timedelta(hours=8), end - timedelta(hours=8)
+        start = datetime.strptime(value, "%Y-%m").date()
+    except ValueError as error:
+        raise HTTPException(400, "invalid month") from error
+    return start.isoformat(), start.replace(day=monthrange(start.year, start.month)[1]).isoformat()
 
 
-def brand_condition(brand: str):
-    conditions = {
-        "ZHENYAN": "channel_name LIKE '%帧颜%'",
-        "YEMEI": "(channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
-        "ALL": "(channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
-    }
-    if brand not in conditions:
-        raise HTTPException(400, "invalid brand")
-    return conditions[brand]
-
-
-
-def query_range(values: dict[str, str]):
+def query_range(values: dict[str, str]) -> tuple[str, str]:
     if "date_from" in values or "date_to" in values:
         if not values.get("date_from") or not values.get("date_to"):
             raise HTTPException(400, "date_from and date_to are both required")
         try:
-            start = datetime.strptime(values["date_from"], "%Y-%m-%d")
-            end = datetime.strptime(values["date_to"], "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-        except ValueError as exc:
-            raise HTTPException(400, "invalid date range") from exc
+            start, end = date.fromisoformat(values["date_from"]), date.fromisoformat(values["date_to"])
+        except ValueError as error:
+            raise HTTPException(400, "invalid date range") from error
         if end < start:
             raise HTTPException(400, "invalid date range")
-        return start - timedelta(hours=8), end - timedelta(hours=8)
+        return start.isoformat(), end.isoformat()
     if "date" in values:
         try:
-            start = datetime.strptime(values["date"], "%Y-%m-%d")
-        except ValueError as exc:
-            raise HTTPException(400, "invalid date") from exc
-        return start - timedelta(hours=8), start.replace(hour=23, minute=59, second=59) - timedelta(hours=8)
+            selected = date.fromisoformat(values["date"])
+        except ValueError as error:
+            raise HTTPException(400, "invalid date") from error
+        return selected.isoformat(), selected.isoformat()
     if "month" in values:
         return month_range(values["month"])
     raise HTTPException(400, "month or date is required")
 
 
-def client():
-    config = runpy.run_path("/run/secrets/crm_settings.py")
-    return clickhouse_connect.get_client(
-        host=config["CLICKHOUSE_HOST"],
-        port=int(config["CLICKHOUSE_PORT"]),
-        username=config["CLICKHOUSE_USER"],
-        password=config["CLICKHOUSE_PASSWORD"],
-        database=config["CLICKHOUSE_DATABASE"],
-        connect_timeout=5,
-        send_receive_timeout=20,
-    )
+@lru_cache(maxsize=1)
+def mirror() -> CrmMirror:
+    return CrmMirror(OpenPlatformClient())
 
 
-def clickhouse_query(sql: str, parameters: dict | None = None):
-    for attempt in range(3):
+def parse_iso(value: Any) -> str:
+    return str(value or "")[:10]
+
+
+def in_range(value: Any, start: str, end: str) -> bool:
+    current = parse_iso(value)
+    return bool(current) and start <= current <= end
+
+
+def stable_id(value: Any) -> tuple[int, Any]:
+    try:
+        return (0, int(str(value)))
+    except ValueError:
+        return (1, str(value))
+
+
+class Metrics:
+    def __init__(self, source: CrmMirror):
+        self.source = source
+        self.customers = {str(row.get("customer_id")): row for row in source.records("customers")}
+        self.dispatches = {str(row.get("dispatch_id")): row for row in source.records("dispatches")}
+        self.dispatch_items = source.records("dispatch_items")
+        self.deals = {str(row.get("deal_id")): row for row in source.records("deals")}
+        self.deal_items = source.records("deal_items")
+        self.channels = source.records("channels")
+        self.employees = {str(row.get("crm_employee_id")): row for row in source.records("employees")}
+        self.projects = {str(row.get("project_id")): row.get("project_name") for row in source.records("projects")}
+        self.project_types = {str(row.get("type_id")): row.get("type_name") for row in source.records("project_types")}
+        self.organizations = {str(row.get("org_id")): row for row in source.records("organizations")}
+
+    def _project_name(self, item: dict[str, Any]) -> str:
+        name = self.projects.get(str(item.get("data_id"))) if int(item.get("data_type") or 0) == 0 else self.project_types.get(str(item.get("data_id")))
+        return str(name or "未标记项目")
+
+    def channel_scope(self, brand: str, employee_ids: list[str]) -> tuple[set[str], str | None]:
+        if brand not in {"ZHENYAN", "YEMEI", "ALL"}:
+            raise HTTPException(400, "invalid brand")
+        by_brand: set[str] = set()
+        for row in self.channels:
+            name = str(row.get("channel_name") or "")
+            channel_id = str(row.get("channel_id"))
+            if brand == "ALL" or (brand == "ZHENYAN" and "帧颜" in name) or (brand == "YEMEI" and ("野美" in name or "智美星翰" in name)):
+                by_brand.add(channel_id)
+        if not by_brand:
+            return set(), "CRM品牌渠道映射为空"
+        if not employee_ids:
+            return by_brand, None
+        managed: set[str] = set()
+        for employee_id in employee_ids:
+            row = self.employees.get(str(employee_id))
+            if row:
+                managed.update(str(value) for value in row.get("managed_channel_ids") or [])
+        if not managed:
+            return set(), "CRM员工ID尚未关联任何渠道"
+        return by_brand.intersection(managed), None
+
+    def _customer_ids(self, channel_ids: set[str]) -> set[str]:
+        return {customer_id for customer_id, row in self.customers.items() if str(row.get("channel_id")) in channel_ids}
+
+    @staticmethod
+    def _valid_deal(row: dict[str, Any]) -> bool:
+        return int(row.get("deal_status") or 0) != 2 and int(row.get("transaction_type") or 0) != 0
+
+    def summary(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+        channels, warning = self.channel_scope(brand, employee_ids)
+        if warning:
+            return self._empty(warning)
+        scoped_ids = self._customer_ids(channels)
+        customers = [row for row in self.customers.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
+        dispatches = [row for row in self.dispatches.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
+        dispatch_ids = {str(row.get("customer_id")) for row in dispatches}
+        valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
+        deal_customers = {str(row.get("customer_id")) for row in valid_deals}
+        total = len({str(row.get("customer_id")) for row in customers})
+        valid = len({str(row.get("customer_id")) for row in customers if row.get("customer_type") is None or int(row.get("customer_type") or 0) != 6})
+        return {
+            "total_customers": total,
+            "valid_customers": valid,
+            "dispatch_customers": len(dispatch_ids),
+            "new_customer_dispatch_customers": len(dispatch_ids.intersection({str(row.get("customer_id")) for row in customers})),
+            "deal_customers": len(deal_customers),
+            "deal_amount": round(sum(float(row.get("amount") or 0) for row in valid_deals), 2),
+            "deal_orders": len({str(row.get("deal_id")) for row in valid_deals}),
+            "dispatch_deal_customers": len(dispatch_ids.intersection(deal_customers)),
+        }
+
+    @staticmethod
+    def _empty(warning: str | None = None) -> dict[str, Any]:
+        result = {"total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0, "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0}
+        if warning:
+            result["warning"] = warning
+        return result
+
+    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+        channels, warning = self.channel_scope(brand, employee_ids)
+        if warning:
+            return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
+        scoped_ids = self._customer_ids(channels)
+        dispatches = [row for row in self.dispatches.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
+        by_customer: dict[str, dict[str, Any]] = {}
+        for row in sorted(dispatches, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("dispatch_id")))):
+            by_customer.setdefault(str(row.get("customer_id")), row)
+        items_by_dispatch: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in self.dispatch_items:
+            items_by_dispatch[str(item.get("dispatch_id"))].append(item)
+        first_project: dict[str, str] = {}
+        for customer_id, dispatch in by_customer.items():
+            items = sorted(items_by_dispatch.get(str(dispatch.get("dispatch_id")), []), key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("item_id"))))
+            first_project[customer_id] = self._project_name(items[0]) if items else "未标记项目"
+        valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
+        deals_by_customer: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for deal in valid_deals:
+            deals_by_customer[str(deal.get("customer_id"))].append(deal)
+        cycle_values: list[int] = []
+        project_summary: dict[str, dict[str, Any]] = {}
+        for customer_id, dispatch in by_customer.items():
+            name = first_project[customer_id]
+            row = project_summary.setdefault(name, {"name": name, "dispatch_customers": 0, "deal_customers": set(), "deal_orders": set(), "gmv": 0.0, "cycles": []})
+            row["dispatch_customers"] += 1
+            for deal in deals_by_customer.get(customer_id, []):
+                row["deal_customers"].add(customer_id)
+                row["deal_orders"].add(str(deal.get("deal_id")))
+                row["gmv"] += float(deal.get("amount") or 0)
+                cycle = self._cycle(dispatch, deal)
+                if cycle is not None:
+                    row["cycles"].append(cycle)
+                    cycle_values.append(cycle)
+        total_dispatch = len(by_customer)
+        dispatch_projects = [{"name": row["name"], "dispatch_customers": row["dispatch_customers"], "share": round(row["dispatch_customers"] / total_dispatch * 100, 2) if total_dispatch else 0, "deal_customers": len(row["deal_customers"]), "deal_orders": len(row["deal_orders"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in project_summary.values()]
+        dispatch_projects.sort(key=lambda row: (-row["dispatch_customers"], row["name"]))
+        items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in self.deal_items:
+            items_by_deal[str(item.get("deal_id"))].append(item)
+        deal_summary: dict[str, dict[str, Any]] = {}
+        for deal in valid_deals:
+            cycle = self._cycle(self.dispatches.get(str(deal.get("dispatch_id"))), deal)
+            for item in items_by_deal.get(str(deal.get("deal_id")), []):
+                name = self._project_name(item)
+                row = deal_summary.setdefault(name, {"name": name, "deal_orders": set(), "deal_customers": set(), "gmv": 0.0, "cycles": []})
+                row["deal_orders"].add(str(deal.get("deal_id")))
+                row["deal_customers"].add(str(deal.get("customer_id")))
+                row["gmv"] += float(item.get("amount") or 0)
+                if cycle is not None:
+                    row["cycles"].append(cycle)
+        deal_projects = [{"name": row["name"], "deal_orders": len(row["deal_orders"]), "deal_customers": len(row["deal_customers"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in deal_summary.values()]
+        deal_projects.sort(key=lambda row: (-row["deal_orders"], row["name"]))
+        all_deal_customers = {str(row.get("customer_id")) for row in valid_deals}
+        amount = round(sum(float(row.get("amount") or 0) for row in valid_deals), 2)
+        return {"deal_orders": len({str(row.get("deal_id")) for row in valid_deals}), "deal_customers": len(all_deal_customers), "gmv": amount, "average_order_value": round(amount / len(valid_deals), 2) if valid_deals else 0, "new_customer_dispatch_customers": len({customer_id for customer_id in by_customer if in_range(self.customers.get(customer_id, {}).get("create_time"), start, end)}), "dispatch_projects": dispatch_projects, "deal_projects": deal_projects, "cycle_days": round(sum(cycle_values) / len(cycle_values), 1) if cycle_values else None, "cycle_samples": len(cycle_values), "cycle_buckets": [sum(cycle <= 7 for cycle in cycle_values), sum(7 < cycle <= 30 for cycle in cycle_values), sum(cycle > 30 for cycle in cycle_values)]}
+
+    @staticmethod
+    def _cycle(dispatch: dict[str, Any] | None, deal: dict[str, Any]) -> int | None:
+        if not dispatch:
+            return None
         try:
-            return client().query(sql, parameters=parameters)
-        except Exception as exc:
-            overloaded = "Code: 745" in str(exc) or "SERVER_OVERLOADED" in str(exc)
-            if not overloaded or attempt == 2:
-                raise
-            sleep(0.4 * (attempt + 1))
+            start = date.fromisoformat(parse_iso(dispatch.get("create_time")))
+            end = date.fromisoformat(parse_iso(deal.get("deal_date")))
+        except ValueError:
+            return None
+        delta = (end - start).days
+        return delta if delta >= 0 else None
+
+    def recent_deals(self, month: str, brand: str, employee_ids: list[str], limit: int) -> list[dict[str, Any]]:
+        start, end = month_range(month)
+        channels, warning = self.channel_scope(brand, employee_ids)
+        if warning:
+            return []
+        scoped_ids = self._customer_ids(channels)
+        rows = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
+        items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in self.deal_items:
+            items_by_deal[str(item.get("deal_id"))].append(item)
+        values = []
+        for deal in sorted(rows, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("deal_id"))), reverse=True)[:limit]:
+            organization = self.organizations.get(str(deal.get("org_id"))) or {}
+            projects = sorted({self._project_name(item) for item in items_by_deal.get(str(deal.get("deal_id")), [])})
+            cycle = self._cycle(self.dispatches.get(str(deal.get("dispatch_id"))), deal)
+            values.append({"id": str(deal.get("deal_id")), "amount": float(deal.get("amount") or 0), "createdAt": str(deal.get("create_time") or ""), "dealDate": str(deal.get("deal_date") or ""), "organization": str(organization.get("org_name") or "未知机构"), "projects": "、".join(projects) or "未标记项目", "cycleDays": cycle or 0})
+        return values
 
 
-def employee_channel_ids(employee_ids: list[int]):
-    config = runpy.run_path("/run/secrets/crm_settings.py")
-    connection = pymysql.connect(
-        host=config["MYSQL_HOST"], port=int(config["MYSQL_PORT"]),
-        user=config["MYSQL_USER"], password=config["MYSQL_PASSWORD"],
-        database=config["MYSQL_DATABASE"], charset=config.get("MYSQL_CHARSET", "utf8mb4"),
-        connect_timeout=5, read_timeout=10,
-    )
-    try:
-        placeholders = ",".join(["%s"] * len(employee_ids))
-        with connection.cursor() as cursor:
-            cursor.execute(f"""
-                SELECT DISTINCT channel_id FROM channel_manager
-                WHERE tenant_id = 1 AND del_flag = 0 AND user_id IN ({placeholders})
-            """, employee_ids)
-            return [int(row[0]) for row in cursor.fetchall()]
-    finally:
-        connection.close()
+def _maybe_refresh(source: CrmMirror) -> None:
+    global _refreshing
+    age = source.incremental_age_seconds()
+    stale = age is None or age >= REFRESH_SECONDS
+    if not stale:
+        return
+    with _refresh_lock:
+        if _refreshing:
+            return
+        _refreshing = True
+
+    def refresh() -> None:
+        global _refreshing
+        try:
+            source.sync_incremental()
+        except Exception:
+            source.set_meta("last_sync_error", "OPEN_PLATFORM_REFRESH_FAILED")
+        finally:
+            with _refresh_lock:
+                _refreshing = False
+
+    threading.Thread(target=refresh, name="crm-open-platform-refresh", daemon=True).start()
 
 
-def brand_channel_ids(brand: str):
-    conditions = {
-        "ZHENYAN": "channel_name LIKE '%帧颜%'",
-        "YEMEI": "(channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
-        "ALL": "(channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')",
-    }
-    rows = clickhouse_query(
-        f"SELECT DISTINCT id FROM ods.channel WHERE del_flag = 0 AND {conditions[brand]}"
-    ).result_rows
-    return [int(row[0]) for row in rows]
-
-
-def official_channel_summary(start: datetime, end: datetime, channel_ids: list[int]):
-    token = environ.get("CRM_REPORT_TOKEN", "")
-    url = environ.get("CRM_REPORT_URL", "")
-    if not token or not url:
-        return None
-    local_start, local_end = start + timedelta(hours=8), end + timedelta(hours=8)
-    payload = json.dumps({
-        "channelIdList": [str(value) for value in channel_ids],
-        "startLocalDateTime": local_start.strftime("%Y-%m-%d %H:%M:%S"),
-        "endLocalDateTime": local_end.strftime("%Y-%m-%d %H:%M:%S"),
-    }).encode()
-    request = Request(url, data=payload, method="POST", headers={
-        "Authorization": token,
-        "Tenantid": "1",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "X-Frontend-Version": '{"webOaVersion":"web_taoxi_1.4.31.6"}',
-    })
-    with urlopen(request, timeout=20) as response:
-        result = json.load(response)
-    if result.get("code") != 200 or not isinstance(result.get("data"), dict):
-        raise RuntimeError(f"CRM official summary failed: {result.get('code')}")
-    return result["data"]
-
-
-@app.post("/v1/employees")
-def employees(body: EmployeeQuery, authorization: str | None = Header(default=None)):
-    authorize(authorization)
-    if not body.crm_employee_ids or any(not str(value).isdigit() for value in body.crm_employee_ids):
-        raise HTTPException(400, "invalid crm employee ids")
-    employee_ids = [int(value) for value in body.crm_employee_ids]
-    config = runpy.run_path("/run/secrets/crm_settings.py")
-    connection = pymysql.connect(
-        host=config["MYSQL_HOST"], port=int(config["MYSQL_PORT"]),
-        user=config["MYSQL_USER"], password=config["MYSQL_PASSWORD"],
-        database=config["MYSQL_DATABASE"], charset=config.get("MYSQL_CHARSET", "utf8mb4"),
-        connect_timeout=5, read_timeout=10,
-    )
-    try:
-        placeholders = ",".join(["%s"] * len(employee_ids))
-        with connection.cursor() as cursor:
-            cursor.execute(f"""
-                SELECT id, create_time FROM sys_user
-                WHERE id IN ({placeholders}) AND del_flag = 0
-            """, employee_ids)
-            return {"employees": [{"crm_employee_id": str(row[0]), "created_at": row[1].date().isoformat()} for row in cursor.fetchall()]}
-    finally:
-        connection.close()
+def data() -> Metrics:
+    source = mirror()
+    source.require_ready()
+    _maybe_refresh(source)
+    return Metrics(source)
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok"}
+def health() -> dict[str, str]:
+    try:
+        source = mirror()
+        source.client.ping()
+        # Keep the container reachable while the first private mirror is being
+        # built.  Data endpoints still call require_ready() and return an
+        # explicit pending state rather than invented zeroes.
+        return {"status": "ok" if source.meta("bootstrap_status") == "COMPLETE" else "syncing"}
+    except OpenPlatformError as error:
+        if error.detail == "OPEN_PLATFORM_NOT_CONFIGURED":
+            # Local/mock compose runs must remain usable without production
+            # provider credentials.  Gateway-mode requests still fail closed.
+            return {"status": "unconfigured"}
+        raise to_http(error)
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post("/v1/employees")
+def employees(body: EmployeeQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    authorize(authorization)
+    if not body.crm_employee_ids or any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    try:
+        values = data().employees
+        return {"employees": [{"crm_employee_id": employee_id, "created_at": parse_iso(values[employee_id].get("create_time"))} for employee_id in body.crm_employee_ids if employee_id in values]}
+    except Exception as error:
+        raise to_http(error)
 
 
 @app.post("/v1/query")
-def query(body: Query, authorization: str | None = Header(default=None)):
+def query(body: Query, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     authorize(authorization)
-    if body.version != "1.0" or body.dimensions or body.limit != 1:
+    if body.version != "1.0" or body.dimensions or body.limit != 1 or set(body.measures) != ALLOWED_MEASURES:
         raise HTTPException(400, "unsupported query shape")
-    if set(body.measures) != ALLOWED_MEASURES:
-        raise HTTPException(400, "unsupported measures")
     if any(item.op != "eq" or item.field not in ALLOWED_FILTERS for item in body.filters):
         raise HTTPException(400, "unsupported filters")
     values = {item.field: item.value for item in body.filters}
     start, end = query_range(values)
-    employee_value = values.get("crm_employee_ids")
-    employee_ids: list[int] = []
-    if employee_value:
-        parts = employee_value.split(",")
-        if not parts or any(not part.isdigit() for part in parts):
-            raise HTTPException(400, "invalid crm employee ids")
-        employee_ids = [int(part) for part in parts]
-    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
-    if employee_ids and not channel_ids:
-        return {"rows": [{
-            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0,
-            "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0,
-            "warning": "CRM员工ID尚未关联任何渠道",
-        }]}
-    brand = values.get("brand", "ZHENYAN")
-    if brand not in {"ALL", "ZHENYAN", "YEMEI"}:
-        raise HTTPException(400, "invalid brand")
-    brand_ids = brand_channel_ids(brand)
-    scoped_channel_ids = sorted(set(channel_ids).intersection(brand_ids)) if employee_ids else brand_ids
-    if not scoped_channel_ids:
-        return {"rows": [{
-            "total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0,
-            "deal_customers": 0, "deal_amount": 0,
-        }]}
-    official = official_channel_summary(start, end, scoped_channel_ids)
-    params = {"start": start, "end": end, "channel_ids": channel_ids, "brand": brand}
-    channel_filter = "channel_id IN {channel_ids:Array(UInt64)} AND channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "channel_id IN (SELECT id FROM brand_channels)"
-    customer_channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
-    sql = """
-    WITH brand_channels AS (
-      SELECT id FROM ods.channel
-      WHERE del_flag = 0 AND (
-        ({brand:String}='ZHENYAN' AND channel_name LIKE '%帧颜%') OR
-        ({brand:String}='YEMEI' AND (channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')) OR
-        ({brand:String}='ALL' AND (channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%'))
-      )
-    ),
-    customer_metrics AS (
-      SELECT uniqExact(id) AS total_customers, uniqExactIf(id, customer_type != 6) AS valid_customers
-      FROM ods.customer
-      WHERE tenant_id = 1 AND del_flag = 0 AND __CHANNEL_FILTER__
-        AND create_time >= {start:DateTime} AND create_time <= {end:DateTime}
-    ),
-    dispatch_metrics AS (
-      SELECT countDistinct(d.customer_id) AS dispatch_customers
-      FROM ods.customer_dispatch d
-      INNER JOIN ods.customer c ON c.id = d.customer_id
-      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
-        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
-    ),
-    new_customer_dispatch_metrics AS (
-      SELECT countDistinct(d.customer_id) AS new_customer_dispatch_customers
-      FROM ods.customer_dispatch d
-      INNER JOIN ods.customer c ON c.id = d.customer_id
-      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND c.tenant_id = 1 AND c.del_flag = 0 AND __CUSTOMER_CHANNEL_FILTER__
-        AND c.create_time >= {start:DateTime} AND c.create_time <= {end:DateTime}
-        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
-    ),
-    deal_metrics AS (
-      SELECT countDistinct(d.customer_id) AS deal_customers, sum(d.amount) AS deal_amount,
-        countDistinct(d.id) AS deal_orders,
-        uniqExactIf(d.customer_id, d.customer_id IN (SELECT customer_id FROM ods.customer_dispatch
-          WHERE tenant_id=1 AND del_flag=0 AND create_time >= {start:DateTime} AND create_time <= {end:DateTime})) AS dispatch_deal_customers
-      FROM ods.customer_deal d
-      INNER JOIN ods.customer c ON c.id = d.customer_id
-      WHERE d.tenant_id = 1 AND d.del_flag = 0 AND d.deal_status != 2 AND d.transaction_type != 0
-        AND c.del_flag = 0 AND c.customer_type != 6 AND __CUSTOMER_CHANNEL_FILTER__
-        AND d.create_time >= {start:DateTime} AND d.create_time <= {end:DateTime}
-    )
-    SELECT total_customers, valid_customers, dispatch_customers, new_customer_dispatch_customers, deal_customers, deal_amount, deal_orders, dispatch_deal_customers
-    FROM customer_metrics CROSS JOIN dispatch_metrics CROSS JOIN new_customer_dispatch_metrics CROSS JOIN deal_metrics
-    """.replace("__CHANNEL_FILTER__", channel_filter).replace("__CUSTOMER_CHANNEL_FILTER__", customer_channel_filter)
-    result = clickhouse_query(sql, parameters=params)
-    row = result.first_row or (0, 0, 0, 0, 0, 0, 0, 0)
-    return {"rows": [{
-        "total_customers": int(official.get("numberOfCustomers") or 0) if official else int(row[0] or 0),
-        "valid_customers": int(official.get("numberOfValidCustomers") or 0) if official else int(row[1] or 0),
-        "dispatch_customers": int(official.get("numberOfCustomersDispatched") or 0) if official else int(row[2] or 0),
-        "new_customer_dispatch_customers": int(row[3] or 0),
-        "deal_customers": int(row[4] or 0),
-        "deal_amount": float(official.get("amountOfOrdersCreated") or 0) if official else float(row[5] or 0),
-        "deal_orders": int(row[6] or 0),
-        "dispatch_deal_customers": int(row[7] or 0),
-    }]}
+    employee_ids = values.get("crm_employee_ids", "").split(",") if values.get("crm_employee_ids") else []
+    if any(not employee_id.isdigit() for employee_id in employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    try:
+        return {"rows": [data().summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
+    except Exception as error:
+        raise to_http(error)
 
 
 @app.post("/v1/deep-dive")
-def deep_dive(body: DeepDiveQuery, authorization: str | None = Header(default=None)):
+def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     authorize(authorization)
-    start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
-    if body.brand not in {"ALL", "ZHENYAN", "YEMEI"}:
-        raise HTTPException(400, "invalid brand")
     if any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
-    employee_ids = [int(value) for value in body.crm_employee_ids]
-    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
-    if employee_ids and not channel_ids:
-        return {"deal_orders": 0, "deal_customers": 0, "gmv": 0, "average_order_value": 0, "new_customer_dispatch_customers": 0, "dispatch_projects": [], "deal_projects": []}
-    params = {"start": start, "end": end, "brand": body.brand, "channel_ids": channel_ids}
-    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)} AND c.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
-    deal_channel_filter = "dc.channel_id IN {channel_ids:Array(UInt64)} AND dc.channel_id IN (SELECT id FROM brand_channels)" if employee_ids else "dc.channel_id IN (SELECT id FROM brand_channels)"
-    common = f"""
-    WITH brand_channels AS (
-      SELECT id FROM ods.channel WHERE del_flag=0 AND (
-        ({{brand:String}}='ZHENYAN' AND channel_name LIKE '%帧颜%') OR
-        ({{brand:String}}='YEMEI' AND (channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%')) OR
-        ({{brand:String}}='ALL' AND (channel_name LIKE '%帧颜%' OR channel_name LIKE '%野美%' OR channel_name LIKE '%智美星翰%'))
-      )
-    ), scoped_customers AS (
-      SELECT c.id AS customer_id,c.create_time AS customer_created_at
-      FROM ods.customer c WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
-    ), dispatch_rows AS (
-      SELECT d.customer_id AS customer_id,c.customer_created_at AS customer_created_at,d.id AS dispatch_id, d.create_time AS dispatch_time, di.id AS item_id,
-        if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) project_name
-      FROM ods.customer_dispatch d
-      INNER JOIN scoped_customers c ON c.customer_id=d.customer_id
-      LEFT JOIN ods.dispatch_item di ON di.dispatch_id=d.id AND di.tenant_id=1 AND di.del_flag=0
-      LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
-      LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
-      WHERE d.tenant_id=1 AND d.del_flag=0
-        AND d.create_time >= {{start:DateTime}} AND d.create_time <= {{end:DateTime}}
-    ), first_dispatch AS (
-      SELECT customer_id,min(customer_created_at) customer_created_at,
-        argMin(project_name,tuple(dispatch_time,dispatch_id,item_id)) dispatch_project
-      FROM dispatch_rows GROUP BY customer_id
-    ), valid_deals AS (
-      SELECT de.id AS deal_id,de.customer_id AS customer_id,toFloat64(de.amount) AS amount,
-        if(linked.dispatch_id=0 OR de.deal_date IS NULL OR toDate(de.deal_date)<toDate(linked.dispatch_time),
-          CAST(NULL AS Nullable(Int64)),dateDiff('day',toDate(linked.dispatch_time),toDate(de.deal_date))) AS cycle_days
-      FROM ods.customer_deal de INNER JOIN ods.customer dc ON dc.id=de.customer_id
-      LEFT JOIN (SELECT id AS dispatch_id,min(create_time) AS dispatch_time FROM ods.customer_dispatch
-        WHERE tenant_id=1 AND del_flag=0 GROUP BY id) linked ON linked.dispatch_id=de.dispatch_id
-      WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
-        AND dc.tenant_id=1 AND dc.del_flag=0 AND dc.customer_type!=6 AND __DEAL_CHANNEL_FILTER__
-        AND de.create_time >= {{start:DateTime}} AND de.create_time <= {{end:DateTime}}
-    )
-    """.replace("__DEAL_CHANNEL_FILTER__", deal_channel_filter)
-    overview = clickhouse_query(common + """SELECT uniqExact(deal_id),uniqExact(customer_id),sum(amount),
-      avg(cycle_days),count(cycle_days),countIf(cycle_days<=7),countIf(cycle_days>7 AND cycle_days<=30),countIf(cycle_days>30)
-      FROM valid_deals""", parameters=params).first_row or (0,0,0,None,0,0,0,0)
-    project_rows = clickhouse_query(common + """
-      SELECT fd.dispatch_project,uniqExact(fd.customer_id) dispatch_customers,
-        uniqExactIf(vd.customer_id,vd.deal_id!=0) deal_customers,uniqExactIf(vd.deal_id,vd.deal_id!=0) deal_orders,sum(vd.amount) gmv,
-        avgIf(vd.cycle_days,vd.deal_id!=0),countIf(vd.deal_id!=0 AND vd.cycle_days IS NOT NULL)
-      FROM first_dispatch fd LEFT JOIN valid_deals vd ON vd.customer_id=fd.customer_id
-      GROUP BY fd.dispatch_project ORDER BY dispatch_customers DESC
-    """, parameters=params).result_rows
-    total_dispatch = sum(int(row[1] or 0) for row in project_rows)
-    new_customer_dispatch = clickhouse_query(common + """
-      SELECT uniqExactIf(customer_id,customer_created_at >= {start:DateTime} AND customer_created_at <= {end:DateTime})
-      FROM first_dispatch
-    """, parameters=params).first_row or (0,)
-    dispatch_projects = [{"name":str(row[0] or "未标记项目"),"dispatch_customers":int(row[1] or 0),"share":round(int(row[1] or 0)/total_dispatch*100,2) if total_dispatch else 0,"deal_customers":int(row[2] or 0),"deal_orders":int(row[3] or 0),"gmv":float(row[4] or 0),"cycle_days":round(float(row[5]),1) if row[6] else None,"cycle_samples":int(row[6])} for row in project_rows]
-    deal_rows = clickhouse_query(common + """
-      , project_orders AS (
-      SELECT if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')) deal_project,
-        vd.deal_id AS deal_id,vd.customer_id AS customer_id,any(vd.cycle_days) cycle_days,sum(toFloat64(di.amount)) gmv
-      FROM valid_deals vd
-      INNER JOIN ods.customer_deal_item di ON di.deal_id=vd.deal_id AND di.tenant_id=1 AND di.del_flag=0
-      LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
-      LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
-      GROUP BY deal_project,vd.deal_id,vd.customer_id
-      ) SELECT deal_project,uniqExact(deal_id),uniqExact(customer_id),sum(gmv),avg(cycle_days),count(cycle_days)
-      FROM project_orders GROUP BY deal_project ORDER BY uniqExact(deal_id) DESC
-    """, parameters=params).result_rows
-    orders, customers, gmv = int(overview[0] or 0), int(overview[1] or 0), float(overview[2] or 0)
-    return {"deal_orders":orders,"deal_customers":customers,"gmv":gmv,"average_order_value":round(gmv/orders,2) if orders else 0,
-      "cycle_days":round(float(overview[3]),1) if overview[4] else None,"cycle_samples":int(overview[4]),
-      "cycle_buckets":[int(overview[5]),int(overview[6]),int(overview[7])],
-      "new_customer_dispatch_customers":int(new_customer_dispatch[0] or 0),
-      "dispatch_projects":dispatch_projects,
-      "deal_projects":[{"name":str(row[0] or "未标记项目"),"deal_orders":int(row[1] or 0),"deal_customers":int(row[2] or 0),"gmv":float(row[3] or 0),"cycle_days":round(float(row[4]),1) if row[5] else None,"cycle_samples":int(row[5])} for row in deal_rows]}
+    start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
+    try:
+        return data().deep_dive(start, end, body.brand, body.crm_employee_ids)
+    except Exception as error:
+        raise to_http(error)
 
 
 @app.post("/v1/recent-deals")
-def recent_deals(body: RecentDealsQuery, authorization: str | None = Header(default=None)):
+def recent_deals(body: RecentDealsQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     authorize(authorization)
-    start, end = month_range(body.month)
     if any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
-    employee_ids = [int(value) for value in body.crm_employee_ids]
-    channel_ids = employee_channel_ids(employee_ids) if employee_ids else []
-    if employee_ids and not channel_ids:
-        return {"deals": []}
-    limit = min(20, max(1, int(body.limit)))
-    params = {"start": start, "end": end, "brand": "%帧颜%", "channel_ids": channel_ids, "limit": limit}
-    channel_filter = "c.channel_id IN {channel_ids:Array(UInt64)}" if employee_ids else "c.channel_id IN (SELECT id FROM brand_channels)"
-    sql = f"""
-    WITH brand_channels AS (
-      SELECT id FROM ods.channel WHERE del_flag=0 AND enable_flag=1 AND channel_name LIKE {{brand:String}}
-    ), scoped_customers AS (
-      SELECT c.id AS customer_id FROM ods.customer c
-      WHERE c.tenant_id=1 AND c.del_flag=0 AND {channel_filter}
-        AND c.create_time >= {{start:DateTime}} AND c.create_time <= {{end:DateTime}}
-    )
-    SELECT de.id deal_id,toFloat64(de.amount) amount,de.create_time deal_created_at,de.deal_date deal_date,
-      any(ifNull(o.org_name,'未知机构')) organization,
-      arrayStringConcat(arraySort(groupUniqArray(if(di.data_type=0,p.project_name,if(di.data_type=1,pt.type_name,'未标记项目')))),'、') projects,
-      greatest(0,dateDiff('day',toDate(min(d.create_time)),toDate(de.deal_date))) cycle_days
-    FROM ods.customer_deal de
-    INNER JOIN scoped_customers sc ON sc.customer_id=de.customer_id
-    LEFT JOIN ods.customer_dispatch d ON d.id=de.dispatch_id AND d.tenant_id=1 AND d.del_flag=0
-    LEFT JOIN ods.organization o ON o.id=de.org_id AND o.del_flag=0
-    LEFT JOIN ods.customer_deal_item di ON di.deal_id=de.id AND di.tenant_id=1 AND di.del_flag=0
-    LEFT JOIN ods.project p ON di.data_type=0 AND di.data_id=p.id AND p.tenant_id=1 AND p.del_flag=0
-    LEFT JOIN ods.project_type pt ON di.data_type=1 AND di.data_id=pt.id AND pt.tenant_id=1 AND pt.del_flag=0
-    WHERE de.tenant_id=1 AND de.del_flag=0 AND de.deal_status!=2 AND de.transaction_type!=0
-    GROUP BY de.id,de.amount,de.create_time,de.deal_date
-    ORDER BY de.create_time DESC,de.id DESC LIMIT {{limit:UInt32}}
-    """
-    rows = clickhouse_query(sql, parameters=params).result_rows
-    return {"deals": [{"id":str(row[0]),"amount":float(row[1] or 0),"createdAt":row[2].isoformat(),"dealDate":str(row[3]),"organization":str(row[4] or "未知机构"),"projects":str(row[5] or "未标记项目"),"cycleDays":int(row[6] or 0)} for row in rows]}
+    try:
+        return {"deals": data().recent_deals(body.month, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))}
+    except Exception as error:
+        raise to_http(error)

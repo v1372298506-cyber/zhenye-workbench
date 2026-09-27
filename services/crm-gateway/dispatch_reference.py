@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import sys
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 TREE = {
@@ -235,16 +236,134 @@ def build_model(rows, start, cutoff):
     return payload
 
 
+def _moment(value):
+    """Parse an Open Platform timestamp without depending on provider internals."""
+    text = str(value or "")
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _stable_id(value):
+    try:
+        return (0, int(str(value)))
+    except ValueError:
+        return (1, str(value or ""))
+
+
+def mirror_rows(source, cutoff):
+    """Build aggregate cohort rows from the gateway's Open Platform mirror.
+
+    No customer row leaves this function.  It is the mirror equivalent of the
+    former read-only ClickHouse aggregation and deliberately keeps the same
+    customer/project/cohort semantics used by the published model.
+    """
+    start, end = period(str(cutoff))
+    cutoff_at = datetime.combine(end, datetime.min.time())
+    channel_ids = {
+        str(row.get("channel_id")) for row in source.records("channels")
+        if "帧颜" in str(row.get("channel_name") or "")
+    }
+    customer_ids = {
+        str(row.get("customer_id")) for row in source.records("customers")
+        if str(row.get("channel_id")) in channel_ids
+    }
+    projects = {str(row.get("project_id")): str(row.get("project_name") or "") for row in source.records("projects")}
+    project_types = {str(row.get("type_id")): str(row.get("type_name") or "") for row in source.records("project_types")}
+    items_by_dispatch = defaultdict(list)
+    for item in source.records("dispatch_items"):
+        items_by_dispatch[str(item.get("dispatch_id"))].append(item)
+
+    def project_pair(item):
+        raw = ""
+        if item:
+            raw = projects.get(str(item.get("data_id")), "") if int(item.get("data_type") or 0) == 0 else project_types.get(str(item.get("data_id")), "")
+        for parent, children in TREE.items():
+            if raw == parent:
+                return [(parent, parent)]
+            if raw in children:
+                return [(parent, parent), (parent, raw)]
+        return [("未识别项目", "未识别项目")]
+
+    first_dispatch = {}
+    for dispatch in source.records("dispatches"):
+        customer_id = str(dispatch.get("customer_id"))
+        dispatched_at = _moment(dispatch.get("create_time"))
+        if customer_id not in customer_ids or not dispatched_at or dispatched_at >= cutoff_at:
+            continue
+        items = items_by_dispatch.get(str(dispatch.get("dispatch_id"))) or [None]
+        for item in items:
+            item_time = _moment((item or {}).get("create_time")) or dispatched_at
+            item_id = str((item or {}).get("item_id") or "")
+            for parent, project in project_pair(item):
+                key = (customer_id, parent, project)
+                ordering = (dispatched_at, _stable_id(dispatch.get("dispatch_id")), item_time, _stable_id(item_id))
+                previous = first_dispatch.get(key)
+                if previous is None or ordering < previous[0]:
+                    first_dispatch[key] = (ordering, dispatched_at)
+
+    deals_by_customer = defaultdict(list)
+    for deal in source.records("deals"):
+        customer_id = str(deal.get("customer_id"))
+        created_at = _moment(deal.get("create_time"))
+        if customer_id not in customer_ids or not created_at or not (datetime.combine(start, datetime.min.time()) <= created_at < cutoff_at):
+            continue
+        if int(deal.get("deal_status") or 0) == 2 or int(deal.get("transaction_type") or 0) == 0 or float(deal.get("amount") or 0) <= 0:
+            continue
+        deals_by_customer[customer_id].append((created_at, _stable_id(deal.get("deal_id")), float(deal.get("amount") or 0), int(deal.get("deal_type") or 0)))
+    for events in deals_by_customer.values():
+        events.sort(key=lambda event: (event[0], event[1]))
+
+    grouped = {}
+    for (customer_id, parent, project), (_, first_at) in first_dispatch.items():
+        if first_at < datetime.combine(start, datetime.min.time()) or first_at.date() + timedelta(days=60) > end:
+            continue
+        events = [event for event in deals_by_customer.get(customer_id, []) if first_at <= event[0] and event[0].date() < first_at.date() + timedelta(days=60)]
+        cohort = first_at.date().replace(day=1).isoformat()
+        row = grouped.setdefault((parent, project, cohort), {
+            "parent": parent, "project": project, "cohort_month": cohort, "samples": 0, "buyers60": 0,
+            "repeat_after_first_buyers": 0, "month1_buyers": 0, "month2_buyers": 0,
+            "month1_amount": 0.0, "month2_amount": 0.0, "month1_repeat_amount": 0.0,
+            "month2_repeat_amount": 0.0, "_cycles": defaultdict(int),
+        })
+        row["samples"] += 1
+        if not events:
+            continue
+        row["buyers60"] += 1
+        cycle = (events[0][0].date() - first_at.date()).days
+        row["_cycles"][cycle] += 1
+        if any(event[3] == 1 for event in events[1:]):
+            row["repeat_after_first_buyers"] += 1
+        month1 = [event for event in events if (event[0].date() - first_at.date()).days < 30]
+        month2 = [event for event in events if (event[0].date() - first_at.date()).days >= 30]
+        for index, events_in_window in ((1, month1), (2, month2)):
+            if events_in_window:
+                row[f"month{index}_buyers"] += 1
+            row[f"month{index}_amount"] += sum(event[2] for event in events_in_window)
+            row[f"month{index}_repeat_amount"] += sum(event[2] for event in events_in_window if event[3] == 1)
+
+    rows = []
+    for row in grouped.values():
+        cycles = row.pop("_cycles")
+        row["cycle_hist"] = (sorted(cycles), [cycles[day] for day in sorted(cycles)])
+        rows.append(row)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cutoff", required=True)
     args = parser.parse_args()
     start,end = period(args.cutoff)
-    # The existing gateway owns credentials, brand scope and bounded queries.
-    from app import brand_condition, clickhouse_query
-    result = clickhouse_query(sql_text(brand_condition("ZHENYAN")),
-                              {"start":str(start)+" 00:00:00", "cutoff":str(end)+" 00:00:00"})
-    rows = list(result.named_results())
+    # The running gateway owns credentials and its Open Platform mirror.  This
+    # offline model generator has no database connection of its own.
+    from open_platform import CrmMirror, OpenPlatformClient
+    source = CrmMirror(OpenPlatformClient())
+    source.require_ready()
+    rows = mirror_rows(source, end)
     model = build_model(rows,start,end)
     print(json.dumps(model,ensure_ascii=False,allow_nan=False))
 

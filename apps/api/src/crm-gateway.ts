@@ -51,7 +51,7 @@ export class CrmGatewayClient {
     const started=Date.now();const url=process.env.CRM_GATEWAY_URL;
     if((process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return {status:'MOCK' as const,latencyMs:0,checkedAt:new Date().toISOString()};
     if(!url)return {status:'UNCONFIGURED' as const,latencyMs:0,checkedAt:new Date().toISOString()};
-    try{const response=await fetch(`${url.replace(/\/$/,'')}/health`,{signal:AbortSignal.timeout(3000)});return {status:response.ok?'HEALTHY' as const:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}catch{return {status:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}
+    try{const response=await fetch(`${url.replace(/\/$/,'')}/health`,{signal:AbortSignal.timeout(3000)});const payload=await response.json().catch(()=>null) as {status?:string}|null;return {status:payload?.status==='unconfigured'?'UNCONFIGURED' as const:response.ok?'HEALTHY' as const:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}catch{return {status:'UNHEALTHY' as const,latencyMs:Date.now()-started,checkedAt:new Date().toISOString()};}
   }
 
   async summary(scope: GatewayScope, mockSeed = 1, requestedCacheMs = this.metricCacheMs): Promise<MetricSummary> {
@@ -122,7 +122,7 @@ export class CrmGatewayClient {
   async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return [];
-    const key=`recent-deals:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];});
+    const key=`recent-deals:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(`gateway status ${response.status}`);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];});
   }
 
   async employees(crmEmployeeIds:string[]):Promise<CrmEmployee[]> {

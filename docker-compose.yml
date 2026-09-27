@@ -78,10 +78,15 @@ services:
     restart: unless-stopped
     environment:
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN}
-      CRM_REPORT_URL: ${CRM_REPORT_URL:-https://api.taoxiplan.com/api/report/v1/report/CHANNEL_CUSTOMER_DATA/summary}
-      CRM_REPORT_TOKEN: ${CRM_REPORT_TOKEN:-}
+      OPEN_PLATFORM_BASE_URL: ${OPEN_PLATFORM_BASE_URL:-https://api.taoxiplan.com}
+      OPEN_PLATFORM_APP_KEY: ${OPEN_PLATFORM_APP_KEY:-}
+      OPEN_PLATFORM_APP_SECRET: ${OPEN_PLATFORM_APP_SECRET:-}
+      OPEN_PLATFORM_USER_AGENT: ${OPEN_PLATFORM_USER_AGENT:-Zhenye-Workbench-CRM/1.0}
+      OPEN_PLATFORM_BOOTSTRAP_START: ${OPEN_PLATFORM_BOOTSTRAP_START:-2024-01-01}
+      OPEN_PLATFORM_MIRROR_PATH: /app/data/open_platform.sqlite3
+      OPEN_PLATFORM_REFRESH_SECONDS: ${OPEN_PLATFORM_REFRESH_SECONDS:-300}
     volumes:
-      - ./secrets/crm_settings.py:/run/secrets/crm_settings.py:ro
+      - crm_gateway_data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
@@ -110,4 +115,5 @@ services:
 
 volumes:
   postgres_data:
+  crm_gateway_data:
   workbench_data:

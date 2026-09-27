@@ -18,10 +18,12 @@ def main():
     sys.path.insert(0, str(root / "services/crm-gateway"))
     from dispatch_reference import period
     period(args.cutoff)
-    command = "sudo docker compose -f /opt/zhenyan-workbench/docker-compose.yml exec -T crm-gateway python - --cutoff " + args.cutoff
+    # The model is built from the gateway's private Open Platform mirror.  Do
+    # not stream generator source into the container: that old path made it
+    # too easy to keep a hidden direct-CRM implementation alive.
+    command = "sudo docker compose -f /opt/zhenyan-workbench/docker-compose.yml exec -T crm-gateway python /app/dispatch_reference.py --cutoff " + args.cutoff
     result = subprocess.run(["ssh", "-i",args.identity,"-o","IdentitiesOnly=yes","-o","BatchMode=yes",
                              "-o","ConnectTimeout=10",args.host,command],
-                            input=(root/"services/crm-gateway/dispatch_reference.py").read_text(),
                             capture_output=True,text=True,timeout=90)
     if result.returncode:
         # The remote generator only emits an exception class, never connection details.
