@@ -5,7 +5,7 @@ describe('CRM gateway adapter', () => {
   it('uses only whitelisted semantic measures', () => {
     expect(buildGatewayQuery({ month:'2026-08', crmEmployeeIds:['1836329200961851392'] })).toEqual({
       version:'1.0', dimensions:[],
-      measures:['total_customers','valid_customers','dispatch_customers','new_customer_dispatch_customers','deal_customers','deal_amount'],
+      measures:['total_customers','valid_customers','dispatch_customers','new_customer_dispatch_customers','dispatch_organizations','deal_customers','deal_organizations','deal_amount'],
       filters:[{field:'month',op:'eq',value:'2026-08'},{field:'crm_employee_ids',op:'eq',value:'1836329200961851392'}],
       limit:1,
     });
@@ -61,6 +61,17 @@ describe('CRM gateway adapter', () => {
       expect(result.syncStatus).toBe('STALE');
       expect(result.values).toEqual({});
       expect(result.warning).toBe('CRM 客户与派单已同步，正在同步派单项目；获客方向、项目结构与成交指标暂不展示。');
+    } finally {
+      globalThis.fetch=originalFetch;
+      process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
+    }
+  });
+  it('uses a human-facing message for an upstream data-source 503 in secondary reads', async () => {
+    const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
+    process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
+    globalThis.fetch=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_DATA_UNAVAILABLE'})}) as unknown as typeof fetch;
+    try {
+      await expect(new CrmGatewayClient().deepDive({month:'2026-09'})).rejects.toThrow('CRM 数据源暂时不可用，系统会自动重试；请稍后刷新查看。');
     } finally {
       globalThis.fetch=originalFetch;
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;

@@ -66,7 +66,9 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | `valid_customers` | `valid_leads` / 有效客资 | 整数 | 所选区间内建档、且不属于无效客户类型的客户 ID 去重数。 |
 | `dispatch_customers` | `dispatch_customers` / 本期实际派单客户 | 整数 | 所选区间内派单记录创建、客户 ID 去重数。 |
 | `new_customer_dispatch_customers` | `new_customer_dispatch_customers` / 本期新建客户派单 | 整数 | 客户建档与派单记录创建均在所选区间的客户 ID 去重数。 |
+| `dispatch_organizations` | `dispatch_organizations` / 派单机构数 | 整数 | 所选区间内发生派单的机构 ID 去重数。 |
 | `deal_customers` | `deal_customers` / 成交客户 | 整数 | 所选区间内有效成交的客户 ID 去重数。 |
+| `deal_organizations` | `deal_organizations` / 成交机构数 | 整数 | 所选区间内有效成交的机构 ID 去重数。 |
 | `deal_amount` | `gmv` / 成交金额 | 金额 | 所选区间内有效成交金额之和。 |
 | `deal_orders` | `deal_orders` / 成交单量 | 整数 | 所选区间内有效成交单 ID 去重数；为扩展返回字段。 |
 | `dispatch_deal_customers` | `dispatch_deal_customers` / 派单成交客户 | 整数 | 本期有效成交客户中，在本期有派单记录的客户 ID 去重数；为扩展返回字段。 |
@@ -110,6 +112,7 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | `deal_projects[].deal_customers` | 整数 | 该成交项目的成交客户数。 |
 | `deal_projects[].gmv` | 金额 | 该成交项目的成交金额。 |
 | `cycle_buckets` | 三项整数数组 | 成交周期样本分布：`≤7 天`、`8–30 天`、`>30 天`。 |
+| `organization_types[]` | 数组 | 按机构分类树归集的派单机构、派单客户、成交机构、成交客户和成交金额；返回分类路径，未匹配分类单列展示。 |
 
 获客方向看板不是新增 CRM 数据，而是对 `dispatch_projects` 的二次归并：
 
@@ -145,20 +148,23 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 
 | 开放平台明细接口 | 网关保存层 | 用于工作台统计的字段 |
 | --- | --- | --- |
-| `customers/search` | 长期客户归属索引 | `customer_id`、`channel_id`、`create_time`、`customer_type`、`update_time` |
-| `dispatches/search` | 近期经营缓存、历史派单账本 | `dispatch_id`、`customer_id`、`create_time`、`create_by`、`org_id`、`conversion_status`、`update_time` |
-| `dispatch-items/search` | 近期经营缓存 | `item_id`、`dispatch_id`、`customer_id`、`data_id`、`data_type`、`create_time`、`update_time` |
-| `deals/search` | 近期经营缓存、历史成交账本 | `deal_id`、`customer_id`、`dispatch_id`、`org_id`、`amount`、`deal_status`、`transaction_type`、`deal_type`、`deal_date`、`create_time`、`update_time` |
-| `deal-items/search` | 近期经营缓存 | `item_id`、`deal_id`、`customer_id`、`data_id`、`data_type`、`amount`、`deal_date`、`create_time`、`update_time` |
-| `employees/search` | CRM 员工 | `crm_employee_id`、`create_time`、`managed_channel_ids` |
-| `channels/search` | 渠道字典 | `channel_id`、`channel_name` |
-| `projects/search` | 项目字典 | `project_id`、`project_name` |
-| `project-types/search` | 项目大类字典 | `type_id`、`type_name` |
-| `organizations/search` | 机构字典 | `org_id`、`org_name` |
+| `customers/search` | 长期客户归属索引 | `customer_id`、`channel_id`、`create_time`、`customer_type`、`update_time`、`del_flag` |
+| `dispatches/search` | 近期经营缓存、历史派单账本 | `dispatch_id`、`customer_id`、`create_time`、`create_by`、`org_id`、`conversion_status`、`update_time`、`del_flag` |
+| `dispatch-items/search` | 近期经营缓存 | `item_id`、`dispatch_id`、`customer_id`、`org_id`、`data_id`、`data_type`、`create_time`、`update_time`、`del_flag` |
+| `deals/search` | 近期经营缓存、历史成交账本 | `deal_id`、`customer_id`、`dispatch_id`、`org_id`、`amount`、`deal_status`、`transaction_type`、`deal_type`、`deal_date`、`create_time`、`update_time`、`del_flag` |
+| `deal-items/search` | 近期经营缓存 | `item_id`、`deal_id`、`dispatch_id`、`customer_id`、`org_id`、`data_id`、`data_type`、`amount`、`deal_date`、`create_time`、`update_time`、`del_flag` |
+| `employees/search` | CRM 员工 | `crm_employee_id`、`create_time`、`enable_flag`、`managed_channel_ids`、`del_flag` |
+| `channels/search` | 渠道字典 | `channel_id`、`channel_name`、`channel_type_id`、`customer_pool_id`、`enable_flag`、`update_time`、`del_flag` |
+| `channel-types/search` | 渠道分类树 | `type_id`、`type_name`、`parent_id`、`del_flag`；仅在服务端用于渠道归属，不下发前端 |
+| `projects/search` | 项目字典 | `project_id`、`project_name`、`type_id`、`enable_flag`、`update_time`、`del_flag` |
+| `project-types/search` | 项目分类树 | `type_id`、`type_name`、`parent_id`、`update_time`、`del_flag` |
+| `organizations/search` | 机构字典 | `org_id`、`org_name`、`short_name`、`org_name_backup`、`org_type`、`cooperation_status`、`enable_flag`、`update_time`、`del_flag` |
+| `organization-types/search` | 机构分类树 | `type_id`、`type_name`、`parent_id`、`del_flag` |
 
 - 首次先同步近期经营窗口；客户归属索引独立续传，保证客户跨月派单和成交仍能准确归属渠道、品牌与成员。
 - 历史派单客户价值只保存派单和成交的最小账本，不保存历史项目和其他原始经营明细。业务对象后续按 `update_time` 回拉并重叠至少一天，处理上游延迟与重复下发。
-- 记录按上游 ID upsert，所有 ID 均按字符串保存，避免 64 位 ID 精度丢失；渠道、项目、机构和员工字典不向前端透传。
+- 每个对象均同步 `del_flag` 的 0 与 1：删除记录保留为网关内部状态但不参与经营数字；客户删除会使其关联的派单、派单项目、成交和成交项目一并失效；成交、成交项目每天按创建时间回扫最近 90 天。
+- 记录按上游 ID upsert，所有 ID 均按字符串保存，避免 64 位 ID 精度丢失；渠道、渠道分类和员工映射不向前端透传。
 
 ## 4. CRM 数据网关接口（服务端内部）
 
@@ -184,7 +190,9 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
     "valid_customers",
     "dispatch_customers",
     "new_customer_dispatch_customers",
+    "dispatch_organizations",
     "deal_customers",
+    "deal_organizations",
     "deal_amount"
   ],
   "filters": [
@@ -217,7 +225,9 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
       "valid_customers": 0,
       "dispatch_customers": 0,
       "new_customer_dispatch_customers": 0,
+      "dispatch_organizations": 0,
       "deal_customers": 0,
+      "deal_organizations": 0,
       "deal_amount": 0,
       "deal_orders": 0,
       "dispatch_deal_customers": 0,

@@ -1,6 +1,7 @@
 import hashlib
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 from app import Metrics
@@ -102,8 +103,10 @@ class MirrorTest(unittest.TestCase):
             mirror.sync_object("dispatches", "2026-09-01", "2026-09-01", update=True)
             self.assertEqual(client.calls[0]["object"], "dispatches")
             self.assertEqual(client.calls[0]["filters"][0]["field"], "update_time")
+            self.assertEqual(client.calls[0]["filters"][1], {"field": "del_flag", "op": "in", "values": [0, 1]})
             self.assertIn("dispatch_id", client.calls[0]["properties"])
             self.assertIn("update_time", client.calls[0]["properties"])
+            self.assertIn("del_flag", client.calls[0]["properties"])
 
     def test_deal_bootstrap_uses_record_creation_time(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -193,6 +196,21 @@ class MirrorTest(unittest.TestCase):
                 ledger = connection.execute("SELECT COUNT(*) AS count FROM crm_dispatch_ledger").fetchone()
             self.assertEqual(ledger["count"], 1)
 
+    def test_deleted_customer_cascades_to_compact_ledgers_and_is_not_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            mirror._upsert("customers", [{"customer_id": 1, "channel_id": 10, "create_time": "2026-01-01 00:00:00", "update_time": "2026-01-01 00:00:00"}])
+            mirror._upsert("dispatches", [{"dispatch_id": 101, "customer_id": 1, "create_time": "2026-02-01 09:00:00", "update_time": "2026-02-01 09:00:00"}])
+            mirror._upsert("deals", [{"deal_id": 201, "customer_id": 1, "create_time": "2026-02-02 09:00:00", "amount": 1200, "deal_status": 1, "transaction_type": 2, "update_time": "2026-02-02 09:00:00"}])
+            mirror._upsert("customers", [{"customer_id": 1, "channel_id": 10, "create_time": "2026-01-01 00:00:00", "update_time": "2026-02-03 09:00:00", "del_flag": 1}])
+            self.assertEqual(mirror.customer_index_by_ids({"1"}), {})
+            with mirror._connection() as connection:
+                dispatch = connection.execute("SELECT customer_deleted FROM crm_dispatch_ledger WHERE dispatch_id='101'").fetchone()
+                deal = connection.execute("SELECT customer_deleted FROM crm_deal_ledger WHERE deal_id='201'").fetchone()
+            self.assertEqual(dispatch["customer_deleted"], 1)
+            self.assertEqual(deal["customer_deleted"], 1)
+            self.assertEqual(mirror.historical_summary({"10"}, "2026-02-01", "2026-02-28")["deal_amount"], 0)
+
     def test_history_sync_advances_one_bounded_dispatch_and_deal_window(self):
         with tempfile.TemporaryDirectory() as directory:
             client = CapturingMirrorClient()
@@ -203,6 +221,21 @@ class MirrorTest(unittest.TestCase):
             self.assertEqual(mirror.meta("history_coverage_end"), "2024-01-07")
             self.assertEqual(mirror.meta("history_status"), "PENDING")
 
+    def test_incremental_runs_one_daily_ninety_day_deletion_rescan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.set_meta("bootstrap_status", "COMPLETE")
+            mirror.set_meta("customer_index_status", "COMPLETE")
+            mirror.sync_incremental()
+            today = beijing_now().date().isoformat()
+            self.assertEqual(mirror.meta("last_deletion_rescan_date"), today)
+            rescan_deals = [call for call in client.calls if call["object"] == "deals" and call["filters"][0]["field"] == "create_time"]
+            rescan_items = [call for call in client.calls if call["object"] == "deal-items" and call["filters"][0]["field"] == "create_time"]
+            self.assertEqual(len(rescan_deals), 3)
+            self.assertEqual(len(rescan_items), 3)
+            self.assertEqual(rescan_deals[0]["filters"][0]["value"], f"{(beijing_now().date() - timedelta(days=89)).isoformat()} 00:00:00")
+
 
 class MetricsTest(unittest.TestCase):
     def make_metrics(self):
@@ -211,21 +244,25 @@ class MetricsTest(unittest.TestCase):
             mirror.set_meta("bootstrap_status", "COMPLETE")
             mirror.set_meta("customer_index_status", "COMPLETE")
             mirror._upsert("channels", [{"channel_id": 10, "channel_name": "帧颜渠道"}, {"channel_id": 20, "channel_name": "野美渠道"}])
+            mirror._upsert("channel_types", [{"type_id": 1, "type_name": "帧颜", "parent_id": None}])
+            mirror._upsert("channels", [{"channel_id": 10, "channel_name": "渠道一", "channel_type_id": 1}])
             mirror._upsert("employees", [{"crm_employee_id": 900, "create_time": "2025-01-01 00:00:00", "managed_channel_ids": [10]}])
             mirror._upsert("customers", [
                 {"customer_id": 100000000000000001, "channel_id": 10, "create_time": "2026-09-01 10:00:00", "customer_type": None},
                 {"customer_id": 100000000000000002, "channel_id": 10, "create_time": "2026-08-20 10:00:00", "customer_type": 6},
             ])
             mirror._upsert("dispatches", [
-                {"dispatch_id": 200000000000000001, "customer_id": 100000000000000001, "create_time": "2026-09-02 10:00:00"},
+                {"dispatch_id": 200000000000000001, "customer_id": 100000000000000001, "org_id": 44, "create_time": "2026-09-02 10:00:00"},
                 {"dispatch_id": 200000000000000002, "customer_id": 100000000000000002, "create_time": "2026-09-03 10:00:00"},
             ])
             mirror._upsert("projects", [{"project_id": 1, "project_name": "微整注射"}])
             mirror._upsert("dispatch_items", [{"item_id": 1, "dispatch_id": 200000000000000001, "customer_id": 100000000000000001, "data_id": 1, "data_type": 0, "create_time": "2026-09-02 10:00:01"}])
             mirror._upsert("deals", [
-                {"deal_id": 300000000000000001, "customer_id": 100000000000000001, "dispatch_id": 200000000000000001, "amount": 1000, "deal_status": 1, "transaction_type": 2, "deal_date": "2026-09-05", "create_time": "2026-09-05 10:00:00"},
+                {"deal_id": 300000000000000001, "customer_id": 100000000000000001, "dispatch_id": 200000000000000001, "org_id": 44, "amount": 1000, "deal_status": 1, "transaction_type": 2, "deal_date": "2026-09-05", "create_time": "2026-09-05 10:00:00"},
                 {"deal_id": 300000000000000002, "customer_id": 100000000000000001, "amount": 500, "deal_status": 2, "transaction_type": 2, "deal_date": "2026-09-06", "create_time": "2026-09-06 10:00:00"},
             ])
+            mirror._upsert("organization_types", [{"type_id": 7, "type_name": "合作机构", "parent_id": None}, {"type_id": 8, "type_name": "优选机构", "parent_id": 7}])
+            mirror._upsert("organizations", [{"org_id": 44, "org_name": "机构A", "org_type": 8}])
             mirror._upsert("deal_items", [{"item_id": 11, "deal_id": 300000000000000001, "customer_id": 100000000000000001, "data_id": 1, "data_type": 0, "amount": 1000, "deal_date": "2026-09-05"}])
             yield Metrics(mirror)
 
@@ -238,6 +275,8 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["dispatch_customers"], 2)
         self.assertEqual(result["new_customer_dispatch_customers"], 1)
         self.assertEqual(result["deal_amount"], 1000)
+        self.assertEqual(result["dispatch_organizations"], 1)
+        self.assertEqual(result["deal_organizations"], 1)
 
     def test_deep_dive_uses_first_dispatch_item_and_deal_cycle(self):
         fixture = self.make_metrics()
@@ -246,6 +285,7 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["dispatch_projects"][0]["name"], "微整注射")
         self.assertEqual(result["dispatch_projects"][0]["dispatch_customers"], 1)
         self.assertEqual(result["cycle_days"], 3)
+        self.assertEqual(result["organization_types"][0]["path"], "合作机构 / 优选机构")
 
     def test_historical_ledger_uses_customer_index_and_deduplicates_dispatches(self):
         with tempfile.TemporaryDirectory() as directory:

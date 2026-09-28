@@ -23,7 +23,7 @@ from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "deal_customers", "deal_amount"}
+ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "dispatch_organizations", "deal_customers", "deal_organizations", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
 REFRESH_SECONDS = max(60, int(os.environ.get("OPEN_PLATFORM_REFRESH_SECONDS", "300")))
 _refresh_lock = threading.Lock()
@@ -148,13 +148,47 @@ class Metrics:
         self.deals = {str(row.get("deal_id")): row for row in source.records("deals")}
         self.deal_items = source.records("deal_items")
         self.channels = source.records("channels")
-        self.employees = {str(row.get("crm_employee_id")): row for row in source.records("employees")}
+        self.employees = {str(row.get("crm_employee_id")): row for row in source.records("employees") if not self._deleted(row)}
         self.projects = {str(row.get("project_id")): row.get("project_name") for row in source.records("projects")}
-        self.project_types = {str(row.get("type_id")): row.get("type_name") for row in source.records("project_types")}
+        self.project_types = {str(row.get("type_id")): row for row in source.records("project_types")}
+        self.channel_types = {str(row.get("type_id")): row for row in source.records("channel_types")}
         self.organizations = {str(row.get("org_id")): row for row in source.records("organizations")}
+        self.organization_types = {str(row.get("type_id")): row for row in source.records("organization_types")}
+
+    @staticmethod
+    def _deleted(row: dict[str, Any]) -> bool:
+        try:
+            return int(row.get("del_flag") or 0) == 1
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _tree_path(nodes: dict[str, dict[str, Any]], type_id: Any) -> list[str]:
+        current = str(type_id) if type_id is not None else ""
+        seen: set[str] = set()
+        path: list[str] = []
+        while current and current not in seen:
+            seen.add(current)
+            row = nodes.get(current)
+            if not row:
+                break
+            name = str(row.get("type_name") or "").strip()
+            if name:
+                path.append(name)
+            parent_id = row.get("parent_id")
+            current = str(parent_id) if parent_id is not None else ""
+        return list(reversed(path))
+
+    def _organization_type(self, organization_id: Any) -> tuple[str, str, str]:
+        organization = self.organizations.get(str(organization_id)) or {}
+        type_id = organization.get("org_type")
+        path = self._tree_path(self.organization_types, type_id)
+        if not path:
+            return ("UNCLASSIFIED", "未配置机构分类", "未配置机构分类")
+        return (str(type_id), path[-1], " / ".join(path))
 
     def _project_name(self, item: dict[str, Any]) -> str:
-        name = self.projects.get(str(item.get("data_id"))) if int(item.get("data_type") or 0) == 0 else self.project_types.get(str(item.get("data_id")))
+        name = self.projects.get(str(item.get("data_id"))) if int(item.get("data_type") or 0) == 0 else (self.project_types.get(str(item.get("data_id"))) or {}).get("type_name")
         return str(name or "未标记项目")
 
     def channel_scope(self, brand: str, employee_ids: list[str]) -> tuple[set[str], str | None]:
@@ -162,9 +196,13 @@ class Metrics:
             raise HTTPException(400, "invalid brand")
         by_brand: set[str] = set()
         for row in self.channels:
+            if self._deleted(row):
+                continue
             name = str(row.get("channel_name") or "")
+            category_path = " ".join(self._tree_path(self.channel_types, row.get("channel_type_id")))
             channel_id = str(row.get("channel_id"))
-            if brand == "ALL" or (brand == "ZHENYAN" and "帧颜" in name) or (brand == "YEMEI" and ("野美" in name or "智美星翰" in name)):
+            scope_label = f"{category_path} {name}"
+            if brand == "ALL" or (brand == "ZHENYAN" and "帧颜" in scope_label) or (brand == "YEMEI" and ("野美" in scope_label or "智美星翰" in scope_label)):
                 by_brand.add(channel_id)
         if not by_brand:
             return set(), "CRM品牌渠道映射为空"
@@ -200,6 +238,8 @@ class Metrics:
         dispatch_ids = {str(row.get("customer_id")) for row in dispatches}
         valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
         deal_customers = {str(row.get("customer_id")) for row in valid_deals}
+        dispatch_organizations = {str(row.get("org_id")) for row in dispatches if row.get("org_id") is not None}
+        deal_organizations = {str(row.get("org_id")) for row in valid_deals if row.get("org_id") is not None}
         total = len({str(row.get("customer_id")) for row in customers})
         valid = len({str(row.get("customer_id")) for row in customers if row.get("customer_type") is None or int(row.get("customer_type") or 0) != 6})
         return {
@@ -207,7 +247,9 @@ class Metrics:
             "valid_customers": valid,
             "dispatch_customers": len(dispatch_ids),
             "new_customer_dispatch_customers": len(dispatch_ids.intersection({str(row.get("customer_id")) for row in customers})),
+            "dispatch_organizations": len(dispatch_organizations),
             "deal_customers": len(deal_customers),
+            "deal_organizations": len(deal_organizations),
             "deal_amount": round(sum(float(row.get("amount") or 0) for row in valid_deals), 2),
             "deal_orders": len({str(row.get("deal_id")) for row in valid_deals}),
             "dispatch_deal_customers": len(dispatch_ids.intersection(deal_customers)),
@@ -227,7 +269,7 @@ class Metrics:
 
     @staticmethod
     def _empty(warning: str | None = None) -> dict[str, Any]:
-        result = {"total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0, "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0}
+        result = {"total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0, "dispatch_organizations": 0, "deal_customers": 0, "deal_organizations": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0}
         if warning:
             result["warning"] = warning
         return result
@@ -235,7 +277,7 @@ class Metrics:
     def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
-            return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
+            return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
         candidate_dispatches = [row for row in self.dispatches.values() if in_range(row.get("create_time"), start, end)]
         candidate_deals = [row for row in self.deals.values() if in_range(row.get("create_time"), start, end)]
         candidates = {str(row.get("customer_id")) for row in candidate_dispatches}
@@ -289,9 +331,26 @@ class Metrics:
                     row["cycles"].append(cycle)
         deal_projects = [{"name": row["name"], "deal_orders": len(row["deal_orders"]), "deal_customers": len(row["deal_customers"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in deal_summary.values()]
         deal_projects.sort(key=lambda row: (-row["deal_orders"], row["name"]))
+        organization_summary: dict[str, dict[str, Any]] = {}
+        for source_name, rows in (("dispatch", dispatches), ("deal", valid_deals)):
+            for row in rows:
+                organization_id = row.get("org_id")
+                if organization_id is None:
+                    continue
+                type_id, name, path = self._organization_type(organization_id)
+                result = organization_summary.setdefault(type_id, {"id": type_id, "name": name, "path": path, "dispatch_organizations": set(), "dispatch_customers": set(), "deal_organizations": set(), "deal_customers": set(), "gmv": 0.0})
+                if source_name == "dispatch":
+                    result["dispatch_organizations"].add(str(organization_id))
+                    result["dispatch_customers"].add(str(row.get("customer_id")))
+                else:
+                    result["deal_organizations"].add(str(organization_id))
+                    result["deal_customers"].add(str(row.get("customer_id")))
+                    result["gmv"] += float(row.get("amount") or 0)
+        organization_types = [{"id": row["id"], "name": row["name"], "path": row["path"], "dispatch_organizations": len(row["dispatch_organizations"]), "dispatch_customers": len(row["dispatch_customers"]), "deal_organizations": len(row["deal_organizations"]), "deal_customers": len(row["deal_customers"]), "gmv": round(row["gmv"], 2)} for row in organization_summary.values()]
+        organization_types.sort(key=lambda row: (-row["dispatch_customers"], -row["deal_customers"], row["path"]))
         all_deal_customers = {str(row.get("customer_id")) for row in valid_deals}
         amount = round(sum(float(row.get("amount") or 0) for row in valid_deals), 2)
-        return {"deal_orders": len({str(row.get("deal_id")) for row in valid_deals}), "deal_customers": len(all_deal_customers), "gmv": amount, "average_order_value": round(amount / len(valid_deals), 2) if valid_deals else 0, "new_customer_dispatch_customers": len({customer_id for customer_id in by_customer if in_range(customers.get(customer_id, {}).get("create_time"), start, end)}), "dispatch_projects": dispatch_projects, "deal_projects": deal_projects, "cycle_days": round(sum(cycle_values) / len(cycle_values), 1) if cycle_values else None, "cycle_samples": len(cycle_values), "cycle_buckets": [sum(cycle <= 7 for cycle in cycle_values), sum(7 < cycle <= 30 for cycle in cycle_values), sum(cycle > 30 for cycle in cycle_values)]}
+        return {"deal_orders": len({str(row.get("deal_id")) for row in valid_deals}), "deal_customers": len(all_deal_customers), "deal_organizations": len({str(row.get("org_id")) for row in valid_deals if row.get("org_id") is not None}), "dispatch_organizations": len({str(row.get("org_id")) for row in dispatches if row.get("org_id") is not None}), "gmv": amount, "average_order_value": round(amount / len(valid_deals), 2) if valid_deals else 0, "new_customer_dispatch_customers": len({customer_id for customer_id in by_customer if in_range(customers.get(customer_id, {}).get("create_time"), start, end)}), "dispatch_projects": dispatch_projects, "deal_projects": deal_projects, "organization_types": organization_types, "cycle_days": round(sum(cycle_values) / len(cycle_values), 1) if cycle_values else None, "cycle_samples": len(cycle_values), "cycle_buckets": [sum(cycle <= 7 for cycle in cycle_values), sum(7 < cycle <= 30 for cycle in cycle_values), sum(cycle > 30 for cycle in cycle_values)]}
 
     @staticmethod
     def _cycle(dispatch: dict[str, Any] | None, deal: dict[str, Any]) -> int | None:

@@ -225,23 +225,29 @@ OBJECTS: dict[str, tuple[str, str | None, str]] = {
     "projects": ("project_id", None, "projects"),
     "project_types": ("type_id", None, "project-types"),
     "organizations": ("org_id", None, "organizations"),
+    # These two dictionaries were added by Open Platform v2.  They stay
+    # gateway-only: channel classifications are never sent to browsers.
+    "channel_types": ("type_id", None, "channel-types"),
+    "organization_types": ("type_id", None, "organization-types"),
 }
 BUSINESS_OBJECTS = {"dispatches", "dispatch_items", "deals", "deal_items"}
-READ_CACHE_SCHEMA_VERSION = "2"
+READ_CACHE_SCHEMA_VERSION = "3"
 
 # Keep request fields explicit.  Incremental sync is only sound when the
 # provider returns update_time together with every record used by aggregates.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
-    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time"],
-    "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time"],
-    "dispatch_items": ["item_id", "dispatch_id", "customer_id", "data_id", "data_type", "create_time", "update_time"],
-    "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time"],
-    "deal_items": ["item_id", "deal_id", "customer_id", "data_id", "data_type", "amount", "deal_date", "create_time", "update_time"],
-    "employees": ["crm_employee_id", "create_time", "managed_channel_ids"],
-    "channels": ["channel_id", "channel_name"],
-    "projects": ["project_id", "project_name"],
-    "project_types": ["type_id", "type_name"],
-    "organizations": ["org_id", "org_name"],
+    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag"],
+    "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
+    "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "create_time", "update_time", "del_flag"],
+    "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
+    "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "amount", "deal_date", "create_time", "update_time", "del_flag"],
+    "employees": ["crm_employee_id", "create_time", "enable_flag", "managed_channel_ids", "del_flag"],
+    "channels": ["channel_id", "channel_name", "channel_type_id", "customer_pool_id", "enable_flag", "update_time", "del_flag"],
+    "projects": ["project_id", "project_name", "type_id", "enable_flag", "update_time", "del_flag"],
+    "project_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
+    "organizations": ["org_id", "org_name", "short_name", "org_name_backup", "org_type", "cooperation_status", "enable_flag", "update_time", "del_flag"],
+    "channel_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
+    "organization_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
 }
 
 BEIJING = timezone(timedelta(hours=8))
@@ -296,6 +302,7 @@ class CrmMirror:
                   channel_id TEXT,
                   create_time TEXT,
                   customer_type TEXT,
+                  del_flag INTEGER NOT NULL DEFAULT 0,
                   provider_updated_at TEXT,
                   indexed_at TEXT NOT NULL
                 );
@@ -304,6 +311,8 @@ class CrmMirror:
                   dispatch_id TEXT PRIMARY KEY,
                   customer_id TEXT NOT NULL,
                   create_time TEXT NOT NULL,
+                  del_flag INTEGER NOT NULL DEFAULT 0,
+                  customer_deleted INTEGER NOT NULL DEFAULT 0,
                   provider_updated_at TEXT,
                   indexed_at TEXT NOT NULL
                 );
@@ -314,17 +323,28 @@ class CrmMirror:
                   create_time TEXT NOT NULL,
                   amount REAL NOT NULL,
                   is_valid INTEGER NOT NULL,
+                  del_flag INTEGER NOT NULL DEFAULT 0,
+                  customer_deleted INTEGER NOT NULL DEFAULT 0,
                   provider_updated_at TEXT,
                   indexed_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS crm_deal_ledger_created ON crm_deal_ledger(create_time);
                 """
             )
-            # Older installations created crm_record before event_date existed.
-            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(crm_record)").fetchall()}
-            if "event_date" not in columns:
-                connection.execute("ALTER TABLE crm_record ADD COLUMN event_date TEXT")
+            # Older installations created these compact tables before v2
+            # deletion metadata existed.  Keep the migration idempotent.
+            for table, columns_to_add in {
+                "crm_record": {"event_date": "TEXT"},
+                "crm_customer_index": {"del_flag": "INTEGER NOT NULL DEFAULT 0"},
+                "crm_dispatch_ledger": {"del_flag": "INTEGER NOT NULL DEFAULT 0", "customer_deleted": "INTEGER NOT NULL DEFAULT 0"},
+                "crm_deal_ledger": {"del_flag": "INTEGER NOT NULL DEFAULT 0", "customer_deleted": "INTEGER NOT NULL DEFAULT 0"},
+            }.items():
+                current_columns = {str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+                for name, definition in columns_to_add.items():
+                    if name not in current_columns:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
             connection.execute("CREATE INDEX IF NOT EXISTS crm_record_kind_event_date ON crm_record(kind, event_date)")
+            connection.execute("CREATE INDEX IF NOT EXISTS crm_customer_index_active_channel ON crm_customer_index(del_flag, channel_id)")
             version_row = connection.execute("SELECT value FROM crm_meta WHERE key='read_cache_schema_version'").fetchone()
             if (str(version_row["value"]) if version_row else "") != READ_CACHE_SCHEMA_VERSION:
                 # An older gateway may have a complete raw mirror but no event
@@ -340,7 +360,7 @@ class CrmMirror:
                         ("history_status", "PENDING"),
                     ],
                 )
-                for key in ("history_next_date", "history_coverage_start", "history_coverage_end", "customer_index_coverage_start", "customer_index_coverage_end"):
+                for key in ("history_next_date", "history_coverage_start", "history_coverage_end", "customer_index_coverage_start", "customer_index_coverage_end", "last_deletion_rescan_date"):
                     connection.execute("DELETE FROM crm_meta WHERE key=?", (key,))
 
     def _connection(self) -> sqlite3.Connection:
@@ -373,12 +393,22 @@ class CrmMirror:
                 rows = connection.execute("SELECT payload FROM crm_record WHERE kind=? AND event_date>=?", (kind, cutoff)).fetchall()
             else:
                 rows = connection.execute("SELECT payload FROM crm_record WHERE kind=?", (kind,)).fetchall()
-        return [json.loads(str(row["payload"])) for row in rows]
+        values = [json.loads(str(row["payload"])) for row in rows]
+        # Deleted business records remain in the compact cache solely so an
+        # upsert can be audited/reversed.  They are never business inputs.
+        return [row for row in values if kind not in BUSINESS_OBJECTS or not self._deleted(row)]
+
+    @staticmethod
+    def _deleted(row: dict[str, Any]) -> bool:
+        try:
+            return int(row.get("del_flag") or 0) == 1
+        except (TypeError, ValueError):
+            return False
 
     def customer_index_records(self) -> list[dict[str, Any]]:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT customer_id,channel_id,create_time,customer_type,provider_updated_at FROM crm_customer_index"
+                "SELECT customer_id,channel_id,create_time,customer_type,del_flag,provider_updated_at FROM crm_customer_index"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -392,7 +422,7 @@ class CrmMirror:
                 batch = ids[index:index + 500]
                 placeholders = ",".join("?" for _ in batch)
                 rows = connection.execute(
-                    f"SELECT customer_id,channel_id,create_time,customer_type FROM crm_customer_index WHERE customer_id IN ({placeholders})",
+                    f"SELECT customer_id,channel_id,create_time,customer_type FROM crm_customer_index WHERE del_flag=0 AND customer_id IN ({placeholders})",
                     batch,
                 ).fetchall()
                 values.update({str(row["customer_id"]): dict(row) for row in rows})
@@ -407,7 +437,7 @@ class CrmMirror:
                 f"""
                 SELECT customer_id,channel_id,create_time,customer_type
                 FROM crm_customer_index
-                WHERE channel_id IN ({placeholders}) AND create_time BETWEEN ? AND ?
+                WHERE del_flag=0 AND channel_id IN ({placeholders}) AND create_time BETWEEN ? AND ?
                 """,
                 (*sorted(channel_ids), f"{start_date} 00:00:00", f"{end_date} 23:59:59"),
             ).fetchall()
@@ -437,6 +467,7 @@ class CrmMirror:
                 str(row.get("channel_id")) if row.get("channel_id") is not None else None,
                 str(row.get("create_time") or ""),
                 str(row.get("customer_type")) if row.get("customer_type") is not None else None,
+                int(row.get("del_flag") or 0),
                 str(row.get("update_time") or ""),
                 now,
             ))
@@ -445,16 +476,28 @@ class CrmMirror:
         with self._connection() as connection:
             connection.executemany(
                 """
-                INSERT INTO crm_customer_index(customer_id,channel_id,create_time,customer_type,provider_updated_at,indexed_at)
-                VALUES(?,?,?,?,?,?)
+                INSERT INTO crm_customer_index(customer_id,channel_id,create_time,customer_type,del_flag,provider_updated_at,indexed_at)
+                VALUES(?,?,?,?,?,?,?)
                 ON CONFLICT(customer_id) DO UPDATE SET
                   channel_id=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.channel_id ELSE crm_customer_index.channel_id END,
                   create_time=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.create_time ELSE crm_customer_index.create_time END,
                   customer_type=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.customer_type ELSE crm_customer_index.customer_type END,
+                  del_flag=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.del_flag ELSE crm_customer_index.del_flag END,
                   provider_updated_at=MAX(crm_customer_index.provider_updated_at,excluded.provider_updated_at),
                   indexed_at=excluded.indexed_at
                 """,
                 values,
+            )
+            # The provider currently does not always bump child update_time
+            # when a customer is deleted.  Preserve child rows for recovery,
+            # but make their business meaning explicitly inactive immediately.
+            connection.executemany(
+                "UPDATE crm_dispatch_ledger SET customer_deleted=? WHERE customer_id=?",
+                [(item[4], item[0]) for item in values],
+            )
+            connection.executemany(
+                "UPDATE crm_deal_ledger SET customer_deleted=? WHERE customer_id=?",
+                [(item[4], item[0]) for item in values],
             )
 
     def _upsert_operational(self, kind: str, rows: list[dict[str, Any]]) -> None:
@@ -494,7 +537,7 @@ class CrmMirror:
         now = beijing_now().isoformat(timespec="seconds")
         if kind == "dispatches":
             values = [
-                (str(row["dispatch_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), str(row.get("update_time") or ""), now)
+                (str(row["dispatch_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), int(row.get("del_flag") or 0), str(row.get("update_time") or ""), now)
                 for row in rows if row.get("dispatch_id") is not None and row.get("customer_id") is not None and row.get("create_time")
             ]
             if not values:
@@ -502,11 +545,12 @@ class CrmMirror:
             with self._connection() as connection:
                 connection.executemany(
                     """
-                    INSERT INTO crm_dispatch_ledger(dispatch_id,customer_id,create_time,provider_updated_at,indexed_at)
-                    VALUES(?,?,?,?,?)
+                    INSERT INTO crm_dispatch_ledger(dispatch_id,customer_id,create_time,del_flag,provider_updated_at,indexed_at)
+                    VALUES(?,?,?,?,?,?)
                     ON CONFLICT(dispatch_id) DO UPDATE SET
                       customer_id=CASE WHEN excluded.provider_updated_at >= crm_dispatch_ledger.provider_updated_at THEN excluded.customer_id ELSE crm_dispatch_ledger.customer_id END,
                       create_time=CASE WHEN excluded.provider_updated_at >= crm_dispatch_ledger.provider_updated_at THEN excluded.create_time ELSE crm_dispatch_ledger.create_time END,
+                      del_flag=CASE WHEN excluded.provider_updated_at >= crm_dispatch_ledger.provider_updated_at THEN excluded.del_flag ELSE crm_dispatch_ledger.del_flag END,
                       provider_updated_at=MAX(crm_dispatch_ledger.provider_updated_at,excluded.provider_updated_at),
                       indexed_at=excluded.indexed_at
                     """,
@@ -515,7 +559,7 @@ class CrmMirror:
             return
         if kind == "deals":
             values = [
-                (str(row["deal_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), float(row.get("amount") or 0), self._valid_deal(row), str(row.get("update_time") or ""), now)
+                (str(row["deal_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), float(row.get("amount") or 0), self._valid_deal(row), int(row.get("del_flag") or 0), str(row.get("update_time") or ""), now)
                 for row in rows if row.get("deal_id") is not None and row.get("customer_id") is not None and row.get("create_time")
             ]
             if not values:
@@ -523,13 +567,14 @@ class CrmMirror:
             with self._connection() as connection:
                 connection.executemany(
                     """
-                    INSERT INTO crm_deal_ledger(deal_id,customer_id,create_time,amount,is_valid,provider_updated_at,indexed_at)
-                    VALUES(?,?,?,?,?,?,?)
+                    INSERT INTO crm_deal_ledger(deal_id,customer_id,create_time,amount,is_valid,del_flag,provider_updated_at,indexed_at)
+                    VALUES(?,?,?,?,?,?,?,?)
                     ON CONFLICT(deal_id) DO UPDATE SET
                       customer_id=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.customer_id ELSE crm_deal_ledger.customer_id END,
                       create_time=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.create_time ELSE crm_deal_ledger.create_time END,
                       amount=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.amount ELSE crm_deal_ledger.amount END,
                       is_valid=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.is_valid ELSE crm_deal_ledger.is_valid END,
+                      del_flag=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.del_flag ELSE crm_deal_ledger.del_flag END,
                       provider_updated_at=MAX(crm_deal_ledger.provider_updated_at,excluded.provider_updated_at),
                       indexed_at=excluded.indexed_at
                     """,
@@ -631,8 +676,12 @@ class CrmMirror:
         if kind not in OBJECTS:
             raise ValueError("unknown CRM object")
         _, time_field, endpoint = OBJECTS[kind]
+        # The Open Platform defaults to hiding deleted rows.  Asking for both
+        # states is mandatory for an upsert-based cache; otherwise a deletion
+        # is indistinguishable from "nothing changed" forever.
+        deletion_filter = {"field": "del_flag", "op": "in", "values": [0, 1]}
         if time_field is None:
-            return self._sync_page_window(kind, endpoint, [], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all", persist_modes)
+            return self._sync_page_window(kind, endpoint, [deletion_filter], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all", persist_modes)
         if not start_date or not end_date:
             raise ValueError("business object sync requires a date range")
         count = 0
@@ -645,7 +694,7 @@ class CrmMirror:
             count += self._sync_page_window(
                 kind,
                 endpoint,
-                [{"field": field, "op": "between", "value": value, "high_value": high_value}],
+                [{"field": field, "op": "between", "value": value, "high_value": high_value}, deletion_filter],
                 OBJECT_PROPERTIES[kind],
                 checkpoint_namespace,
                 field,
@@ -673,13 +722,13 @@ class CrmMirror:
             self.delete_meta("last_sync_error")
             totals = {kind: 0 for kind in OBJECTS}
             try:
-                for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                for kind in ("channels", "channel_types", "projects", "project_types", "organizations", "organization_types", "employees"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v2:metadata")
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v3:metadata")
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                     self.set_meta("sync_current_object", kind)
                     modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
-                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v2:business", persist_modes=modes)
+                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v3:business", persist_modes=modes)
                 self.set_meta("coverage_start", priority_start.isoformat())
                 if not self.meta("customer_index_status"):
                     self.set_meta("customer_index_status", "PENDING")
@@ -785,13 +834,26 @@ class CrmMirror:
         with self._lock:
             namespace = f"incremental:{previous or start.isoformat()}"
             try:
-                for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                for kind in ("channels", "channel_types", "projects", "project_types", "organizations", "organization_types", "employees"):
                     self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace)
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                     self.set_meta("sync_current_object", kind)
                     modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
                     totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace, persist_modes=modes)
+                # Upstream currently has a known deletion gap for deal rows:
+                # deleting a related customer/item need not update the deal's
+                # own update_time.  Once per Beijing day, re-read a bounded
+                # 90-day creation window with deletion states included.
+                rescan_date = now.date().isoformat()
+                if self.meta("last_deletion_rescan_date") != rescan_date:
+                    rescan_start = (now.date() - timedelta(days=89)).isoformat()
+                    rescan_namespace = f"deletion-rescan:{rescan_date}"
+                    for kind in ("deals", "deal_items"):
+                        self.set_meta("sync_current_object", kind)
+                        modes = ("operational", "history-ledger") if kind == "deals" else ("operational",)
+                        totals[kind] += self.sync_object(kind, rescan_start, rescan_date, checkpoint_namespace=rescan_namespace, persist_modes=modes)
+                    self.set_meta("last_deletion_rescan_date", rescan_date)
                 self.set_meta("last_incremental_sync", self._sync_watermark(now))
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 self.delete_meta("last_sync_error")
@@ -866,7 +928,8 @@ class CrmMirror:
                 SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
                 FROM crm_dispatch_ledger AS dispatch
                 INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
-                WHERE customer.channel_id IN ({placeholders}) AND dispatch.create_time BETWEEN ? AND ?
+                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                  AND customer.channel_id IN ({placeholders}) AND dispatch.create_time BETWEEN ? AND ?
                 """,
                 (*scope, *bounds),
             ).fetchone()
@@ -877,7 +940,8 @@ class CrmMirror:
                        COALESCE(SUM(deal.amount),0) AS amount
                 FROM crm_deal_ledger AS deal
                 INNER JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
-                WHERE customer.channel_id IN ({placeholders}) AND deal.is_valid=1 AND deal.create_time BETWEEN ? AND ?
+                WHERE customer.del_flag=0 AND deal.del_flag=0 AND deal.customer_deleted=0
+                  AND customer.channel_id IN ({placeholders}) AND deal.is_valid=1 AND deal.create_time BETWEEN ? AND ?
                 """,
                 (*scope, *bounds),
             ).fetchone()
@@ -887,7 +951,9 @@ class CrmMirror:
                 FROM crm_dispatch_ledger AS dispatch
                 INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
                 INNER JOIN crm_deal_ledger AS deal ON deal.customer_id=dispatch.customer_id
-                WHERE customer.channel_id IN ({placeholders})
+                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                  AND deal.del_flag=0 AND deal.customer_deleted=0
+                  AND customer.channel_id IN ({placeholders})
                   AND dispatch.create_time BETWEEN ? AND ?
                   AND deal.create_time BETWEEN ? AND ? AND deal.is_valid=1
                 """,
