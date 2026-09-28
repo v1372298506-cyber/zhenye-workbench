@@ -125,6 +125,18 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(OBJECTS["deal_items"][1], "create_time")
         self.assertEqual(CrmMirror._event_date("deal_items", {"deal_date": "2026-09-28"}), "2026-09-28")
 
+    def test_operating_window_reuse_requires_all_business_objects_to_span_the_period(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            for suffix in ("2026-09-01", "2026-09-30"):
+                mirror._upsert("dispatches", [{"dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
+                mirror._upsert("dispatch_items", [{"item_id": f"dispatch-item-{suffix}", "dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
+                mirror._upsert("deals", [{"deal_id": f"deal-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
+                mirror._upsert("deal_items", [{"item_id": f"deal-item-{suffix}", "deal_id": f"deal-{suffix}", "customer_id": f"customer-{suffix}", "deal_date": suffix}])
+            self.assertTrue(mirror._has_usable_operating_window("2026-09-01", "2026-09-30"))
+            mirror._upsert("deals", [{"deal_id": "old-deal", "customer_id": "old-customer", "create_time": "2026-08-30 10:00:00"}])
+            self.assertTrue(mirror._has_usable_operating_window("2026-09-01", "2026-09-30"))
+
     def test_deal_bootstrap_uses_record_creation_time(self):
         with tempfile.TemporaryDirectory() as directory:
             client = CapturingMirrorClient()

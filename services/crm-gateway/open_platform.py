@@ -700,6 +700,28 @@ class CrmMirror:
                 self.set_meta(cursor_key, next_after)
             after = next_after
 
+    def _has_usable_operating_window(self, start_date: str, end_date: str) -> bool:
+        """Whether a prior gateway run already covers the current window.
+
+        A schema-only upgrade must not reread hundreds of thousands of recent
+        business rows when the durable operating cache already spans the whole
+        priority window.  This is deliberately conservative: every business
+        object must have an event date at both ends of the requested window.
+        Customer attribution still waits for the independent full index.
+        """
+        with self._connection() as connection:
+            for kind in BUSINESS_OBJECTS:
+                row = connection.execute(
+                    "SELECT MIN(event_date) AS first_date, MAX(event_date) AS last_date, COUNT(*) AS total "
+                    "FROM crm_record WHERE kind=? AND event_date IS NOT NULL",
+                    (kind,),
+                ).fetchone()
+                if not row or int(row["total"] or 0) == 0:
+                    return False
+                if str(row["first_date"] or "") > start_date or str(row["last_date"] or "") < end_date:
+                    return False
+        return True
+
     def sync_object(
         self,
         kind: str,
@@ -761,10 +783,14 @@ class CrmMirror:
                 for kind in ("channels", "channel_types", "projects", "project_types", "organizations", "organization_types", "employees"):
                     self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v3:metadata")
-                for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
-                    self.set_meta("sync_current_object", kind)
-                    modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
-                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v3:business", persist_modes=modes)
+                if self._has_usable_operating_window(priority_start.isoformat(), end):
+                    self.set_meta("operating_cache_status", "REUSED")
+                else:
+                    for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                        self.set_meta("sync_current_object", kind)
+                        modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
+                        totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v3:business", persist_modes=modes)
+                    self.set_meta("operating_cache_status", "REBUILT")
                 self.set_meta("coverage_start", priority_start.isoformat())
                 if not self.meta("customer_index_status"):
                     self.set_meta("customer_index_status", "PENDING")
