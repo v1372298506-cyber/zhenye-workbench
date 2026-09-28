@@ -1,6 +1,6 @@
 # 工作台 CRM 数据、接口与字段说明
 
-> 版本：2026-09-27
+> 版本：2026-09-28
 >
 > 适用范围：帧野工作台（帧颜、野美）
 > 本文只描述业务口径、接口契约和字段；不记录任何 CRM 地址、令牌、数据库连接或密码。
@@ -20,12 +20,12 @@ CRM 数据网关（只读、限流、字段白名单）
 讨喜开放平台（签名只读接口）
         │
         ▼
-网关私有明细镜像（客户、派单、成交、项目、员工）
+网关私有读取缓存（客户归属索引、近期经营数据、历史价值账本）
 ```
 
 - 浏览器、移动端和工作台业务代码**不直连** CRM MySQL、ClickHouse 或 CRM OA。
 - 网关只读 CRM 数据；工作台不会向 CRM 写入客户、派单、成交或员工资料。网关不再直连 CRM MySQL、ClickHouse 或 CRM OA。
-- 开放平台仅提供明细记录，因此网关在私有镜像中按本文口径聚合；工作台前端及 API 的内部接口保持不变。
+- 开放平台仅提供明细记录，因此网关以客户归属索引、近期经营缓存和历史价值账本按本文口径聚合；工作台前端及 API 的内部接口保持不变。
 - 访问范围由工作台账户角色、品牌、团队及成员绑定的 CRM 员工 ID 共同限制。
 - 帧颜与野美数据按渠道严格隔离。系统的野美范围兼容历史关联渠道“智美星翰”，但前端品牌名称统一显示为“野美”。
 - CRM 员工 ID 未绑定，或 ID 没有关联到 CRM 渠道时，页面显示“待绑定 CRM 员工 ID”或具体异常，不把异常伪装成真实 `0`。
@@ -139,26 +139,26 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | 员工关联渠道 ID | 仅服务端内部使用 | 将成员统计限定在其负责渠道；不下发给前端。 |
 | 渠道名称 / 品牌归属 | 仅服务端内部使用 | 进行帧颜、野美、全部品牌范围筛选；不下发原始渠道清单。 |
 
-### 3.5 开放平台明细接口与镜像字段
+### 3.5 开放平台明细接口与网关缓存字段
 
 以下为 CRM 网关唯一允许调用的上游接口。每次调用都在网关服务端完成签名、游标分页、限流和字段白名单；浏览器、工作台 API 及页面均不会收到开放平台凭证、签名或明细原文。
 
-| 开放平台明细接口 | 网关镜像对象 | 用于工作台统计的字段 |
+| 开放平台明细接口 | 网关保存层 | 用于工作台统计的字段 |
 | --- | --- | --- |
-| `customers/search` | 客户 | `customer_id`、`channel_id`、`create_time`、`customer_type`、`update_time` |
-| `dispatches/search` | 派单 | `dispatch_id`、`customer_id`、`create_time`、`create_by`、`org_id`、`conversion_status`、`update_time` |
-| `dispatch-items/search` | 派单项目 | `item_id`、`dispatch_id`、`customer_id`、`data_id`、`data_type`、`create_time`、`update_time` |
-| `deals/search` | 成交 | `deal_id`、`customer_id`、`dispatch_id`、`org_id`、`amount`、`deal_status`、`transaction_type`、`deal_type`、`deal_date`、`create_time`、`update_time` |
-| `deal-items/search` | 成交项目 | `item_id`、`deal_id`、`customer_id`、`data_id`、`data_type`、`amount`、`deal_date`、`create_time`、`update_time` |
+| `customers/search` | 长期客户归属索引 | `customer_id`、`channel_id`、`create_time`、`customer_type`、`update_time` |
+| `dispatches/search` | 近期经营缓存、历史派单账本 | `dispatch_id`、`customer_id`、`create_time`、`create_by`、`org_id`、`conversion_status`、`update_time` |
+| `dispatch-items/search` | 近期经营缓存 | `item_id`、`dispatch_id`、`customer_id`、`data_id`、`data_type`、`create_time`、`update_time` |
+| `deals/search` | 近期经营缓存、历史成交账本 | `deal_id`、`customer_id`、`dispatch_id`、`org_id`、`amount`、`deal_status`、`transaction_type`、`deal_type`、`deal_date`、`create_time`、`update_time` |
+| `deal-items/search` | 近期经营缓存 | `item_id`、`deal_id`、`customer_id`、`data_id`、`data_type`、`amount`、`deal_date`、`create_time`、`update_time` |
 | `employees/search` | CRM 员工 | `crm_employee_id`、`create_time`、`managed_channel_ids` |
 | `channels/search` | 渠道字典 | `channel_id`、`channel_name` |
 | `projects/search` | 项目字典 | `project_id`、`project_name` |
 | `project-types/search` | 项目大类字典 | `type_id`、`type_name` |
 | `organizations/search` | 机构字典 | `org_id`、`org_name` |
 
-- 业务对象首次回灌按北京自然日最多 30 天一段请求；后续以 `update_time` 增量回拉并向前重叠至少一天，处理上游延迟与重复下发。
-- 记录按上游 ID upsert，所有 ID 在镜像内按字符串保存，避免 64 位 ID 精度丢失；渠道、项目、机构和员工字典不向前端透传。
-- 完整历史镜像未完成前，网关返回“待同步”而非零指标；刷新失败时，工作台仍按第 6 节展示可解释的缓存或异常状态。
+- 首次先同步近期经营窗口；客户归属索引独立续传，保证客户跨月派单和成交仍能准确归属渠道、品牌与成员。
+- 历史派单客户价值只保存派单和成交的最小账本，不保存历史项目和其他原始经营明细。业务对象后续按 `update_time` 回拉并重叠至少一天，处理上游延迟与重复下发。
+- 记录按上游 ID upsert，所有 ID 均按字符串保存，避免 64 位 ID 精度丢失；渠道、项目、机构和员工字典不向前端透传。
 
 ## 4. CRM 数据网关接口（服务端内部）
 
@@ -168,6 +168,7 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | --- | --- | --- | --- | --- |
 | `GET` | `/health` | 无 | `status` | 探测网关可用性。 |
 | `POST` | `/v1/query` | `version`、`dimensions`、`measures`、`filters`、`limit` | `rows[0]` 的汇总指标字段 | 客资、派单、成交等摘要。 |
+| `POST` | `/v1/historical-summary` | `date_from`、`date_to`、`brand`、`crm_employee_ids` | 历史派单去重客户、有效成交客户、成交单量、成交金额 | 历史派单客户价值。 |
 | `POST` | `/v1/employees` | `crm_employee_ids: string[]` | `employees[].crm_employee_id`、`employees[].created_at` | 查询 CRM 员工创建日期。 |
 | `POST` | `/v1/deep-dive` | `month`/`date`/`date_from`+`date_to`、`brand`、`crm_employee_ids` | 项目、成交、GMV、客单价、成交周期 | 派单项目、获客方向、成交项目与历史价值。 |
 | `POST` | `/v1/recent-deals` | `month`、`crm_employee_ids`、`limit` | 最近成交明细字段 | 成交提醒与成交列表。 |
@@ -276,9 +277,10 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 ### 6.1 开放平台切换顺序
 
 1. 仅在部署服务器的私密环境变量中配置开放平台 App Key 与 App Secret，不写入仓库、镜像、日志或工作台数据库。
-2. 重建 CRM 网关后，健康状态可为“同步中”；此时业务数据接口仍会明确返回待同步，不能切换页面到真实 CRM 数据。
-3. 在网关容器内执行一次完整历史镜像回灌，完成后抽取品牌、团队和成员的相同日期范围与 CRM OA 复核。
-4. 对账通过后才将工作台的 `CRM_GATEWAY_MODE` 切为 `gateway`；若不通过，保留当前模式并排查镜像字段或口径，切勿用零值覆盖。
+2. 重建 CRM 网关后，先完成近期经营窗口和客户归属索引；索引未完成时页面会明确返回待同步，防止跨月客户被错算。
+3. 先抽取昨日和本月的品牌、团队、成员范围与 CRM OA 复核；近期口径通过后即可切换工作台到 `gateway`。
+4. 历史派单与成交账本在后台继续按小窗口补齐；历史派单客户价值在对应截止日期覆盖完成后自动展示。
+5. 对账不通过时保留待确认状态并排查字段或口径，切勿用零值覆盖。
 
 ## 7. 哪些数据不是 CRM 数据
 

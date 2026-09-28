@@ -43,6 +43,8 @@ const syncWarning = (detail: string) => {
   };
   if (code === 'CRM_PRIORITY_SYNCING') return priorityReason[object] ?? 'CRM 正在同步近期数据，当前暂不展示 CRM 指标。';
   if (code === 'CRM_SYNC_PAUSED_RATE_LIMIT') return `CRM 接口限流，${priorityReason[object] ?? '当前数据同步已暂停'}；系统会按限流规则自动重试。`;
+  if (code === 'CRM_CUSTOMER_INDEX_SYNCING') return 'CRM 正在建立客户渠道关联，用于准确归属跨月派单与成交；完成后会自动展示完整数据。';
+  if (code === 'CRM_CUSTOMER_INDEX_PAUSED_RATE_LIMIT') return 'CRM 正在建立客户渠道关联时触发限流；系统会自动续传，当前不展示可能归属不完整的数据。';
   if (code === 'CRM_HISTORY_SYNCING') return '当前查询需要更早的 CRM 历史数据；近期看板不受影响，历史价值与成交周期暂不展示。';
   if (code === 'CRM_PRIORITY_SYNC_REQUIRED') return 'CRM 近期数据尚未完成首次同步，当前暂不展示 CRM 指标。';
   return `数据网关暂不可用：${detail}`;
@@ -129,6 +131,23 @@ export class CrmGatewayClient {
     } catch (error) {
       return this.staleOrMock(key, period, mockSeed, syncWarning(error instanceof Error ? error.message : 'unknown error'));
     }
+  }
+
+  async historicalSummary(scope: Required<Pick<GatewayScope,'startDate'|'endDate'>> & GatewayScope, mockSeed = 1): Promise<MetricSummary> {
+    const period=`${scope.startDate}~${scope.endDate}`;
+    const key=`historical-summary:${JSON.stringify(scope)}`;
+    const mode=process.env.CRM_GATEWAY_MODE??'mock';
+    if(mode!=='gateway')return this.mock(period,mockSeed);
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)return {month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:0,values:{},warning:'尚未绑定 CRM 员工ID'};
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(!url||!token)return this.staleOrMock(key,period,mockSeed,'数据网关尚未配置');
+    try{return await this.cached(key,86_400_000,async()=>{
+      const response=await fetch(`${url.replace(/\/$/,'')}/v1/historical-summary`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))});
+      if(!response.ok)throw new Error(await gatewayFailure(response));
+      const payload=await response.json() as {rows?:Array<Record<string,unknown>>};const row=payload.rows?.[0]??{};
+      const result:MetricSummary={month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheValidUntil:new Date(Date.now()+86_400_000).toISOString(),cacheTtlSeconds:86_400,values:{dispatch_customers:toNumber(row.dispatch_customers),deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)},warning:typeof row.warning==='string'?row.warning:undefined};
+      this.lastGood.set(key,result);return result;
+    });}catch(error){return this.staleOrMock(key,period,mockSeed,syncWarning(error instanceof Error?error.message:'unknown error'));}
   }
 
   async deepDive(scope: GatewayScope): Promise<DeepDive> {

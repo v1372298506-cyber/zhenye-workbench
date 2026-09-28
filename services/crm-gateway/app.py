@@ -28,6 +28,8 @@ ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", 
 REFRESH_SECONDS = max(60, int(os.environ.get("OPEN_PLATFORM_REFRESH_SECONDS", "300")))
 _refresh_lock = threading.Lock()
 _refreshing = False
+_sync_worker_stop = threading.Event()
+_sync_worker: threading.Thread | None = None
 
 
 class Filter(BaseModel):
@@ -62,6 +64,13 @@ class RecentDealsQuery(BaseModel):
 
 class EmployeeQuery(BaseModel):
     crm_employee_ids: list[str]
+
+
+class HistoricalSummaryQuery(BaseModel):
+    date_from: str
+    date_to: str
+    brand: str = "ZHENYAN"
+    crm_employee_ids: list[str] = []
 
 
 def authorize(value: str | None) -> None:
@@ -134,7 +143,6 @@ def stable_id(value: Any) -> tuple[int, Any]:
 class Metrics:
     def __init__(self, source: CrmMirror):
         self.source = source
-        self.customers = {str(row.get("customer_id")): row for row in source.records("customers")}
         self.dispatches = {str(row.get("dispatch_id")): row for row in source.records("dispatches")}
         self.dispatch_items = source.records("dispatch_items")
         self.deals = {str(row.get("deal_id")): row for row in source.records("deals")}
@@ -171,8 +179,9 @@ class Metrics:
             return set(), "CRM员工ID尚未关联任何渠道"
         return by_brand.intersection(managed), None
 
-    def _customer_ids(self, channel_ids: set[str]) -> set[str]:
-        return {customer_id for customer_id, row in self.customers.items() if str(row.get("channel_id")) in channel_ids}
+    def _scoped_customer_ids(self, channel_ids: set[str], candidate_ids: set[str]) -> tuple[set[str], dict[str, dict[str, Any]]]:
+        rows = self.source.customer_index_by_ids(candidate_ids)
+        return {customer_id for customer_id, row in rows.items() if str(row.get("channel_id")) in channel_ids}, rows
 
     @staticmethod
     def _valid_deal(row: dict[str, Any]) -> bool:
@@ -182,8 +191,11 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return self._empty(warning)
-        scoped_ids = self._customer_ids(channels)
-        customers = [row for row in self.customers.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
+        customers_by_id = self.source.customer_index_in_range(channels, start, end)
+        candidate_ids = {str(row.get("customer_id")) for row in self.dispatches.values() if in_range(row.get("create_time"), start, end)}
+        candidate_ids.update(str(row.get("customer_id")) for row in self.deals.values() if in_range(row.get("create_time"), start, end))
+        scoped_ids, _ = self._scoped_customer_ids(channels, candidate_ids)
+        customers = list(customers_by_id.values())
         dispatches = [row for row in self.dispatches.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
         dispatch_ids = {str(row.get("customer_id")) for row in dispatches}
         valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
@@ -201,6 +213,18 @@ class Metrics:
             "dispatch_deal_customers": len(dispatch_ids.intersection(deal_customers)),
         }
 
+    def historical_summary(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+        channels, warning = self.channel_scope(brand, employee_ids)
+        if warning:
+            return self._empty(warning)
+        values = self.source.historical_summary(channels, start, end)
+        return {
+            "total_customers": 0,
+            "valid_customers": 0,
+            "new_customer_dispatch_customers": 0,
+            **values,
+        }
+
     @staticmethod
     def _empty(warning: str | None = None) -> dict[str, Any]:
         result = {"total_customers": 0, "valid_customers": 0, "dispatch_customers": 0, "new_customer_dispatch_customers": 0, "deal_customers": 0, "deal_amount": 0, "deal_orders": 0, "dispatch_deal_customers": 0}
@@ -212,8 +236,12 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
-        scoped_ids = self._customer_ids(channels)
-        dispatches = [row for row in self.dispatches.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
+        candidate_dispatches = [row for row in self.dispatches.values() if in_range(row.get("create_time"), start, end)]
+        candidate_deals = [row for row in self.deals.values() if in_range(row.get("create_time"), start, end)]
+        candidates = {str(row.get("customer_id")) for row in candidate_dispatches}
+        candidates.update(str(row.get("customer_id")) for row in candidate_deals)
+        scoped_ids, customers = self._scoped_customer_ids(channels, candidates)
+        dispatches = [row for row in candidate_dispatches if str(row.get("customer_id")) in scoped_ids]
         by_customer: dict[str, dict[str, Any]] = {}
         for row in sorted(dispatches, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("dispatch_id")))):
             by_customer.setdefault(str(row.get("customer_id")), row)
@@ -224,7 +252,7 @@ class Metrics:
         for customer_id, dispatch in by_customer.items():
             items = sorted(items_by_dispatch.get(str(dispatch.get("dispatch_id")), []), key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("item_id"))))
             first_project[customer_id] = self._project_name(items[0]) if items else "未标记项目"
-        valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
+        valid_deals = [row for row in candidate_deals if str(row.get("customer_id")) in scoped_ids and self._valid_deal(row)]
         deals_by_customer: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for deal in valid_deals:
             deals_by_customer[str(deal.get("customer_id"))].append(deal)
@@ -263,7 +291,7 @@ class Metrics:
         deal_projects.sort(key=lambda row: (-row["deal_orders"], row["name"]))
         all_deal_customers = {str(row.get("customer_id")) for row in valid_deals}
         amount = round(sum(float(row.get("amount") or 0) for row in valid_deals), 2)
-        return {"deal_orders": len({str(row.get("deal_id")) for row in valid_deals}), "deal_customers": len(all_deal_customers), "gmv": amount, "average_order_value": round(amount / len(valid_deals), 2) if valid_deals else 0, "new_customer_dispatch_customers": len({customer_id for customer_id in by_customer if in_range(self.customers.get(customer_id, {}).get("create_time"), start, end)}), "dispatch_projects": dispatch_projects, "deal_projects": deal_projects, "cycle_days": round(sum(cycle_values) / len(cycle_values), 1) if cycle_values else None, "cycle_samples": len(cycle_values), "cycle_buckets": [sum(cycle <= 7 for cycle in cycle_values), sum(7 < cycle <= 30 for cycle in cycle_values), sum(cycle > 30 for cycle in cycle_values)]}
+        return {"deal_orders": len({str(row.get("deal_id")) for row in valid_deals}), "deal_customers": len(all_deal_customers), "gmv": amount, "average_order_value": round(amount / len(valid_deals), 2) if valid_deals else 0, "new_customer_dispatch_customers": len({customer_id for customer_id in by_customer if in_range(customers.get(customer_id, {}).get("create_time"), start, end)}), "dispatch_projects": dispatch_projects, "deal_projects": deal_projects, "cycle_days": round(sum(cycle_values) / len(cycle_values), 1) if cycle_values else None, "cycle_samples": len(cycle_values), "cycle_buckets": [sum(cycle <= 7 for cycle in cycle_values), sum(7 < cycle <= 30 for cycle in cycle_values), sum(cycle > 30 for cycle in cycle_values)]}
 
     @staticmethod
     def _cycle(dispatch: dict[str, Any] | None, deal: dict[str, Any]) -> int | None:
@@ -282,8 +310,9 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return []
-        scoped_ids = self._customer_ids(channels)
-        rows = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
+        candidate_rows = [row for row in self.deals.values() if in_range(row.get("create_time"), start, end)]
+        scoped_ids, _ = self._scoped_customer_ids(channels, {str(row.get("customer_id")) for row in candidate_rows})
+        rows = [row for row in candidate_rows if str(row.get("customer_id")) in scoped_ids and self._valid_deal(row)]
         items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in self.deal_items:
             items_by_deal[str(item.get("deal_id"))].append(item)
@@ -320,6 +349,53 @@ def _maybe_refresh(source: CrmMirror) -> None:
     threading.Thread(target=refresh, name="crm-open-platform-refresh", daemon=True).start()
 
 
+def _background_sync_cycle(source: CrmMirror) -> None:
+    """Give current data priority, then advance one bounded history step."""
+    if source.meta("bootstrap_status") != "COMPLETE":
+        source.bootstrap()
+        return
+    if source.meta("customer_index_status") != "COMPLETE":
+        source.sync_customer_index()
+        # Current events may have changed while the index was catching up.
+        source.sync_incremental()
+        return
+    if source.incremental_age_seconds() is None or source.incremental_age_seconds() >= REFRESH_SECONDS:
+        source.sync_incremental()
+        return
+    if source.meta("history_status") != "COMPLETE":
+        source.sync_history()
+
+
+def _sync_worker_loop() -> None:
+    # All provider work is serialized inside CrmMirror.  A failure is recorded
+    # as a stable status and retried on the next short cycle without taking the
+    # HTTP server down.
+    while not _sync_worker_stop.is_set():
+        try:
+            _background_sync_cycle(mirror())
+        except Exception:
+            try:
+                mirror().set_meta("last_sync_error", "OPEN_PLATFORM_BACKGROUND_SYNC_FAILED")
+            except Exception:
+                pass
+        _sync_worker_stop.wait(5)
+
+
+@app.on_event("startup")
+def start_sync_worker() -> None:
+    global _sync_worker
+    if _sync_worker and _sync_worker.is_alive():
+        return
+    _sync_worker_stop.clear()
+    _sync_worker = threading.Thread(target=_sync_worker_loop, name="crm-open-platform-sync", daemon=True)
+    _sync_worker.start()
+
+
+@app.on_event("shutdown")
+def stop_sync_worker() -> None:
+    _sync_worker_stop.set()
+
+
 def data(start_date: str | None = None) -> Metrics:
     source = mirror()
     source.require_ready(start_date)
@@ -338,6 +414,8 @@ def health() -> dict[str, str]:
         # provider is unavailable.
         status = source.meta("bootstrap_status")
         if status == "COMPLETE":
+            if source.meta("customer_index_status") != "COMPLETE":
+                return {"status": "syncing"}
             return {"status": "ok"}
         if status == "PAUSED_RATE_LIMIT":
             return {"status": "rate_limited"}
@@ -380,6 +458,20 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
         raise HTTPException(400, "invalid crm employee ids")
     try:
         return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post("/v1/historical-summary")
+def historical_summary(body: HistoricalSummaryQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    authorize(authorization)
+    if any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    start, end = query_range({"date_from": body.date_from, "date_to": body.date_to})
+    try:
+        source = mirror()
+        source.require_history_ready(start, end)
+        return {"rows": [Metrics(source).historical_summary(start, end, body.brand, body.crm_employee_ids)]}
     except Exception as error:
         raise to_http(error)
 

@@ -4,11 +4,11 @@ import unittest
 from pathlib import Path
 
 from app import Metrics
-from open_platform import CrmMirror
+from open_platform import CrmMirror, OpenPlatformSettings
 
 
 class Client:
-    pass
+    settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01")
 
 
 class DispatchTimeTest(unittest.TestCase):

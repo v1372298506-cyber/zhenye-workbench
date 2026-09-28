@@ -66,4 +66,20 @@ describe('CRM gateway adapter', () => {
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
     }
   });
+  it('uses the compact history endpoint for historical values and labels an incomplete customer index', async () => {
+    const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
+    process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
+    const fetchMock=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'CRM_CUSTOMER_INDEX_SYNCING:customers'})});
+    globalThis.fetch=fetchMock as unknown as typeof fetch;
+    try {
+      const result=await new CrmGatewayClient().historicalSummary({startDate:'2026-01-01',endDate:'2026-01-31',brand:'ZHENYAN'});
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://gateway.test/v1/historical-summary');
+      expect(result.syncStatus).toBe('STALE');
+      expect(result.values).toEqual({});
+      expect(result.warning).toBe('CRM 正在建立客户渠道关联，用于准确归属跨月派单与成交；完成后会自动展示完整数据。');
+    } finally {
+      globalThis.fetch=originalFetch;
+      process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
+    }
+  });
 });

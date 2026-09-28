@@ -158,7 +158,7 @@ class ApiController {
     const cacheId=historicalDispatchCacheId({memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate});
     const cached=await store.historicalDispatchValueCache(cacheId);
     if(cached)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:cached.dispatchCustomerValue,cached:true,cachedAt:cached.cachedAt.toISOString()};
-    const summary=await this.crm.summary({startDate,endDate,brand:brand as 'ZHENYAN'|'YEMEI',crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true},1,86_400_000);
+    const summary=await this.crm.historicalSummary({startDate,endDate,brand:brand as 'ZHENYAN'|'YEMEI',crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true},1);
     if(summary.syncStatus!=='SUCCESS'||summary.warning)return {...base,syncStatus:'STALE' as const,warning:summary.warning??'CRM 历史数据暂时无法读取',dispatchCustomerValue:null,cached:false,cachedAt:null};
     const dispatchCustomers=Math.max(0,Number(summary.values.dispatch_customers??0));
     const dealAmount=Math.max(0,Number(summary.values.gmv??0));

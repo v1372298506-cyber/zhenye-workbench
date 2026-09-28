@@ -4,12 +4,13 @@ import unittest
 from pathlib import Path
 
 from app import Metrics
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, canonical_query, canonical_request, day_windows
+from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows
 
 
 class FakeClient:
     def __init__(self, rows):
         self.rows = rows
+        self.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01")
 
 
 class CapturingMirrorClient:
@@ -91,8 +92,8 @@ class MirrorTest(unittest.TestCase):
             mirror._upsert("customers", [{"customer_id": customer_id, "channel_id": 20, "update_time": "2026-09-01 10:00:00"}])
             rows = mirror.records("customers")
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["customer_id"], customer_id)
-            self.assertEqual(rows[0]["channel_id"], 20)
+            self.assertEqual(rows[0]["customer_id"], str(customer_id))
+            self.assertEqual(rows[0]["channel_id"], "20")
 
     def test_incremental_search_requests_update_time_and_whitelisted_fields(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -118,11 +119,11 @@ class MirrorTest(unittest.TestCase):
             mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
             with self.assertRaises(OpenPlatformError):
                 mirror.sync_object("customers", "2026-09-01", "2026-09-01", checkpoint_namespace="priority:business")
-            self.assertEqual([row["customer_id"] for row in mirror.records("customers")], [1])
+            self.assertEqual([row["customer_id"] for row in mirror.records("customers")], ["1"])
             client.fail_second_page = False
             mirror.sync_object("customers", "2026-09-01", "2026-09-01", checkpoint_namespace="priority:business")
             self.assertEqual(client.calls, ["0", "next-page", "next-page"])
-            self.assertEqual({row["customer_id"] for row in mirror.records("customers")}, {1, 2})
+            self.assertEqual({row["customer_id"] for row in mirror.records("customers")}, {"1", "2"})
 
     def test_bootstrap_makes_recent_window_ready_before_history(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -131,9 +132,76 @@ class MirrorTest(unittest.TestCase):
             mirror.bootstrap("2026-09-27")
             self.assertEqual(mirror.meta("bootstrap_status"), "COMPLETE")
             self.assertEqual(mirror.meta("coverage_start"), "2026-08-29")
-            self.assertEqual(mirror.meta("history_status"), "NOT_STARTED")
+            self.assertEqual(mirror.meta("customer_index_status"), "PENDING")
+            self.assertEqual(mirror.meta("history_status"), "PENDING")
             customer_call = next(call for call in client.calls if call["object"] == "customers")
             self.assertEqual(customer_call["filters"][0]["value"], "2026-08-29 00:00:00")
+
+    def test_customer_index_blocks_metrics_until_cross_month_attribution_is_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            mirror.set_meta("bootstrap_status", "COMPLETE")
+            mirror.set_meta("customer_index_status", "PENDING")
+            with self.assertRaises(OpenPlatformError) as context:
+                mirror.require_ready("2026-09-01")
+            self.assertEqual(context.exception.detail, "CRM_CUSTOMER_INDEX_SYNCING:customers")
+
+    def test_customer_index_uses_full_customer_history_without_raw_event_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.sync_customer_index("2026-09-27")
+            self.assertEqual(mirror.meta("customer_index_status"), "COMPLETE")
+            customer_call = client.calls[0]
+            self.assertEqual(customer_call["object"], "customers")
+            self.assertEqual(customer_call["filters"][0]["value"], "2024-01-01 00:00:00")
+
+    def test_schema_migration_requires_a_recent_window_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mirror.sqlite3"
+            mirror = CrmMirror(CapturingMirrorClient(), path)
+            mirror.set_meta("read_cache_schema_version", "1")
+            mirror.set_meta("bootstrap_status", "COMPLETE")
+            migrated = CrmMirror(CapturingMirrorClient(), path)
+            self.assertEqual(migrated.meta("bootstrap_status"), "REBUILD_REQUIRED")
+            self.assertEqual(migrated.meta("customer_index_status"), "PENDING")
+
+    def test_pruning_waits_for_the_compact_replacement_layers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            today = beijing_now().date().isoformat()
+            with mirror._connection() as connection:
+                connection.execute(
+                    "INSERT INTO crm_record(kind,record_id,payload,provider_updated_at,event_date,mirrored_at) VALUES(?,?,?,?,?,?)",
+                    ("dispatches", "1", "{}", "2024-01-01 09:00:00", "2024-01-01", "2024-01-01 09:00:00"),
+                )
+            mirror._upsert_operational("dispatches", [{"dispatch_id": 2, "customer_id": 1, "create_time": f"{today} 09:00:00", "update_time": f"{today} 09:00:00"}])
+            self.assertEqual(mirror.prune_replaced_raw_records(), 0)
+            mirror.set_meta("customer_index_status", "COMPLETE")
+            mirror.set_meta("history_status", "COMPLETE")
+            self.assertEqual(mirror.prune_replaced_raw_records(), 1)
+            with mirror._connection() as connection:
+                remaining = connection.execute("SELECT COUNT(*) AS count FROM crm_record WHERE kind='dispatches'").fetchone()
+            self.assertEqual(remaining["count"], 1)
+
+    def test_old_incremental_correction_only_enters_the_compact_ledger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            mirror._upsert("dispatches", [{"dispatch_id": 1, "customer_id": 1, "create_time": "2024-01-01 09:00:00", "update_time": "2026-09-28 09:00:00"}])
+            self.assertEqual(mirror.records("dispatches"), [])
+            with mirror._connection() as connection:
+                ledger = connection.execute("SELECT COUNT(*) AS count FROM crm_dispatch_ledger").fetchone()
+            self.assertEqual(ledger["count"], 1)
+
+    def test_history_sync_advances_one_bounded_dispatch_and_deal_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.set_meta("coverage_start", "2026-09-01")
+            mirror.sync_history("2026-08-31")
+            self.assertEqual({call["object"] for call in client.calls}, {"dispatches", "deals"})
+            self.assertEqual(mirror.meta("history_coverage_end"), "2024-01-07")
+            self.assertEqual(mirror.meta("history_status"), "PENDING")
 
 
 class MetricsTest(unittest.TestCase):
@@ -141,6 +209,7 @@ class MetricsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             mirror = CrmMirror(FakeClient({}), Path(directory) / "mirror.sqlite3")
             mirror.set_meta("bootstrap_status", "COMPLETE")
+            mirror.set_meta("customer_index_status", "COMPLETE")
             mirror._upsert("channels", [{"channel_id": 10, "channel_name": "帧颜渠道"}, {"channel_id": 20, "channel_name": "野美渠道"}])
             mirror._upsert("employees", [{"crm_employee_id": 900, "create_time": "2025-01-01 00:00:00", "managed_channel_ids": [10]}])
             mirror._upsert("customers", [
@@ -161,7 +230,8 @@ class MetricsTest(unittest.TestCase):
             yield Metrics(mirror)
 
     def test_summary_preserves_customer_dedup_and_new_customer_dispatch(self):
-        metrics = next(self.make_metrics())
+        fixture = self.make_metrics()
+        metrics = next(fixture)
         result = metrics.summary("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
         self.assertEqual(result["total_customers"], 1)
         self.assertEqual(result["valid_customers"], 1)
@@ -170,11 +240,34 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["deal_amount"], 1000)
 
     def test_deep_dive_uses_first_dispatch_item_and_deal_cycle(self):
-        metrics = next(self.make_metrics())
+        fixture = self.make_metrics()
+        metrics = next(fixture)
         result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
         self.assertEqual(result["dispatch_projects"][0]["name"], "微整注射")
         self.assertEqual(result["dispatch_projects"][0]["dispatch_customers"], 1)
         self.assertEqual(result["cycle_days"], 3)
+
+    def test_historical_ledger_uses_customer_index_and_deduplicates_dispatches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(FakeClient({}), Path(directory) / "mirror.sqlite3")
+            mirror._upsert("customers", [
+                {"customer_id": 1, "channel_id": 10, "create_time": "2026-01-01 00:00:00", "update_time": "2026-01-01 00:00:00"},
+                {"customer_id": 2, "channel_id": 20, "create_time": "2026-01-01 00:00:00", "update_time": "2026-01-01 00:00:00"},
+            ])
+            mirror._upsert("dispatches", [
+                {"dispatch_id": 101, "customer_id": 1, "create_time": "2026-02-01 09:00:00", "update_time": "2026-02-01 09:00:00"},
+                {"dispatch_id": 102, "customer_id": 1, "create_time": "2026-02-04 09:00:00", "update_time": "2026-02-04 09:00:00"},
+                {"dispatch_id": 103, "customer_id": 2, "create_time": "2026-02-04 09:00:00", "update_time": "2026-02-04 09:00:00"},
+            ])
+            mirror._upsert("deals", [
+                {"deal_id": 201, "customer_id": 1, "create_time": "2026-02-05 09:00:00", "amount": 1200, "deal_status": 1, "transaction_type": 2, "update_time": "2026-02-05 09:00:00"},
+                {"deal_id": 202, "customer_id": 1, "create_time": "2026-02-06 09:00:00", "amount": 800, "deal_status": 2, "transaction_type": 2, "update_time": "2026-02-06 09:00:00"},
+            ])
+            result = mirror.historical_summary({"10"}, "2026-02-01", "2026-02-28")
+            self.assertEqual(result["dispatch_customers"], 1)
+            self.assertEqual(result["deal_customers"], 1)
+            self.assertEqual(result["deal_orders"], 1)
+            self.assertEqual(result["deal_amount"], 1200)
 
 
 if __name__ == "__main__":

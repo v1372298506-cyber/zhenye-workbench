@@ -1,8 +1,14 @@
-"""Taoxi Open Platform client and durable read-only CRM mirror.
+"""Taoxi Open Platform client and durable CRM read cache.
 
-The workbench never exposes this module or its credentials to browsers.  It
-stores only the fields returned by the provider and uses the provider's record
-ids as opaque strings, so 64-bit ids are never rounded by JavaScript.
+The gateway keeps three deliberately small kinds of local state:
+
+* a customer-to-channel index, needed to attribute later dispatches and deals;
+* a rolling operating cache for the current dashboard window; and
+* compact dispatch/deal ledgers used to build historical aggregate snapshots.
+
+It never exposes this module, upstream credentials, or raw provider responses
+to browsers. Provider ids remain opaque strings so 64-bit ids are never rounded
+by JavaScript.
 """
 from __future__ import annotations
 
@@ -43,10 +49,11 @@ class OpenPlatformSettings:
     app_secret: str
     user_agent: str
     bootstrap_start: str
-    request_interval_seconds: float = 2.5
+    request_interval_seconds: float = 1.1
     retry_max_attempts: int = 6
     retry_base_seconds: float = 8.0
     priority_days: int = 30
+    history_step_days: int = 7
 
     @classmethod
     def from_env(cls) -> "OpenPlatformSettings":
@@ -62,13 +69,13 @@ class OpenPlatformSettings:
             user_agent=os.environ.get("OPEN_PLATFORM_USER_AGENT", "Zhenye-Workbench-CRM/1.0").strip()
             or "Zhenye-Workbench-CRM/1.0",
             bootstrap_start=os.environ.get("OPEN_PLATFORM_BOOTSTRAP_START", "2024-01-01").strip(),
-            # The provider has a strict shared rate limit.  A deliberately
-            # conservative default is better than a fast initial import that
-            # repeatedly stalls every workbench reader.
-            request_interval_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS", "2.5"))),
+            # Stay below the documented 60 requests/minute shared-app limit
+            # while still letting the one-time customer index finish promptly.
+            request_interval_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS", "1.1"))),
             retry_max_attempts=max(0, int(os.environ.get("OPEN_PLATFORM_RETRY_MAX_ATTEMPTS", "6"))),
             retry_base_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_RETRY_BASE_SECONDS", "8"))),
             priority_days=max(7, min(90, int(os.environ.get("OPEN_PLATFORM_PRIORITY_DAYS", "30")))),
+            history_step_days=max(1, min(30, int(os.environ.get("OPEN_PLATFORM_HISTORY_STEP_DAYS", "7")))),
         )
 
 
@@ -120,8 +127,8 @@ class OpenPlatformClient:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
     def _throttle(self) -> None:
-        # Serialise paging and stay comfortably below the provider's shared
-        # rate limit.  This is intentionally lower than the old 60 rpm guess.
+        # Serialise paging and stay below the provider's shared application
+        # limit. Parallel page reads would also trip the IP burst limit.
         with self._rate_lock:
             remaining = self.settings.request_interval_seconds - (time.monotonic() - self._last_request_at)
             if remaining > 0:
@@ -219,6 +226,8 @@ OBJECTS: dict[str, tuple[str, str | None, str]] = {
     "project_types": ("type_id", None, "project-types"),
     "organizations": ("org_id", None, "organizations"),
 }
+BUSINESS_OBJECTS = {"dispatches", "dispatch_items", "deals", "deal_items"}
+READ_CACHE_SCHEMA_VERSION = "2"
 
 # Keep request fields explicit.  Incremental sync is only sound when the
 # provider returns update_time together with every record used by aggregates.
@@ -254,7 +263,12 @@ def day_windows(start_text: str, end_text: str) -> list[tuple[str, str]]:
 
 
 class CrmMirror:
-    """Durable, append/upsert mirror used only inside the CRM gateway container."""
+    """Durable read cache used only inside the CRM gateway container.
+
+    ``crm_record`` is the short-lived operating cache.  Long-term data is kept
+    only as the minimal customer index and aggregate inputs; no customer
+    contact fields are available from the Open Platform or stored here.
+    """
 
     def __init__(self, client: OpenPlatformClient, path: str | Path | None = None):
         self.client = client
@@ -269,6 +283,7 @@ class CrmMirror:
                   record_id TEXT NOT NULL,
                   payload TEXT NOT NULL,
                   provider_updated_at TEXT,
+                  event_date TEXT,
                   mirrored_at TEXT NOT NULL,
                   PRIMARY KEY (kind, record_id)
                 );
@@ -276,8 +291,57 @@ class CrmMirror:
                   key TEXT PRIMARY KEY,
                   value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS crm_customer_index (
+                  customer_id TEXT PRIMARY KEY,
+                  channel_id TEXT,
+                  create_time TEXT,
+                  customer_type TEXT,
+                  provider_updated_at TEXT,
+                  indexed_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS crm_customer_index_channel ON crm_customer_index(channel_id);
+                CREATE TABLE IF NOT EXISTS crm_dispatch_ledger (
+                  dispatch_id TEXT PRIMARY KEY,
+                  customer_id TEXT NOT NULL,
+                  create_time TEXT NOT NULL,
+                  provider_updated_at TEXT,
+                  indexed_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS crm_dispatch_ledger_created ON crm_dispatch_ledger(create_time);
+                CREATE TABLE IF NOT EXISTS crm_deal_ledger (
+                  deal_id TEXT PRIMARY KEY,
+                  customer_id TEXT NOT NULL,
+                  create_time TEXT NOT NULL,
+                  amount REAL NOT NULL,
+                  is_valid INTEGER NOT NULL,
+                  provider_updated_at TEXT,
+                  indexed_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS crm_deal_ledger_created ON crm_deal_ledger(create_time);
                 """
             )
+            # Older installations created crm_record before event_date existed.
+            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(crm_record)").fetchall()}
+            if "event_date" not in columns:
+                connection.execute("ALTER TABLE crm_record ADD COLUMN event_date TEXT")
+            connection.execute("CREATE INDEX IF NOT EXISTS crm_record_kind_event_date ON crm_record(kind, event_date)")
+            version_row = connection.execute("SELECT value FROM crm_meta WHERE key='read_cache_schema_version'").fetchone()
+            if (str(version_row["value"]) if version_row else "") != READ_CACHE_SCHEMA_VERSION:
+                # An older gateway may have a complete raw mirror but no event
+                # dates or ledger/index coverage.  Do not use that old cache as
+                # a source of truth: rebuild the recent window and only prune
+                # it after the compact replacement layers are complete.
+                connection.executemany(
+                    "INSERT INTO crm_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [
+                        ("read_cache_schema_version", READ_CACHE_SCHEMA_VERSION),
+                        ("bootstrap_status", "REBUILD_REQUIRED"),
+                        ("customer_index_status", "PENDING"),
+                        ("history_status", "PENDING"),
+                    ],
+                )
+                for key in ("history_next_date", "history_coverage_start", "history_coverage_end", "customer_index_coverage_start", "customer_index_coverage_end"):
+                    connection.execute("DELETE FROM crm_meta WHERE key=?", (key,))
 
     def _connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=30)
@@ -301,33 +365,216 @@ class CrmMirror:
             connection.execute("DELETE FROM crm_meta WHERE key=?", (key,))
 
     def records(self, kind: str) -> list[dict[str, Any]]:
+        if kind == "customers":
+            return self.customer_index_records()
         with self._connection() as connection:
-            rows = connection.execute("SELECT payload FROM crm_record WHERE kind=?", (kind,)).fetchall()
+            if kind in BUSINESS_OBJECTS:
+                cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+                rows = connection.execute("SELECT payload FROM crm_record WHERE kind=? AND event_date>=?", (kind, cutoff)).fetchall()
+            else:
+                rows = connection.execute("SELECT payload FROM crm_record WHERE kind=?", (kind,)).fetchall()
         return [json.loads(str(row["payload"])) for row in rows]
 
-    def _upsert(self, kind: str, rows: list[dict[str, Any]]) -> None:
-        id_field = OBJECTS[kind][0]
+    def customer_index_records(self) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT customer_id,channel_id,create_time,customer_type,provider_updated_at FROM crm_customer_index"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def customer_index_by_ids(self, customer_ids: set[str]) -> dict[str, dict[str, Any]]:
+        if not customer_ids:
+            return {}
+        values: dict[str, dict[str, Any]] = {}
+        ids = sorted(customer_ids)
+        with self._connection() as connection:
+            for index in range(0, len(ids), 500):
+                batch = ids[index:index + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"SELECT customer_id,channel_id,create_time,customer_type FROM crm_customer_index WHERE customer_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+                values.update({str(row["customer_id"]): dict(row) for row in rows})
+        return values
+
+    def customer_index_in_range(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, dict[str, Any]]:
+        if not channel_ids:
+            return {}
+        placeholders = ",".join("?" for _ in channel_ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT customer_id,channel_id,create_time,customer_type
+                FROM crm_customer_index
+                WHERE channel_id IN ({placeholders}) AND create_time BETWEEN ? AND ?
+                """,
+                (*sorted(channel_ids), f"{start_date} 00:00:00", f"{end_date} 23:59:59"),
+            ).fetchall()
+        return {str(row["customer_id"]): dict(row) for row in rows}
+
+    @staticmethod
+    def _event_date(row: dict[str, Any]) -> str | None:
+        value = str(row.get("create_time") or "")[:10]
+        try:
+            return date.fromisoformat(value).isoformat()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _valid_deal(row: dict[str, Any]) -> int:
+        return int(int(row.get("deal_status") or 0) != 2 and int(row.get("transaction_type") or 0) != 0)
+
+    def _upsert_customer_index(self, rows: list[dict[str, Any]]) -> None:
         now = beijing_now().isoformat(timespec="seconds")
         values = []
         for row in rows:
-            record_id = row.get(id_field)
-            if record_id is None:
+            customer_id = row.get("customer_id")
+            if customer_id is None:
                 continue
-            values.append((kind, str(record_id), json.dumps(row, ensure_ascii=False, separators=(",", ":")), str(row.get("update_time") or ""), now))
+            values.append((
+                str(customer_id),
+                str(row.get("channel_id")) if row.get("channel_id") is not None else None,
+                str(row.get("create_time") or ""),
+                str(row.get("customer_type")) if row.get("customer_type") is not None else None,
+                str(row.get("update_time") or ""),
+                now,
+            ))
         if not values:
             return
         with self._connection() as connection:
             connection.executemany(
                 """
-                INSERT INTO crm_record(kind,record_id,payload,provider_updated_at,mirrored_at)
-                VALUES(?,?,?,?,?)
+                INSERT INTO crm_customer_index(customer_id,channel_id,create_time,customer_type,provider_updated_at,indexed_at)
+                VALUES(?,?,?,?,?,?)
+                ON CONFLICT(customer_id) DO UPDATE SET
+                  channel_id=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.channel_id ELSE crm_customer_index.channel_id END,
+                  create_time=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.create_time ELSE crm_customer_index.create_time END,
+                  customer_type=CASE WHEN excluded.provider_updated_at >= crm_customer_index.provider_updated_at THEN excluded.customer_type ELSE crm_customer_index.customer_type END,
+                  provider_updated_at=MAX(crm_customer_index.provider_updated_at,excluded.provider_updated_at),
+                  indexed_at=excluded.indexed_at
+                """,
+                values,
+            )
+
+    def _upsert_operational(self, kind: str, rows: list[dict[str, Any]]) -> None:
+        id_field = OBJECTS[kind][0]
+        now = beijing_now().isoformat(timespec="seconds")
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+        values = []
+        for row in rows:
+            record_id = row.get(id_field)
+            if record_id is None:
+                continue
+            event_date = self._event_date(row)
+            # Incremental queries use update_time, so they can return a
+            # correction to an old dispatch or deal.  Preserve it in the
+            # compact ledger, but never reintroduce its raw payload into the
+            # short-lived operating cache.
+            if kind in BUSINESS_OBJECTS and (event_date is None or event_date < cutoff):
+                continue
+            values.append((kind, str(record_id), json.dumps(row, ensure_ascii=False, separators=(",", ":")), str(row.get("update_time") or ""), event_date, now))
+        if not values:
+            return
+        with self._connection() as connection:
+            connection.executemany(
+                """
+                INSERT INTO crm_record(kind,record_id,payload,provider_updated_at,event_date,mirrored_at)
+                VALUES(?,?,?,?,?,?)
                 ON CONFLICT(kind,record_id) DO UPDATE SET
                   payload=CASE WHEN excluded.provider_updated_at >= crm_record.provider_updated_at THEN excluded.payload ELSE crm_record.payload END,
                   provider_updated_at=MAX(crm_record.provider_updated_at,excluded.provider_updated_at),
+                  event_date=CASE WHEN excluded.provider_updated_at >= crm_record.provider_updated_at THEN excluded.event_date ELSE crm_record.event_date END,
                   mirrored_at=excluded.mirrored_at
                 """,
                 values,
             )
+
+    def _upsert_history_ledger(self, kind: str, rows: list[dict[str, Any]]) -> None:
+        now = beijing_now().isoformat(timespec="seconds")
+        if kind == "dispatches":
+            values = [
+                (str(row["dispatch_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), str(row.get("update_time") or ""), now)
+                for row in rows if row.get("dispatch_id") is not None and row.get("customer_id") is not None and row.get("create_time")
+            ]
+            if not values:
+                return
+            with self._connection() as connection:
+                connection.executemany(
+                    """
+                    INSERT INTO crm_dispatch_ledger(dispatch_id,customer_id,create_time,provider_updated_at,indexed_at)
+                    VALUES(?,?,?,?,?)
+                    ON CONFLICT(dispatch_id) DO UPDATE SET
+                      customer_id=CASE WHEN excluded.provider_updated_at >= crm_dispatch_ledger.provider_updated_at THEN excluded.customer_id ELSE crm_dispatch_ledger.customer_id END,
+                      create_time=CASE WHEN excluded.provider_updated_at >= crm_dispatch_ledger.provider_updated_at THEN excluded.create_time ELSE crm_dispatch_ledger.create_time END,
+                      provider_updated_at=MAX(crm_dispatch_ledger.provider_updated_at,excluded.provider_updated_at),
+                      indexed_at=excluded.indexed_at
+                    """,
+                    values,
+                )
+            return
+        if kind == "deals":
+            values = [
+                (str(row["deal_id"]), str(row["customer_id"]), str(row.get("create_time") or ""), float(row.get("amount") or 0), self._valid_deal(row), str(row.get("update_time") or ""), now)
+                for row in rows if row.get("deal_id") is not None and row.get("customer_id") is not None and row.get("create_time")
+            ]
+            if not values:
+                return
+            with self._connection() as connection:
+                connection.executemany(
+                    """
+                    INSERT INTO crm_deal_ledger(deal_id,customer_id,create_time,amount,is_valid,provider_updated_at,indexed_at)
+                    VALUES(?,?,?,?,?,?,?)
+                    ON CONFLICT(deal_id) DO UPDATE SET
+                      customer_id=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.customer_id ELSE crm_deal_ledger.customer_id END,
+                      create_time=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.create_time ELSE crm_deal_ledger.create_time END,
+                      amount=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.amount ELSE crm_deal_ledger.amount END,
+                      is_valid=CASE WHEN excluded.provider_updated_at >= crm_deal_ledger.provider_updated_at THEN excluded.is_valid ELSE crm_deal_ledger.is_valid END,
+                      provider_updated_at=MAX(crm_deal_ledger.provider_updated_at,excluded.provider_updated_at),
+                      indexed_at=excluded.indexed_at
+                    """,
+                    values,
+                )
+
+    def _persist(self, kind: str, rows: list[dict[str, Any]], modes: tuple[str, ...]) -> None:
+        if kind == "customers":
+            self._upsert_customer_index(rows)
+        if "operational" in modes and kind != "customers":
+            self._upsert_operational(kind, rows)
+        if "history-ledger" in modes:
+            self._upsert_history_ledger(kind, rows)
+
+    def _upsert(self, kind: str, rows: list[dict[str, Any]]) -> None:
+        """Compatibility helper retained for local tools and gateway tests."""
+        modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
+        self._persist(kind, rows, modes)
+
+    def prune_replaced_raw_records(self) -> int:
+        """Delete only raw rows already replaced by the index and ledgers.
+
+        The customer index must be complete before customer raw rows go.  The
+        historical ledger must cover all prior business dates before old event
+        rows go.  This keeps migration recoverable while preventing the new
+        gateway from becoming a permanent full raw CRM mirror.
+        """
+        removed = 0
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+        customer_index_ready = self.meta("customer_index_status") == "COMPLETE"
+        history_ready = self.meta("history_status") == "COMPLETE"
+        with self._connection() as connection:
+            if customer_index_ready:
+                cursor = connection.execute("DELETE FROM crm_record WHERE kind='customers'")
+                removed += max(0, cursor.rowcount)
+            if history_ready:
+                placeholders = ",".join("?" for _ in BUSINESS_OBJECTS)
+                cursor = connection.execute(
+                    f"DELETE FROM crm_record WHERE kind IN ({placeholders}) AND (event_date IS NULL OR event_date<?)",
+                    (*sorted(BUSINESS_OBJECTS), cutoff),
+                )
+                removed += max(0, cursor.rowcount)
+        if removed:
+            self.set_meta("last_raw_cache_prune_at", beijing_now().isoformat(timespec="seconds"))
+        return removed
 
     @staticmethod
     def _checkpoint_key(namespace: str, kind: str, field: str, low: str, high: str, suffix: str) -> str:
@@ -343,6 +590,7 @@ class CrmMirror:
         field: str,
         low: str,
         high: str,
+        persist_modes: tuple[str, ...] = ("operational",),
     ) -> int:
         """Persist every page before advancing its provider cursor.
 
@@ -359,7 +607,7 @@ class CrmMirror:
         count = 0
         while True:
             rows, next_after = self.client.search_page(endpoint, after, filters=filters, properties=properties)
-            self._upsert(kind, rows)
+            self._persist(kind, rows, persist_modes)
             count += len(rows)
             if not next_after:
                 if cursor_key:
@@ -378,12 +626,13 @@ class CrmMirror:
         end_date: str | None = None,
         update: bool = False,
         checkpoint_namespace: str | None = None,
+        persist_modes: tuple[str, ...] = ("operational",),
     ) -> int:
         if kind not in OBJECTS:
             raise ValueError("unknown CRM object")
         _, time_field, endpoint = OBJECTS[kind]
         if time_field is None:
-            return self._sync_page_window(kind, endpoint, [], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all")
+            return self._sync_page_window(kind, endpoint, [], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all", persist_modes)
         if not start_date or not end_date:
             raise ValueError("business object sync requires a date range")
         count = 0
@@ -402,14 +651,16 @@ class CrmMirror:
                 field,
                 low,
                 high,
+                persist_modes,
             )
         return count
 
     def bootstrap(self, end_date: str | None = None) -> dict[str, int]:
-        """Make the recent operating window usable before historical imports.
+        """Fill dictionary data and the current operating window.
 
-        Historical CRM rows are deliberately not a prerequisite for today's
-        board.  A separate history job can fill older aggregates later.
+        This phase intentionally does not import old dispatch/deal rows.  A
+        full customer index is resumed separately because it is the minimum
+        information needed to attribute an old customer dispatched today.
         """
         end = end_date or beijing_now().date().isoformat()
         start = self.client.settings.bootstrap_start
@@ -424,14 +675,18 @@ class CrmMirror:
             try:
                 for kind in ("channels", "projects", "project_types", "organizations", "employees"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority:metadata")
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v2:metadata")
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority:business")
+                    modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
+                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v2:business", persist_modes=modes)
                 self.set_meta("coverage_start", priority_start.isoformat())
-                self.set_meta("history_status", "NOT_STARTED")
+                if not self.meta("customer_index_status"):
+                    self.set_meta("customer_index_status", "PENDING")
+                if not self.meta("history_status"):
+                    self.set_meta("history_status", "PENDING")
                 self.set_meta("bootstrap_status", "COMPLETE")
-                self.set_meta("sync_phase", "INCREMENTAL_READY")
+                self.set_meta("sync_phase", "CUSTOMER_INDEX_PENDING")
                 self.delete_meta("sync_current_object")
                 self.set_meta("last_incremental_sync", self._sync_watermark())
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -444,25 +699,70 @@ class CrmMirror:
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
+    def sync_customer_index(self, end_date: str | None = None) -> dict[str, int]:
+        """Build the durable customer-to-channel index without raw customer rows."""
+        end = end_date or beijing_now().date().isoformat()
+        start = self.client.settings.bootstrap_start
+        if date.fromisoformat(start) > date.fromisoformat(end):
+            raise ValueError("customer index start is after end")
+        with self._lock:
+            self.set_meta("customer_index_status", "RUNNING")
+            self.set_meta("sync_phase", "CUSTOMER_INDEX")
+            self.set_meta("sync_current_object", "customers")
+            try:
+                count = self.sync_object("customers", start, end, checkpoint_namespace="customer-index", persist_modes=("customer-index",))
+                self.set_meta("customer_index_coverage_start", start)
+                self.set_meta("customer_index_coverage_end", end)
+                self.set_meta("customer_index_status", "COMPLETE")
+                self.set_meta("sync_phase", "INCREMENTAL_READY")
+                self.delete_meta("sync_current_object")
+                self.delete_meta("last_sync_error")
+                self.prune_replaced_raw_records()
+                return {"customers": count}
+            except OpenPlatformError as error:
+                status = "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR"
+                self.set_meta("customer_index_status", status)
+                self.set_meta("sync_phase", status)
+                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                raise
+
     def sync_history(self, end_date: str | None = None) -> dict[str, int]:
-        """Controlled low-priority history import, resumable by page/window."""
+        """Advance one compact historical ledger window.
+
+        Historical dispatch value only needs a dispatch/deal ledger.  This
+        method therefore never retains historical project/item payloads.
+        """
         coverage_start = self.meta("coverage_start")
         if not coverage_start:
             raise MirrorSyncing("CRM_PRIORITY_SYNC_REQUIRED")
         start = date.fromisoformat(self.client.settings.bootstrap_start)
         history_end = min(date.fromisoformat(end_date or (date.fromisoformat(coverage_start) - timedelta(days=1)).isoformat()), date.fromisoformat(coverage_start) - timedelta(days=1))
-        if history_end < start:
+        cursor_text = self.meta("history_next_date") or start.isoformat()
+        cursor = date.fromisoformat(cursor_text)
+        if history_end < start or cursor > history_end:
             self.set_meta("history_status", "COMPLETE")
-            return {kind: 0 for kind in OBJECTS}
-        totals = {kind: 0 for kind in OBJECTS}
+            self.set_meta("history_coverage_start", start.isoformat())
+            self.set_meta("history_coverage_end", history_end.isoformat())
+            self.prune_replaced_raw_records()
+            return {"dispatches": 0, "deals": 0}
+        window_end = min(history_end, cursor + timedelta(days=self.client.settings.history_step_days - 1))
+        totals = {"dispatches": 0, "deals": 0}
         with self._lock:
             self.set_meta("history_status", "RUNNING")
             try:
-                for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                namespace = f"history-ledger:{cursor.isoformat()}:{window_end.isoformat()}"
+                for kind in ("dispatches", "deals"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, start.isoformat(), history_end.isoformat(), checkpoint_namespace="history")
-                self.set_meta("history_status", "COMPLETE")
+                    totals[kind] = self.sync_object(kind, cursor.isoformat(), window_end.isoformat(), checkpoint_namespace=namespace, persist_modes=("history-ledger",))
+                next_date = window_end + timedelta(days=1)
+                self.set_meta("history_next_date", next_date.isoformat())
+                self.set_meta("history_coverage_start", start.isoformat())
+                self.set_meta("history_coverage_end", window_end.isoformat())
+                self.set_meta("history_status", "COMPLETE" if next_date > history_end else "PENDING")
                 self.delete_meta("sync_current_object")
+                if next_date > history_end:
+                    self.prune_replaced_raw_records()
                 return totals
             except OpenPlatformError as error:
                 self.set_meta("history_status", "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR")
@@ -490,7 +790,8 @@ class CrmMirror:
                     totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace)
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace)
+                    modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
+                    totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace, persist_modes=modes)
                 self.set_meta("last_incremental_sync", self._sync_watermark(now))
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 self.delete_meta("last_sync_error")
@@ -535,6 +836,67 @@ class CrmMirror:
     def require_ready(self, start_date: str | None = None) -> None:
         if self.meta("bootstrap_status") != "COMPLETE":
             raise MirrorSyncing(self._sync_wait_reason())
+        index_status = self.meta("customer_index_status")
+        if index_status != "COMPLETE":
+            current = self.meta("sync_current_object") or "customers"
+            if index_status == "PAUSED_RATE_LIMIT":
+                raise MirrorSyncing(f"CRM_CUSTOMER_INDEX_PAUSED_RATE_LIMIT:{current}")
+            raise MirrorSyncing(f"CRM_CUSTOMER_INDEX_SYNCING:{current}")
         coverage_start = self.meta("coverage_start")
         if start_date and coverage_start and start_date < coverage_start:
             raise MirrorSyncing("CRM_HISTORY_SYNCING")
+
+    def require_history_ready(self, start_date: str, end_date: str) -> None:
+        self.require_ready()
+        coverage_start = self.meta("history_coverage_start")
+        coverage_end = self.meta("history_coverage_end")
+        if not coverage_start or not coverage_end or start_date < coverage_start or end_date > coverage_end:
+            raise MirrorSyncing("CRM_HISTORY_SYNCING")
+
+    def historical_summary(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, Any]:
+        """Aggregate durable ledger rows without loading them into process memory."""
+        if not channel_ids:
+            return {"dispatch_customers": 0, "deal_customers": 0, "deal_amount": 0.0, "deal_orders": 0, "dispatch_deal_customers": 0}
+        placeholders = ",".join("?" for _ in channel_ids)
+        scope = tuple(sorted(channel_ids))
+        bounds = (f"{start_date} 00:00:00", f"{end_date} 23:59:59")
+        with self._connection() as connection:
+            dispatch = connection.execute(
+                f"""
+                SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
+                FROM crm_dispatch_ledger AS dispatch
+                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                WHERE customer.channel_id IN ({placeholders}) AND dispatch.create_time BETWEEN ? AND ?
+                """,
+                (*scope, *bounds),
+            ).fetchone()
+            deals = connection.execute(
+                f"""
+                SELECT COUNT(DISTINCT deal.customer_id) AS customers,
+                       COUNT(DISTINCT deal.deal_id) AS orders,
+                       COALESCE(SUM(deal.amount),0) AS amount
+                FROM crm_deal_ledger AS deal
+                INNER JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
+                WHERE customer.channel_id IN ({placeholders}) AND deal.is_valid=1 AND deal.create_time BETWEEN ? AND ?
+                """,
+                (*scope, *bounds),
+            ).fetchone()
+            overlap = connection.execute(
+                f"""
+                SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
+                FROM crm_dispatch_ledger AS dispatch
+                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                INNER JOIN crm_deal_ledger AS deal ON deal.customer_id=dispatch.customer_id
+                WHERE customer.channel_id IN ({placeholders})
+                  AND dispatch.create_time BETWEEN ? AND ?
+                  AND deal.create_time BETWEEN ? AND ? AND deal.is_valid=1
+                """,
+                (*scope, *bounds, *bounds),
+            ).fetchone()
+        return {
+            "dispatch_customers": int(dispatch["customers"] or 0),
+            "deal_customers": int(deals["customers"] or 0),
+            "deal_amount": round(float(deals["amount"] or 0), 2),
+            "deal_orders": int(deals["orders"] or 0),
+            "dispatch_deal_customers": int(overlap["customers"] or 0),
+        }
