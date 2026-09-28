@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from app import Metrics
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
+from open_platform import OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
 
 
 class FakeClient:
@@ -111,6 +111,19 @@ class MirrorTest(unittest.TestCase):
             self.assertIn("dispatch_id", client.calls[0]["properties"])
             self.assertIn("update_time", client.calls[0]["properties"])
             self.assertIn("del_flag", client.calls[0]["properties"])
+
+    def test_dictionary_requests_use_only_returnable_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.sync_object("channels")
+            self.assertEqual(client.calls[0]["filters"], [{"field": "del_flag", "op": "in", "values": [0, 1]}])
+            self.assertNotIn("update_time", client.calls[0]["properties"])
+            self.assertIn("channel_type_id", client.calls[0]["properties"])
+
+    def test_deal_items_filter_by_creation_and_retain_by_returned_deal_date(self):
+        self.assertEqual(OBJECTS["deal_items"][1], "create_time")
+        self.assertEqual(CrmMirror._event_date("deal_items", {"deal_date": "2026-09-28"}), "2026-09-28")
 
     def test_deal_bootstrap_uses_record_creation_time(self):
         with tempfile.TemporaryDirectory() as directory:

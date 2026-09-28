@@ -207,7 +207,7 @@ class OpenPlatformClient:
 
             # Provider responses must not be reflected into logs or UI.  Only
             # use stable internal codes and retry temporary overloads.
-            detail = "OPEN_PLATFORM_RATE_LIMITED" if status == 429 else "OPEN_PLATFORM_DATA_UNAVAILABLE" if status == 503 else "OPEN_PLATFORM_REQUEST_FAILED"
+            detail = "OPEN_PLATFORM_RATE_LIMITED" if status == 429 else "OPEN_PLATFORM_DATA_UNAVAILABLE" if status == 503 else f"OPEN_PLATFORM_HTTP_{status}"
             last_error = OpenPlatformError(status, detail)
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
                 raise last_error
@@ -246,6 +246,8 @@ OBJECTS: dict[str, tuple[str, str | None, str]] = {
     # The workbench counts current-period deals by record creation time, so
     # bootstrap on the same field rather than the business deal date.
     "deals": ("deal_id", "create_time", "deals"),
+    # The provider accepts create_time for the 90-day deletion rescan, while
+    # the returned event date is handled separately as deal_date below.
     "deal_items": ("item_id", "create_time", "deal-items"),
     "employees": ("crm_employee_id", None, "employees"),
     "channels": ("channel_id", None, "channels"),
@@ -269,12 +271,15 @@ OBJECT_PROPERTIES: dict[str, list[str]] = {
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
     "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "amount", "deal_date", "create_time", "update_time", "del_flag"],
     "employees": ["crm_employee_id", "create_time", "enable_flag", "managed_channel_ids", "del_flag"],
-    "channels": ["channel_id", "channel_name", "channel_type_id", "customer_pool_id", "enable_flag", "update_time", "del_flag"],
-    "projects": ["project_id", "project_name", "type_id", "enable_flag", "update_time", "del_flag"],
-    "project_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
-    "organizations": ["org_id", "org_name", "short_name", "org_name_backup", "org_type", "cooperation_status", "enable_flag", "update_time", "del_flag"],
-    "channel_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
-    "organization_types": ["type_id", "type_name", "parent_id", "update_time", "del_flag"],
+    # Dictionary APIs permit an update_time filter, but the field is not in
+    # their response whitelist.  They are small full snapshots, so requesting
+    # only documented fields is both correct and avoids a blocking 400.
+    "channels": ["channel_id", "channel_name", "channel_type_id", "customer_pool_id", "enable_flag", "del_flag"],
+    "projects": ["project_id", "project_name", "type_id", "enable_flag", "del_flag"],
+    "project_types": ["type_id", "type_name", "parent_id", "del_flag"],
+    "organizations": ["org_id", "org_name", "short_name", "org_name_backup", "org_type", "cooperation_status", "enable_flag", "del_flag"],
+    "channel_types": ["type_id", "type_name", "parent_id", "del_flag"],
+    "organization_types": ["type_id", "type_name", "parent_id", "del_flag"],
 }
 
 BEIJING = timezone(timedelta(hours=8))
@@ -471,8 +476,12 @@ class CrmMirror:
         return {str(row["customer_id"]): dict(row) for row in rows}
 
     @staticmethod
-    def _event_date(row: dict[str, Any]) -> str | None:
-        value = str(row.get("create_time") or "")[:10]
+    def _event_date(kind: str, row: dict[str, Any]) -> str | None:
+        # deal-items can be queried by create_time but the Open Platform does
+        # not return it.  Its documented deal_date remains the usable period
+        # attribute for bounded local retention.
+        time_field = "deal_date" if kind == "deal_items" else "create_time"
+        value = str(row.get(time_field) or "")[:10]
         try:
             return date.fromisoformat(value).isoformat()
         except ValueError:
@@ -536,7 +545,7 @@ class CrmMirror:
             record_id = row.get(id_field)
             if record_id is None:
                 continue
-            event_date = self._event_date(row)
+            event_date = self._event_date(kind, row)
             # Incremental queries use update_time, so they can return a
             # correction to an old dispatch or deal.  Preserve it in the
             # compact ledger, but never reintroduce its raw payload into the
