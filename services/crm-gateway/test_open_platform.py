@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from app import Metrics
-from open_platform import OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
+from open_platform import OBJECT_PROPERTIES, OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
 
 
 class FakeClient:
@@ -121,6 +121,9 @@ class MirrorTest(unittest.TestCase):
             self.assertNotIn("update_time", client.calls[0]["properties"])
             self.assertIn("channel_type_id", client.calls[0]["properties"])
 
+    def test_deal_item_requests_omit_non_returnable_create_time(self):
+        self.assertNotIn("create_time", OBJECT_PROPERTIES["deal_items"])
+
     def test_deal_items_filter_by_creation_and_retain_by_returned_deal_date(self):
         self.assertEqual(OBJECTS["deal_items"][1], "create_time")
         self.assertEqual(CrmMirror._event_date("deal_items", {"deal_date": "2026-09-28"}), "2026-09-28")
@@ -132,7 +135,6 @@ class MirrorTest(unittest.TestCase):
                 mirror._upsert("dispatches", [{"dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
                 mirror._upsert("dispatch_items", [{"item_id": f"dispatch-item-{suffix}", "dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
                 mirror._upsert("deals", [{"deal_id": f"deal-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
-                mirror._upsert("deal_items", [{"item_id": f"deal-item-{suffix}", "deal_id": f"deal-{suffix}", "customer_id": f"customer-{suffix}", "deal_date": suffix}])
             self.assertTrue(mirror._has_usable_operating_window("2026-09-01", "2026-09-30"))
             mirror._upsert("deals", [{"deal_id": "old-deal", "customer_id": "old-customer", "create_time": "2026-08-30 10:00:00"}])
             self.assertTrue(mirror._has_usable_operating_window("2026-09-01", "2026-09-30"))

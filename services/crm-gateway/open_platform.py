@@ -269,7 +269,7 @@ OBJECT_PROPERTIES: dict[str, list[str]] = {
     "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
     "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
-    "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "amount", "deal_date", "create_time", "update_time", "del_flag"],
+    "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "amount", "deal_date", "update_time", "del_flag"],
     "employees": ["crm_employee_id", "create_time", "enable_flag", "managed_channel_ids", "del_flag"],
     # Dictionary APIs permit an update_time filter, but the field is not in
     # their response whitelist.  They are small full snapshots, so requesting
@@ -705,12 +705,15 @@ class CrmMirror:
 
         A schema-only upgrade must not reread hundreds of thousands of recent
         business rows when the durable operating cache already spans the whole
-        priority window.  This is deliberately conservative: every business
-        object must have an event date at both ends of the requested window.
-        Customer attribution still waits for the independent full index.
+        priority window.  This is deliberately conservative: the customer,
+        dispatch and conversion inputs for the operational dashboards must
+        each have an event date at both ends of the requested window.  Deal
+        item rows are supplementary project-level detail and can finish in
+        the background without delaying the core data surface. Customer
+        attribution still waits for the independent full index.
         """
         with self._connection() as connection:
-            for kind in BUSINESS_OBJECTS:
+            for kind in ("dispatches", "dispatch_items", "deals"):
                 row = connection.execute(
                     "SELECT MIN(event_date) AS first_date, MAX(event_date) AS last_date, COUNT(*) AS total "
                     "FROM crm_record WHERE kind=? AND event_date IS NOT NULL",
@@ -785,6 +788,7 @@ class CrmMirror:
                     totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v3:metadata")
                 if self._has_usable_operating_window(priority_start.isoformat(), end):
                     self.set_meta("operating_cache_status", "REUSED")
+                    self.set_meta("project_deal_items_status", "PENDING")
                 else:
                     for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                         self.set_meta("sync_current_object", kind)
