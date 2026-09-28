@@ -31,6 +31,13 @@ export function buildGatewayQuery(scope: GatewayScope) {
 }
 
 const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
+const syncWarning = (detail: string) => ['CRM_PRIORITY_SYNCING','CRM_SYNC_PAUSED_RATE_LIMIT','CRM_HISTORY_SYNCING','CRM_PRIORITY_SYNC_REQUIRED'].includes(detail)
+  ? 'CRM 数据同步中，当前暂不展示 CRM 指标。'
+  : `数据网关暂不可用：${detail}`;
+const gatewayFailure = async (response: Response) => {
+  const payload = await response.json().catch(() => null) as {detail?:unknown}|null;
+  return typeof payload?.detail === 'string' ? payload.detail : `gateway status ${response.status}`;
+};
 
 export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
@@ -76,7 +83,7 @@ export class CrmGatewayClient {
         body: JSON.stringify(buildGatewayQuery(scope)),
         signal: AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS ?? 8000)),
       });
-      if (!response.ok) throw new Error(`gateway status ${response.status}`);
+      if (!response.ok) throw new Error(await gatewayFailure(response));
       const payload = await response.json() as { rows?: Array<Record<string, unknown>> };
       const row = payload.rows?.[0] ?? {};
       const total = toNumber(row.total_customers);
@@ -107,7 +114,7 @@ export class CrmGatewayClient {
       return result;
       });
     } catch (error) {
-      return this.staleOrMock(key, period, mockSeed, `数据网关暂不可用：${error instanceof Error ? error.message : 'unknown error'}`);
+      return this.staleOrMock(key, period, mockSeed, syncWarning(error instanceof Error ? error.message : 'unknown error'));
     }
   }
 

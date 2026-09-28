@@ -52,4 +52,18 @@ describe('CRM gateway adapter', () => {
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
     }
   });
+  it('labels an in-progress CRM sync instead of exposing a raw 503', async () => {
+    const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
+    process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
+    globalThis.fetch=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'CRM_PRIORITY_SYNCING'})}) as unknown as typeof fetch;
+    try {
+      const result=await new CrmGatewayClient().summary({month:'2026-09'});
+      expect(result.syncStatus).toBe('STALE');
+      expect(result.values).toEqual({});
+      expect(result.warning).toBe('CRM 数据同步中，当前暂不展示 CRM 指标。');
+    } finally {
+      globalThis.fetch=originalFetch;
+      process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
+    }
+  });
 });

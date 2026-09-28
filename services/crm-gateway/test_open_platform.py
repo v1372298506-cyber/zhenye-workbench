@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from app import Metrics
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformSettings, canonical_query, canonical_request, day_windows
+from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, canonical_query, canonical_request, day_windows
 
 
 class FakeClient:
@@ -21,6 +21,26 @@ class CapturingMirrorClient:
     def search(self, object_name, filters=None, properties=None):
         self.calls.append({"object": object_name, "filters": filters, "properties": properties})
         return []
+
+    def search_page(self, object_name, after="0", filters=None, properties=None):
+        self.calls.append({"object": object_name, "after": after, "filters": filters, "properties": properties})
+        return [], None
+
+
+class ResumeClient:
+    def __init__(self):
+        self.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2026-09-01")
+        self.last_server_time = "2026-09-27 12:00:00"
+        self.fail_second_page = True
+        self.calls = []
+
+    def search_page(self, object_name, after="0", filters=None, properties=None):
+        self.calls.append(after)
+        if after == "0":
+            return [{"customer_id": 1, "channel_id": 10, "update_time": "2026-09-01 09:00:00"}], "next-page"
+        if self.fail_second_page:
+            raise OpenPlatformError(429, "OPEN_PLATFORM_RATE_LIMITED")
+        return [{"customer_id": 2, "channel_id": 10, "update_time": "2026-09-01 09:00:00"}], None
 
 
 class OpenPlatformProtocolTest(unittest.TestCase):
@@ -47,6 +67,16 @@ class OpenPlatformProtocolTest(unittest.TestCase):
         self.assertEqual(client.request("POST", "/api/open/crm/v1/customers/search", {"limit": 1}), {"appKey": "test", "serverTime": 1})
         self.assertEqual(captured["body"], b'{"limit":1}')
         self.assertIn("X-open-sign", captured["headers"])
+
+    def test_client_retries_rate_limit_with_new_request(self):
+        attempts = []
+        def transport(request, timeout):
+            attempts.append(request)
+            return (429, b'{"detail":"too many requests"}', "application/json") if len(attempts) == 1 else (200, b'{"server_time":"2026-09-27 12:00:00"}', "application/json")
+        settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", 0, 1, 0)
+        client = OpenPlatformClient(settings, transport)
+        self.assertEqual(client.ping()["server_time"], "2026-09-27 12:00:00")
+        self.assertEqual(len(attempts), 2)
 
     def test_maximum_thirty_day_windows(self):
         self.assertEqual(day_windows("2026-09-01", "2026-10-01"), [("2026-09-01", "2026-09-30"), ("2026-10-01", "2026-10-01")])
@@ -80,7 +110,30 @@ class MirrorTest(unittest.TestCase):
             mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
             mirror.sync_object("deals", "2026-09-01", "2026-09-01")
             self.assertEqual(client.calls[0]["filters"][0]["field"], "create_time")
-            self.assertIn("deal_type", client.calls[0]["properties"])
+        self.assertIn("deal_type", client.calls[0]["properties"])
+
+    def test_rate_limited_page_resumes_without_replaying_completed_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = ResumeClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            with self.assertRaises(OpenPlatformError):
+                mirror.sync_object("customers", "2026-09-01", "2026-09-01", checkpoint_namespace="priority:business")
+            self.assertEqual([row["customer_id"] for row in mirror.records("customers")], [1])
+            client.fail_second_page = False
+            mirror.sync_object("customers", "2026-09-01", "2026-09-01", checkpoint_namespace="priority:business")
+            self.assertEqual(client.calls, ["0", "next-page", "next-page"])
+            self.assertEqual({row["customer_id"] for row in mirror.records("customers")}, {1, 2})
+
+    def test_bootstrap_makes_recent_window_ready_before_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.bootstrap("2026-09-27")
+            self.assertEqual(mirror.meta("bootstrap_status"), "COMPLETE")
+            self.assertEqual(mirror.meta("coverage_start"), "2026-08-29")
+            self.assertEqual(mirror.meta("history_status"), "NOT_STARTED")
+            customer_call = next(call for call in client.calls if call["object"] == "customers")
+            self.assertEqual(customer_call["filters"][0]["value"], "2026-08-29 00:00:00")
 
 
 class MetricsTest(unittest.TestCase):

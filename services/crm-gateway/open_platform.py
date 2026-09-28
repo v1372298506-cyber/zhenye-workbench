@@ -43,6 +43,10 @@ class OpenPlatformSettings:
     app_secret: str
     user_agent: str
     bootstrap_start: str
+    request_interval_seconds: float = 2.5
+    retry_max_attempts: int = 6
+    retry_base_seconds: float = 8.0
+    priority_days: int = 30
 
     @classmethod
     def from_env(cls) -> "OpenPlatformSettings":
@@ -58,6 +62,13 @@ class OpenPlatformSettings:
             user_agent=os.environ.get("OPEN_PLATFORM_USER_AGENT", "Zhenye-Workbench-CRM/1.0").strip()
             or "Zhenye-Workbench-CRM/1.0",
             bootstrap_start=os.environ.get("OPEN_PLATFORM_BOOTSTRAP_START", "2024-01-01").strip(),
+            # The provider has a strict shared rate limit.  A deliberately
+            # conservative default is better than a fast initial import that
+            # repeatedly stalls every workbench reader.
+            request_interval_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS", "2.5"))),
+            retry_max_attempts=max(0, int(os.environ.get("OPEN_PLATFORM_RETRY_MAX_ATTEMPTS", "6"))),
+            retry_base_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_RETRY_BASE_SECONDS", "8"))),
+            priority_days=max(7, min(90, int(os.environ.get("OPEN_PLATFORM_PRIORITY_DAYS", "30")))),
         )
 
 
@@ -109,9 +120,10 @@ class OpenPlatformClient:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
     def _throttle(self) -> None:
-        # Stay below the default 60 rpm and, more importantly, serialise paging.
+        # Serialise paging and stay comfortably below the provider's shared
+        # rate limit.  This is intentionally lower than the old 60 rpm guess.
         with self._rate_lock:
-            remaining = 1.05 - (time.monotonic() - self._last_request_at)
+            remaining = self.settings.request_interval_seconds - (time.monotonic() - self._last_request_at)
             if remaining > 0:
                 time.sleep(remaining)
             self._last_request_at = time.monotonic()
@@ -120,72 +132,77 @@ class OpenPlatformClient:
         if not path.startswith("/api/open/") or path.endswith("/"):
             raise ValueError("invalid open platform path")
         body = b"" if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        timestamp = str(int(time.time() * 1000))
-        nonce = uuid.uuid4().hex[:24]
-        signed = canonical_request(method, path, raw_query, body, timestamp, nonce)
-        signature = hmac.new(self.settings.app_secret.encode("utf-8"), signed.encode("utf-8"), hashlib.sha256).hexdigest()
-        headers = {
-            "X-Open-App-Key": self.settings.app_key,
-            "X-Open-Timestamp": timestamp,
-            "X-Open-Nonce": nonce,
-            "X-Open-Sign": signature,
-            "X-Open-Version": "1",
-            "User-Agent": self.settings.user_agent,
-            "Accept": "application/json",
-        }
-        if payload is not None:
-            headers["Content-Type"] = "application/json"
-        self._throttle()
-        request = Request(
-            f"{self.settings.base_url}{path}" + (f"?{raw_query}" if raw_query else ""),
-            data=body if method.upper() not in {"GET", "HEAD"} else None,
-            method=method.upper(),
-            headers=headers,
-        )
-        status, response_body, content_type = self.transport(request, 25)
-        if status < 200 or status >= 300:
-            detail = "OPEN_PLATFORM_REQUEST_FAILED"
-            if "application/json" in content_type.lower():
+        last_error: OpenPlatformError | None = None
+        for attempt in range(self.settings.retry_max_attempts + 1):
+            self._throttle()
+            # Re-sign every retry: timestamp and nonce must always describe
+            # the exact request sent, never a stale pre-backoff attempt.
+            timestamp = str(int(time.time() * 1000))
+            nonce = uuid.uuid4().hex[:24]
+            signed = canonical_request(method, path, raw_query, body, timestamp, nonce)
+            signature = hmac.new(self.settings.app_secret.encode("utf-8"), signed.encode("utf-8"), hashlib.sha256).hexdigest()
+            headers = {
+                "X-Open-App-Key": self.settings.app_key,
+                "X-Open-Timestamp": timestamp,
+                "X-Open-Nonce": nonce,
+                "X-Open-Sign": signature,
+                "X-Open-Version": "1",
+                "User-Agent": self.settings.user_agent,
+                "Accept": "application/json",
+            }
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+            request = Request(
+                f"{self.settings.base_url}{path}" + (f"?{raw_query}" if raw_query else ""),
+                data=body if method.upper() not in {"GET", "HEAD"} else None,
+                method=method.upper(),
+                headers=headers,
+            )
+            status, response_body, content_type = self.transport(request, 25)
+            if 200 <= status < 300:
                 try:
                     parsed = json.loads(response_body.decode("utf-8"))
-                    detail = str(parsed.get("detail") or detail)[:240]
-                except (ValueError, UnicodeDecodeError):
-                    pass
-            if status == 503:
-                detail = "OPEN_PLATFORM_DATA_UNAVAILABLE"
-            raise OpenPlatformError(status, detail)
-        try:
-            parsed = json.loads(response_body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as error:
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE") from error
-        if not isinstance(parsed, dict):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
-        # The provider's clock, rather than the container clock, is the
-        # incremental-sync watermark.  It is metadata only and never leaves
-        # this internal gateway.
-        server_time = parsed.get("server_time") or parsed.get("serverTime")
-        if server_time is not None:
-            self.last_server_time = str(server_time)
-        return parsed
+                except (ValueError, UnicodeDecodeError) as error:
+                    raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE") from error
+                if not isinstance(parsed, dict):
+                    raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
+                server_time = parsed.get("server_time") or parsed.get("serverTime")
+                if server_time is not None:
+                    self.last_server_time = str(server_time)
+                return parsed
+
+            # Provider responses must not be reflected into logs or UI.  Only
+            # use stable internal codes and retry temporary overloads.
+            detail = "OPEN_PLATFORM_RATE_LIMITED" if status == 429 else "OPEN_PLATFORM_DATA_UNAVAILABLE" if status == 503 else "OPEN_PLATFORM_REQUEST_FAILED"
+            last_error = OpenPlatformError(status, detail)
+            if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
+                raise last_error
+            time.sleep(min(300.0, self.settings.retry_base_seconds * (2**attempt)))
+        raise last_error or OpenPlatformError(503, "OPEN_PLATFORM_REQUEST_FAILED")
 
     def ping(self) -> dict[str, Any]:
         return self.request("GET", "/api/open/ping")
+
+    def search_page(self, object_name: str, after: str = "0", filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> tuple[list[dict[str, Any]], str | None]:
+        payload: dict[str, Any] = {"filters": filters or [], "limit": 200, "after": after}
+        if properties:
+            payload["properties"] = properties
+        response = self.request("POST", f"/api/open/crm/v1/{object_name}/search", payload)
+        rows = response.get("results")
+        if not isinstance(rows, list):
+            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESULTS")
+        next_after = str(((response.get("paging") or {}).get("next") or {}).get("after") or "") or None
+        return [row for row in rows if isinstance(row, dict)], next_after
 
     def search(self, object_name: str, filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> list[dict[str, Any]]:
         after = "0"
         results: list[dict[str, Any]] = []
         while True:
-            payload: dict[str, Any] = {"filters": filters or [], "limit": 200, "after": after}
-            if properties:
-                payload["properties"] = properties
-            response = self.request("POST", f"/api/open/crm/v1/{object_name}/search", payload)
-            rows = response.get("results")
-            if not isinstance(rows, list):
-                raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESULTS")
-            results.extend(row for row in rows if isinstance(row, dict))
-            after = str(((response.get("paging") or {}).get("next") or {}).get("after") or "")
-            if not after:
+            rows, next_after = self.search_page(object_name, after, filters, properties)
+            results.extend(rows)
+            if not next_after:
                 return results
+            after = next_after
 
 
 OBJECTS: dict[str, tuple[str, str | None, str]] = {
@@ -279,6 +296,10 @@ class CrmMirror:
                 (key, value),
             )
 
+    def delete_meta(self, key: str) -> None:
+        with self._connection() as connection:
+            connection.execute("DELETE FROM crm_meta WHERE key=?", (key,))
+
     def records(self, kind: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
             rows = connection.execute("SELECT payload FROM crm_record WHERE kind=?", (kind,)).fetchall()
@@ -308,14 +329,61 @@ class CrmMirror:
                 values,
             )
 
-    def sync_object(self, kind: str, start_date: str | None = None, end_date: str | None = None, update: bool = False) -> int:
+    @staticmethod
+    def _checkpoint_key(namespace: str, kind: str, field: str, low: str, high: str, suffix: str) -> str:
+        return f"sync:{namespace}:{kind}:{field}:{low}:{high}:{suffix}"
+
+    def _sync_page_window(
+        self,
+        kind: str,
+        endpoint: str,
+        filters: list[dict[str, Any]],
+        properties: list[str],
+        namespace: str | None,
+        field: str,
+        low: str,
+        high: str,
+    ) -> int:
+        """Persist every page before advancing its provider cursor.
+
+        If the provider rate-limits a later page, a later process resumes from
+        the stored cursor.  Replaying a page after a crash is safe because
+        records are upserted by provider id.
+        """
+        done_key = self._checkpoint_key(namespace, kind, field, low, high, "done") if namespace else None
+        if done_key and self.meta(done_key) == "1":
+            return 0
+        cursor_key = self._checkpoint_key(namespace, kind, field, low, high, "cursor") if namespace else None
+        after = self.meta(cursor_key) if cursor_key else None
+        after = after or "0"
+        count = 0
+        while True:
+            rows, next_after = self.client.search_page(endpoint, after, filters=filters, properties=properties)
+            self._upsert(kind, rows)
+            count += len(rows)
+            if not next_after:
+                if cursor_key:
+                    self.delete_meta(cursor_key)
+                if done_key:
+                    self.set_meta(done_key, "1")
+                return count
+            if cursor_key:
+                self.set_meta(cursor_key, next_after)
+            after = next_after
+
+    def sync_object(
+        self,
+        kind: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        update: bool = False,
+        checkpoint_namespace: str | None = None,
+    ) -> int:
         if kind not in OBJECTS:
             raise ValueError("unknown CRM object")
         _, time_field, endpoint = OBJECTS[kind]
         if time_field is None:
-            rows = self.client.search(endpoint, properties=OBJECT_PROPERTIES[kind])
-            self._upsert(kind, rows)
-            return len(rows)
+            return self._sync_page_window(kind, endpoint, [], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all")
         if not start_date or not end_date:
             raise ValueError("business object sync requires a date range")
         count = 0
@@ -325,37 +393,82 @@ class CrmMirror:
                 value, high_value = f"{low} 00:00:00", f"{high} 23:59:59"
             else:
                 value, high_value = low, high
-            rows = self.client.search(
+            count += self._sync_page_window(
+                kind,
                 endpoint,
                 [{"field": field, "op": "between", "value": value, "high_value": high_value}],
-                properties=OBJECT_PROPERTIES[kind],
+                OBJECT_PROPERTIES[kind],
+                checkpoint_namespace,
+                field,
+                low,
+                high,
             )
-            self._upsert(kind, rows)
-            count += len(rows)
         return count
 
     def bootstrap(self, end_date: str | None = None) -> dict[str, int]:
-        """Resumable full history import.  Run before enabling production read mode."""
+        """Make the recent operating window usable before historical imports.
+
+        Historical CRM rows are deliberately not a prerequisite for today's
+        board.  A separate history job can fill older aggregates later.
+        """
         end = end_date or beijing_now().date().isoformat()
         start = self.client.settings.bootstrap_start
         if date.fromisoformat(start) > date.fromisoformat(end):
             raise ValueError("bootstrap start is after end")
+        priority_start = max(date.fromisoformat(start), date.fromisoformat(end) - timedelta(days=self.client.settings.priority_days - 1))
         with self._lock:
             self.set_meta("bootstrap_status", "RUNNING")
+            self.set_meta("sync_phase", "PRIORITY_WINDOW")
+            self.delete_meta("last_sync_error")
             totals = {kind: 0 for kind in OBJECTS}
-            for kind in ("channels", "projects", "project_types", "organizations", "employees"):
-                totals[kind] = self.sync_object(kind)
-            for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
-                totals[kind] = self.sync_object(kind, start, end)
-            self.set_meta("bootstrap_status", "COMPLETE")
-            self.set_meta("last_incremental_sync", self._sync_watermark())
-            self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
-            return totals
+            try:
+                for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority:metadata")
+                for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority:business")
+                self.set_meta("coverage_start", priority_start.isoformat())
+                self.set_meta("history_status", "NOT_STARTED")
+                self.set_meta("bootstrap_status", "COMPLETE")
+                self.set_meta("sync_phase", "INCREMENTAL_READY")
+                self.set_meta("last_incremental_sync", self._sync_watermark())
+                self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                return totals
+            except OpenPlatformError as error:
+                status = "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR"
+                self.set_meta("bootstrap_status", status)
+                self.set_meta("sync_phase", status)
+                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                raise
+
+    def sync_history(self, end_date: str | None = None) -> dict[str, int]:
+        """Controlled low-priority history import, resumable by page/window."""
+        coverage_start = self.meta("coverage_start")
+        if not coverage_start:
+            raise MirrorSyncing("CRM_PRIORITY_SYNC_REQUIRED")
+        start = date.fromisoformat(self.client.settings.bootstrap_start)
+        history_end = min(date.fromisoformat(end_date or (date.fromisoformat(coverage_start) - timedelta(days=1)).isoformat()), date.fromisoformat(coverage_start) - timedelta(days=1))
+        if history_end < start:
+            self.set_meta("history_status", "COMPLETE")
+            return {kind: 0 for kind in OBJECTS}
+        totals = {kind: 0 for kind in OBJECTS}
+        with self._lock:
+            self.set_meta("history_status", "RUNNING")
+            try:
+                for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    totals[kind] = self.sync_object(kind, start.isoformat(), history_end.isoformat(), checkpoint_namespace="history")
+                self.set_meta("history_status", "COMPLETE")
+                return totals
+            except OpenPlatformError as error:
+                self.set_meta("history_status", "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR")
+                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                raise
 
     def sync_incremental(self) -> dict[str, int]:
         """Refresh changed rows with a small overlap, using provider server time semantics."""
         if self.meta("bootstrap_status") != "COMPLETE":
-            raise MirrorSyncing()
+            raise MirrorSyncing(self._sync_wait_reason())
         now = beijing_now()
         previous = self.meta("last_incremental_sync")
         try:
@@ -365,12 +478,19 @@ class CrmMirror:
         start = min(start, now.date())
         totals = {kind: 0 for kind in OBJECTS}
         with self._lock:
-            for kind in ("channels", "projects", "project_types", "organizations", "employees"):
-                totals[kind] = self.sync_object(kind)
-            for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
-                totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True)
-            self.set_meta("last_incremental_sync", self._sync_watermark(now))
-            self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            namespace = f"incremental:{previous or start.isoformat()}"
+            try:
+                for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace)
+                for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace)
+                self.set_meta("last_incremental_sync", self._sync_watermark(now))
+                self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                self.delete_meta("last_sync_error")
+            except OpenPlatformError as error:
+                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                raise
         return totals
 
     def _sync_watermark(self, fallback: datetime | None = None) -> str:
@@ -400,6 +520,12 @@ class CrmMirror:
         except ValueError:
             return None
 
-    def require_ready(self) -> None:
+    def _sync_wait_reason(self) -> str:
+        return "CRM_SYNC_PAUSED_RATE_LIMIT" if self.meta("bootstrap_status") == "PAUSED_RATE_LIMIT" else "CRM_PRIORITY_SYNCING"
+
+    def require_ready(self, start_date: str | None = None) -> None:
         if self.meta("bootstrap_status") != "COMPLETE":
-            raise MirrorSyncing()
+            raise MirrorSyncing(self._sync_wait_reason())
+        coverage_start = self.meta("coverage_start")
+        if start_date and coverage_start and start_date < coverage_start:
+            raise MirrorSyncing("CRM_HISTORY_SYNCING")

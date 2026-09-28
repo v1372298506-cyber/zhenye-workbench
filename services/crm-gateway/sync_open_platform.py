@@ -1,6 +1,8 @@
 """Controlled CLI for the initial Open Platform mirror build.
 
-Run this inside the CRM gateway container before switching production traffic.
+Run this inside the CRM gateway container.  The priority bootstrap makes the
+recent operating window available first; older history is an explicit,
+low-priority job and must not block daily workbench data.
 It prints only record counts; credentials and provider responses are never
 printed.
 """
@@ -15,14 +17,15 @@ from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bootstrap", action="store_true", help="Import configured history through today")
+    parser.add_argument("--bootstrap", action="store_true", help="Sync the recent operating window through today")
+    parser.add_argument("--history", action="store_true", help="Resume the older low-priority history import")
     parser.add_argument("--end-date", help="Optional Beijing end date for a controlled bootstrap")
     parser.add_argument("--incremental", action="store_true", help="Refresh records changed since the last successful sync")
     args = parser.parse_args()
-    if args.bootstrap == args.incremental:
-        parser.error("choose exactly one of --bootstrap or --incremental")
+    if sum(bool(value) for value in (args.bootstrap, args.history, args.incremental)) != 1:
+        parser.error("choose exactly one of --bootstrap, --history or --incremental")
     mirror = CrmMirror(OpenPlatformClient())
-    totals = mirror.bootstrap(args.end_date) if args.bootstrap else mirror.sync_incremental()
+    totals = mirror.bootstrap(args.end_date) if args.bootstrap else mirror.sync_history(args.end_date) if args.history else mirror.sync_incremental()
     print(json.dumps({"status": "ok", "objects": totals}, ensure_ascii=False))
     return 0
 

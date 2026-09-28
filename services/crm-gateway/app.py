@@ -320,9 +320,9 @@ def _maybe_refresh(source: CrmMirror) -> None:
     threading.Thread(target=refresh, name="crm-open-platform-refresh", daemon=True).start()
 
 
-def data() -> Metrics:
+def data(start_date: str | None = None) -> Metrics:
     source = mirror()
-    source.require_ready()
+    source.require_ready(start_date)
     _maybe_refresh(source)
     return Metrics(source)
 
@@ -336,7 +336,14 @@ def health() -> dict[str, str]:
         # upstream API request and exhaust the Open Platform rate limit.
         # Business endpoints and scheduled syncs still fail closed when the
         # provider is unavailable.
-        return {"status": "ok" if source.meta("bootstrap_status") == "COMPLETE" else "syncing"}
+        status = source.meta("bootstrap_status")
+        if status == "COMPLETE":
+            return {"status": "ok"}
+        if status == "PAUSED_RATE_LIMIT":
+            return {"status": "rate_limited"}
+        if status == "PAUSED_ERROR":
+            return {"status": "paused"}
+        return {"status": "syncing"}
     except OpenPlatformError as error:
         if error.detail == "OPEN_PLATFORM_NOT_CONFIGURED":
             # Local/mock compose runs must remain usable without production
@@ -372,7 +379,7 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
     if any(not employee_id.isdigit() for employee_id in employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        return {"rows": [data().summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
+        return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
     except Exception as error:
         raise to_http(error)
 
@@ -384,7 +391,7 @@ def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
-        return data().deep_dive(start, end, body.brand, body.crm_employee_ids)
+        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
     except Exception as error:
         raise to_http(error)
 
@@ -395,6 +402,7 @@ def recent_deals(body: RecentDealsQuery, authorization: Optional[str] = Header(d
     if any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        return {"deals": data().recent_deals(body.month, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))}
+        start, _ = month_range(body.month)
+        return {"deals": data(start).recent_deals(body.month, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))}
     except Exception as error:
         raise to_http(error)
