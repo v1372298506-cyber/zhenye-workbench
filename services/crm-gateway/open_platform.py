@@ -423,13 +423,16 @@ class CrmMirror:
             totals = {kind: 0 for kind in OBJECTS}
             try:
                 for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                    self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, checkpoint_namespace="priority:metadata")
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority:business")
                 self.set_meta("coverage_start", priority_start.isoformat())
                 self.set_meta("history_status", "NOT_STARTED")
                 self.set_meta("bootstrap_status", "COMPLETE")
                 self.set_meta("sync_phase", "INCREMENTAL_READY")
+                self.delete_meta("sync_current_object")
                 self.set_meta("last_incremental_sync", self._sync_watermark())
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 return totals
@@ -456,8 +459,10 @@ class CrmMirror:
             self.set_meta("history_status", "RUNNING")
             try:
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, start.isoformat(), history_end.isoformat(), checkpoint_namespace="history")
                 self.set_meta("history_status", "COMPLETE")
+                self.delete_meta("sync_current_object")
                 return totals
             except OpenPlatformError as error:
                 self.set_meta("history_status", "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR")
@@ -481,12 +486,15 @@ class CrmMirror:
             namespace = f"incremental:{previous or start.isoformat()}"
             try:
                 for kind in ("channels", "projects", "project_types", "organizations", "employees"):
+                    self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace)
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
+                    self.set_meta("sync_current_object", kind)
                     totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace)
                 self.set_meta("last_incremental_sync", self._sync_watermark(now))
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 self.delete_meta("last_sync_error")
+                self.delete_meta("sync_current_object")
             except OpenPlatformError as error:
                 self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -521,7 +529,8 @@ class CrmMirror:
             return None
 
     def _sync_wait_reason(self) -> str:
-        return "CRM_SYNC_PAUSED_RATE_LIMIT" if self.meta("bootstrap_status") == "PAUSED_RATE_LIMIT" else "CRM_PRIORITY_SYNCING"
+        current = self.meta("sync_current_object") or "preparing"
+        return f"CRM_SYNC_PAUSED_RATE_LIMIT:{current}" if self.meta("bootstrap_status") == "PAUSED_RATE_LIMIT" else f"CRM_PRIORITY_SYNCING:{current}"
 
     def require_ready(self, start_date: str | None = None) -> None:
         if self.meta("bootstrap_status") != "COMPLETE":

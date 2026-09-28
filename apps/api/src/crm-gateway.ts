@@ -31,9 +31,22 @@ export function buildGatewayQuery(scope: GatewayScope) {
 }
 
 const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
-const syncWarning = (detail: string) => ['CRM_PRIORITY_SYNCING','CRM_SYNC_PAUSED_RATE_LIMIT','CRM_HISTORY_SYNCING','CRM_PRIORITY_SYNC_REQUIRED'].includes(detail)
-  ? 'CRM 数据同步中，当前暂不展示 CRM 指标。'
-  : `数据网关暂不可用：${detail}`;
+const syncWarning = (detail: string) => {
+  const [code, object] = detail.split(':', 2);
+  const priorityReason: Record<string,string> = {
+    preparing: 'CRM 正在准备近期数据映射，当前暂不展示 CRM 指标。',
+    customers: 'CRM 正在同步近期客户数据，客资、派单与成交指标暂不展示。',
+    dispatches: 'CRM 客户数据已同步，正在同步派单数据；派单、成交与项目结构暂不展示。',
+    dispatch_items: 'CRM 客户与派单已同步，正在同步派单项目；获客方向、项目结构与成交指标暂不展示。',
+    deals: 'CRM 客户与派单数据已同步，正在同步成交数据；成交指标暂不展示。',
+    deal_items: 'CRM 核心成交数据已同步，正在同步成交项目；项目结构与成交归因暂不展示。',
+  };
+  if (code === 'CRM_PRIORITY_SYNCING') return priorityReason[object] ?? 'CRM 正在同步近期数据，当前暂不展示 CRM 指标。';
+  if (code === 'CRM_SYNC_PAUSED_RATE_LIMIT') return `CRM 接口限流，${priorityReason[object] ?? '当前数据同步已暂停'}；系统会按限流规则自动重试。`;
+  if (code === 'CRM_HISTORY_SYNCING') return '当前查询需要更早的 CRM 历史数据；近期看板不受影响，历史价值与成交周期暂不展示。';
+  if (code === 'CRM_PRIORITY_SYNC_REQUIRED') return 'CRM 近期数据尚未完成首次同步，当前暂不展示 CRM 指标。';
+  return `数据网关暂不可用：${detail}`;
+};
 const gatewayFailure = async (response: Response) => {
   const payload = await response.json().catch(() => null) as {detail?:unknown}|null;
   return typeof payload?.detail === 'string' ? payload.detail : `gateway status ${response.status}`;
