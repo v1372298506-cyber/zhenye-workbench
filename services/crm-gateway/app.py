@@ -18,7 +18,7 @@ from typing import Any, Optional
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
+from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -399,6 +399,8 @@ def _maybe_refresh(source: CrmMirror) -> None:
         global _refreshing
         try:
             source.sync_incremental()
+        except OpenPlatformError as error:
+            source.set_meta("last_sync_error", safe_sync_error_code(error))
         except Exception:
             source.set_meta("last_sync_error", "OPEN_PLATFORM_REFRESH_FAILED")
         finally:
@@ -432,6 +434,13 @@ def _sync_worker_loop() -> None:
     while not _sync_worker_stop.is_set():
         try:
             _background_sync_cycle(mirror())
+        except OpenPlatformError as error:
+            try:
+                # The mirror stores a stable reason before raising.  Preserve
+                # it here instead of replacing it with an opaque worker error.
+                mirror().set_meta("last_sync_error", safe_sync_error_code(error))
+            except Exception:
+                pass
         except Exception:
             try:
                 mirror().set_meta("last_sync_error", "OPEN_PLATFORM_BACKGROUND_SYNC_FAILED")

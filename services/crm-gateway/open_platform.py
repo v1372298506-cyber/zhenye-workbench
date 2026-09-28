@@ -37,6 +37,33 @@ class OpenPlatformError(RuntimeError):
         self.detail = detail
 
 
+_SAFE_SYNC_ERROR_CODES = frozenset(
+    {
+        "OPEN_PLATFORM_NOT_CONFIGURED",
+        "OPEN_PLATFORM_UNREACHABLE",
+        "OPEN_PLATFORM_INVALID_RESPONSE",
+        "OPEN_PLATFORM_INVALID_RESULTS",
+        "OPEN_PLATFORM_RATE_LIMITED",
+        "OPEN_PLATFORM_DATA_UNAVAILABLE",
+        "OPEN_PLATFORM_REQUEST_FAILED",
+    }
+)
+
+
+def safe_sync_error_code(error: OpenPlatformError) -> str:
+    """Return a durable diagnostic code without retaining provider content.
+
+    Provider response bodies may contain operational details and must never be
+    persisted.  The gateway consequently retains only an allow-listed internal
+    code, or a coarse HTTP class/status when a new provider failure is seen.
+    """
+    if error.detail in _SAFE_SYNC_ERROR_CODES:
+        return error.detail
+    if 400 <= error.status <= 599:
+        return f"OPEN_PLATFORM_HTTP_{error.status}"
+    return "OPEN_PLATFORM_SYNC_FAILED"
+
+
 class MirrorSyncing(OpenPlatformError):
     def __init__(self, detail: str = "CRM historical sync is still running"):
         super().__init__(503, detail)
@@ -744,7 +771,7 @@ class CrmMirror:
                 status = "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR"
                 self.set_meta("bootstrap_status", status)
                 self.set_meta("sync_phase", status)
-                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_error", safe_sync_error_code(error))
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
@@ -772,7 +799,7 @@ class CrmMirror:
                 status = "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR"
                 self.set_meta("customer_index_status", status)
                 self.set_meta("sync_phase", status)
-                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_error", safe_sync_error_code(error))
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
@@ -815,7 +842,7 @@ class CrmMirror:
                 return totals
             except OpenPlatformError as error:
                 self.set_meta("history_status", "PAUSED_RATE_LIMIT" if error.status == 429 else "PAUSED_ERROR")
-                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_error", safe_sync_error_code(error))
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
@@ -859,7 +886,7 @@ class CrmMirror:
                 self.delete_meta("last_sync_error")
                 self.delete_meta("sync_current_object")
             except OpenPlatformError as error:
-                self.set_meta("last_sync_error", "OPEN_PLATFORM_RATE_LIMITED" if error.status == 429 else "OPEN_PLATFORM_SYNC_FAILED")
+                self.set_meta("last_sync_error", safe_sync_error_code(error))
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
         return totals

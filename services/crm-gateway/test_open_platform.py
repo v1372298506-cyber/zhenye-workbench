@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from app import Metrics
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows
+from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
 
 
 class FakeClient:
@@ -46,6 +46,10 @@ class ResumeClient:
 
 
 class OpenPlatformProtocolTest(unittest.TestCase):
+    def test_sync_error_code_keeps_only_safe_diagnostics(self):
+        self.assertEqual(safe_sync_error_code(OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")), "OPEN_PLATFORM_DATA_UNAVAILABLE")
+        self.assertEqual(safe_sync_error_code(OpenPlatformError(401, "untrusted provider text")), "OPEN_PLATFORM_HTTP_401")
+
     def test_documented_signature_vector(self):
         canonical = canonical_request("GET", "/api/open/ping", "b=2&a=1", b"", "1758000000000", "abc12345")
         self.assertEqual(canonical.split("\n")[2], "a=1&b=2")
