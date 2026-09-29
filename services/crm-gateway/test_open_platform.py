@@ -132,6 +132,14 @@ class MirrorTest(unittest.TestCase):
             self.assertNotIn("update_time", client.calls[0]["properties"])
             self.assertIn("channel_type_id", client.calls[0]["properties"])
 
+    def test_employee_uses_default_v3_fields_without_properties(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.sync_object("employees")
+            self.assertEqual(client.calls[0]["object"], "employees")
+            self.assertEqual(client.calls[0]["properties"], [])
+
     def test_deal_item_requests_omit_non_returnable_create_time(self):
         self.assertNotIn("create_time", OBJECT_PROPERTIES["deal_items"])
 

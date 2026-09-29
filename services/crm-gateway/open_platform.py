@@ -288,7 +288,11 @@ OBJECT_PROPERTIES: dict[str, list[str]] = {
     "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
     "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "amount", "deal_date", "update_time", "del_flag"],
-    "employees": ["crm_employee_id", "create_time", "enable_flag", "managed_channel_ids", "del_flag"],
+    # The v3 employee endpoint returns every field the gateway needs by
+    # default.  Its live implementation rejects a properties list despite
+    # accepting the same fields in the response, so omit properties entirely
+    # and retain the documented default schema.
+    "employees": [],
     # Dictionary APIs permit an update_time filter, but the field is not in
     # their response whitelist.  They are small full snapshots, so requesting
     # only documented fields is both correct and avoids a blocking 400.
