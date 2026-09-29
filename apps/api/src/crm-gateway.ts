@@ -49,6 +49,7 @@ export const syncWarning = (detail: string) => {
   if (code === 'CRM_HISTORY_SYNCING') return '当前查询需要更早的 CRM 历史数据；近期看板不受影响，历史价值与成交周期暂不展示。';
   if (code === 'CRM_PRIORITY_SYNC_REQUIRED') return 'CRM 近期数据尚未完成首次同步，当前暂不展示 CRM 指标。';
   if (code === 'OPEN_PLATFORM_DATA_UNAVAILABLE' || detail === 'gateway status 503') return 'CRM 数据源暂时不可用，系统会自动重试；请稍后刷新查看。';
+  if (code === 'OPEN_PLATFORM_ACCESS_DENIED') return 'CRM 开放平台尚未完成数据授权；请核对对象权限、服务器出口 IP 与数据范围。';
   if (code === 'OPEN_PLATFORM_UNREACHABLE' || code === 'OPEN_PLATFORM_SYNC_FAILED' || code === 'OPEN_PLATFORM_REFRESH_FAILED') return 'CRM 数据同步暂时不可用，系统会自动重试；请稍后刷新查看。';
   return `数据网关暂不可用：${detail}`;
 };

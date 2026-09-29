@@ -188,8 +188,25 @@ class Metrics:
         return (str(type_id), path[-1], " / ".join(path))
 
     def _project_name(self, item: dict[str, Any]) -> str:
-        name = self.projects.get(str(item.get("data_id"))) if int(item.get("data_type") or 0) == 0 else (self.project_types.get(str(item.get("data_id"))) or {}).get("type_name")
-        return str(name or "未标记项目")
+        # Open Platform v3 documents data_name as the only reliable label:
+        # data_type is currently always 0 even when data_id points to a
+        # project-type node.  Prefer the row label and only use the two
+        # dictionaries to render records cached before data_name existed.
+        name = str(item.get("data_name") or "").strip()
+        if name:
+            return name
+        data_id = str(item.get("data_id") or "")
+        project_name = str(self.projects.get(data_id) or "").strip()
+        type_name = str((self.project_types.get(data_id) or {}).get("type_name") or "").strip()
+        if project_name and not type_name:
+            return project_name
+        if type_name and not project_name:
+            return type_name
+        if project_name and type_name and project_name == type_name:
+            return project_name
+        # An old cached id that exists in both dictionaries is ambiguous; do
+        # not guess a category.  The bounded v3 backfill will replace it.
+        return "待同步项目名称" if project_name or type_name else "未标记项目"
 
     def channel_scope(self, brand: str, employee_ids: list[str]) -> tuple[set[str], str | None]:
         if brand not in {"ZHENYAN", "YEMEI", "ALL"}:

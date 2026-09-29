@@ -280,7 +280,15 @@ def mirror_rows(source, cutoff):
     def project_pair(item):
         raw = ""
         if item:
-            raw = projects.get(str(item.get("data_id")), "") if int(item.get("data_type") or 0) == 0 else project_types.get(str(item.get("data_id")), "")
+            # data_type is always 0 in the Open Platform response and cannot
+            # distinguish a project from a project-type id.  The v3 row label
+            # is canonical; dictionaries only cover legacy cached rows.
+            raw = str(item.get("data_name") or "").strip()
+            if not raw:
+                data_id = str(item.get("data_id") or "")
+                project_name = projects.get(data_id, "")
+                type_name = project_types.get(data_id, "")
+                raw = project_name if project_name and not type_name else type_name if type_name and not project_name else project_name if project_name == type_name else ""
         for parent, children in TREE.items():
             if raw == parent:
                 return [(parent, parent)]

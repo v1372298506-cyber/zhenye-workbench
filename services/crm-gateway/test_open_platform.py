@@ -48,6 +48,7 @@ class ResumeClient:
 class OpenPlatformProtocolTest(unittest.TestCase):
     def test_sync_error_code_keeps_only_safe_diagnostics(self):
         self.assertEqual(safe_sync_error_code(OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")), "OPEN_PLATFORM_DATA_UNAVAILABLE")
+        self.assertEqual(safe_sync_error_code(OpenPlatformError(403, "OPEN_PLATFORM_ACCESS_DENIED")), "OPEN_PLATFORM_ACCESS_DENIED")
         self.assertEqual(safe_sync_error_code(OpenPlatformError(401, "untrusted provider text")), "OPEN_PLATFORM_HTTP_401")
 
     def test_documented_signature_vector(self):
@@ -83,6 +84,16 @@ class OpenPlatformProtocolTest(unittest.TestCase):
         client = OpenPlatformClient(settings, transport)
         self.assertEqual(client.ping()["server_time"], "2026-09-27 12:00:00")
         self.assertEqual(len(attempts), 2)
+
+    def test_client_keeps_forbidden_response_private(self):
+        def transport(request, timeout):
+            return 403, b'{"detail":"forbidden","required_permission":"crm.deals.read"}', "application/json"
+
+        settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", 0, 0, 0)
+        client = OpenPlatformClient(settings, transport)
+        with self.assertRaises(OpenPlatformError) as context:
+            client.ping()
+        self.assertEqual(context.exception.detail, "OPEN_PLATFORM_ACCESS_DENIED")
 
     def test_maximum_thirty_day_windows(self):
         self.assertEqual(day_windows("2026-09-01", "2026-10-01"), [("2026-09-01", "2026-09-30"), ("2026-10-01", "2026-10-01")])
@@ -123,6 +134,10 @@ class MirrorTest(unittest.TestCase):
 
     def test_deal_item_requests_omit_non_returnable_create_time(self):
         self.assertNotIn("create_time", OBJECT_PROPERTIES["deal_items"])
+
+    def test_item_requests_include_open_platform_v3_canonical_label(self):
+        self.assertIn("data_name", OBJECT_PROPERTIES["dispatch_items"])
+        self.assertIn("data_name", OBJECT_PROPERTIES["deal_items"])
 
     def test_deal_items_filter_by_creation_and_retain_by_returned_deal_date(self):
         self.assertEqual(OBJECTS["deal_items"][1], "create_time")
@@ -252,7 +267,7 @@ class MirrorTest(unittest.TestCase):
             self.assertEqual(mirror.meta("history_coverage_end"), "2024-01-07")
             self.assertEqual(mirror.meta("history_status"), "PENDING")
 
-    def test_incremental_runs_one_daily_ninety_day_deletion_rescan(self):
+    def test_incremental_runs_one_daily_operating_window_dispatch_merge_rescan(self):
         with tempfile.TemporaryDirectory() as directory:
             client = CapturingMirrorClient()
             mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
@@ -260,12 +275,14 @@ class MirrorTest(unittest.TestCase):
             mirror.set_meta("customer_index_status", "COMPLETE")
             mirror.sync_incremental()
             today = beijing_now().date().isoformat()
-            self.assertEqual(mirror.meta("last_deletion_rescan_date"), today)
-            rescan_deals = [call for call in client.calls if call["object"] == "deals" and call["filters"][0]["field"] == "create_time"]
-            rescan_items = [call for call in client.calls if call["object"] == "deal-items" and call["filters"][0]["field"] == "create_time"]
-            self.assertEqual(len(rescan_deals), 3)
-            self.assertEqual(len(rescan_items), 3)
-            self.assertEqual(rescan_deals[0]["filters"][0]["value"], f"{(beijing_now().date() - timedelta(days=89)).isoformat()} 00:00:00")
+            self.assertEqual(mirror.meta("last_dispatch_merge_rescan_date"), today)
+            rescanned_dispatches = [call for call in client.calls if call["object"] == "dispatches" and call["filters"][0]["field"] == "create_time"]
+            rescanned_items = [call for call in client.calls if call["object"] == "dispatch-items" and call["filters"][0]["field"] == "create_time"]
+            self.assertEqual(len(rescanned_dispatches), 1)
+            # One dispatch-item pass handles merge reconciliation and one
+            # one-time pass backfills the new data_name label.
+            self.assertEqual(len(rescanned_items), 2)
+            self.assertEqual(rescanned_dispatches[0]["filters"][0]["value"], f"{(beijing_now().date() - timedelta(days=29)).isoformat()} 00:00:00")
 
 
 class MetricsTest(unittest.TestCase):
@@ -317,6 +334,14 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["dispatch_projects"][0]["dispatch_customers"], 1)
         self.assertEqual(result["cycle_days"], 3)
         self.assertEqual(result["organization_types"][0]["path"], "合作机构 / 优选机构")
+
+    def test_deep_dive_uses_data_name_even_when_data_type_is_zero(self):
+        fixture = self.make_metrics()
+        metrics = next(fixture)
+        metrics.dispatch_items[0]["data_id"] = 999
+        metrics.dispatch_items[0]["data_name"] = "项目分类直出名称"
+        result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
+        self.assertIn("项目分类直出名称", {row["name"] for row in result["dispatch_projects"]})
 
     def test_historical_ledger_uses_customer_index_and_deduplicates_dispatches(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -45,6 +45,7 @@ _SAFE_SYNC_ERROR_CODES = frozenset(
         "OPEN_PLATFORM_INVALID_RESULTS",
         "OPEN_PLATFORM_RATE_LIMITED",
         "OPEN_PLATFORM_DATA_UNAVAILABLE",
+        "OPEN_PLATFORM_ACCESS_DENIED",
         "OPEN_PLATFORM_REQUEST_FAILED",
     }
 )
@@ -207,7 +208,19 @@ class OpenPlatformClient:
 
             # Provider responses must not be reflected into logs or UI.  Only
             # use stable internal codes and retry temporary overloads.
-            detail = "OPEN_PLATFORM_RATE_LIMITED" if status == 429 else "OPEN_PLATFORM_DATA_UNAVAILABLE" if status == 503 else f"OPEN_PLATFORM_HTTP_{status}"
+            detail = (
+                "OPEN_PLATFORM_RATE_LIMITED"
+                if status == 429
+                else "OPEN_PLATFORM_DATA_UNAVAILABLE"
+                if status == 503
+                # A 403 can mean a missing object permission, an unapproved
+                # source IP, or a missing data scope.  Never retain the
+                # provider's response body (including required_permission);
+                # the gateway status must remain a safe, stable diagnostic.
+                else "OPEN_PLATFORM_ACCESS_DENIED"
+                if status == 403
+                else f"OPEN_PLATFORM_HTTP_{status}"
+            )
             last_error = OpenPlatformError(status, detail)
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
                 raise last_error
@@ -261,15 +274,20 @@ OBJECTS: dict[str, tuple[str, str | None, str]] = {
 }
 BUSINESS_OBJECTS = {"dispatches", "dispatch_items", "deals", "deal_items"}
 READ_CACHE_SCHEMA_VERSION = "3"
+# v3 returns the canonical label on every dispatch/deal item.  This does not
+# require discarding a healthy cache: a one-time bounded re-read below fills
+# data_name into its current operating window while legacy rows keep a safe
+# dictionary fallback.
+PROJECT_LABEL_BACKFILL_VERSION = "open-platform-v3-data-name"
 
 # Keep request fields explicit.  Incremental sync is only sound when the
 # provider returns update_time together with every record used by aggregates.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
     "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag"],
     "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
-    "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "create_time", "update_time", "del_flag"],
+    "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
-    "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_type", "amount", "deal_date", "update_time", "del_flag"],
+    "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "amount", "deal_date", "update_time", "del_flag"],
     "employees": ["crm_employee_id", "create_time", "enable_flag", "managed_channel_ids", "del_flag"],
     # Dictionary APIs permit an update_time filter, but the field is not in
     # their response whitelist.  They are small full snapshots, so requesting
@@ -392,7 +410,7 @@ class CrmMirror:
                         ("history_status", "PENDING"),
                     ],
                 )
-                for key in ("history_next_date", "history_coverage_start", "history_coverage_end", "customer_index_coverage_start", "customer_index_coverage_end", "last_deletion_rescan_date"):
+                for key in ("history_next_date", "history_coverage_start", "history_coverage_end", "customer_index_coverage_start", "customer_index_coverage_end", "last_deletion_rescan_date", "last_dispatch_merge_rescan_date", "project_label_backfill_version"):
                     connection.execute("DELETE FROM crm_meta WHERE key=?", (key,))
 
     def _connection(self) -> sqlite3.Connection:
@@ -907,19 +925,31 @@ class CrmMirror:
                     self.set_meta("sync_current_object", kind)
                     modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
                     totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace, persist_modes=modes)
-                # Upstream currently has a known deletion gap for deal rows:
-                # deleting a related customer/item need not update the deal's
-                # own update_time.  Once per Beijing day, re-read a bounded
-                # 90-day creation window with deletion states included.
+                # Since Open Platform v3, deletion updates now advance
+                # update_time.  The remaining non-incremental case is a
+                # customer merge: it can attach old dispatch records without
+                # changing their timestamps.  Re-read the bounded operating
+                # window daily so live dashboards stay complete without
+                # turning the gateway into a permanent full raw mirror.
                 rescan_date = now.date().isoformat()
-                if self.meta("last_deletion_rescan_date") != rescan_date:
-                    rescan_start = (now.date() - timedelta(days=89)).isoformat()
-                    rescan_namespace = f"deletion-rescan:{rescan_date}"
-                    for kind in ("deals", "deal_items"):
+                if self.meta("last_dispatch_merge_rescan_date") != rescan_date:
+                    rescan_start = (now.date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+                    rescan_namespace = f"dispatch-merge-rescan:{rescan_date}"
+                    for kind in ("dispatches", "dispatch_items"):
                         self.set_meta("sync_current_object", kind)
-                        modes = ("operational", "history-ledger") if kind == "deals" else ("operational",)
+                        modes = ("operational", "history-ledger") if kind == "dispatches" else ("operational",)
                         totals[kind] += self.sync_object(kind, rescan_start, rescan_date, checkpoint_namespace=rescan_namespace, persist_modes=modes)
-                    self.set_meta("last_deletion_rescan_date", rescan_date)
+                    self.set_meta("last_dispatch_merge_rescan_date", rescan_date)
+                # Older operating-cache items were fetched before v3 exposed
+                # data_name.  Backfill the same bounded window once so a
+                # project category is never silently inferred from data_type.
+                if self.meta("project_label_backfill_version") != PROJECT_LABEL_BACKFILL_VERSION:
+                    backfill_start = (now.date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+                    backfill_namespace = f"project-label-backfill:{PROJECT_LABEL_BACKFILL_VERSION}"
+                    for kind in ("dispatch_items", "deal_items"):
+                        self.set_meta("sync_current_object", kind)
+                        totals[kind] += self.sync_object(kind, backfill_start, rescan_date, checkpoint_namespace=backfill_namespace)
+                    self.set_meta("project_label_backfill_version", PROJECT_LABEL_BACKFILL_VERSION)
                 self.set_meta("last_incremental_sync", self._sync_watermark(now))
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 self.delete_meta("last_sync_error")
