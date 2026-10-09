@@ -555,13 +555,13 @@ class CrmMirror:
                 SELECT COUNT(DISTINCT dispatch.customer_id) AS customers,
                        COUNT(DISTINCT CASE WHEN customer.create_time BETWEEN ? AND ? THEN dispatch.customer_id END) AS new_customers,
                        COUNT(DISTINCT NULLIF(dispatch.org_id,'')) AS organizations
-                FROM crm_dispatch_ledger AS dispatch
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
-                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
-                  AND customer.channel_id IN ({placeholders})
+                FROM crm_dispatch_ledger AS dispatch INDEXED BY crm_dispatch_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                WHERE dispatch.del_flag=0 AND dispatch.customer_deleted=0
                   AND dispatch.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0 AND customer.channel_id IN ({placeholders})
                 """,
-                (*bounds, *channels, *bounds),
+                (*bounds, *bounds, *channels),
             ).fetchone()
             deals = connection.execute(
                 f"""
@@ -569,26 +569,28 @@ class CrmMirror:
                        COUNT(DISTINCT deal.deal_id) AS orders,
                        COUNT(DISTINCT NULLIF(deal.org_id,'')) AS organizations,
                        COALESCE(SUM(deal.amount),0) AS amount
-                FROM crm_deal_ledger AS deal
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
-                WHERE customer.del_flag=0 AND deal.del_flag=0 AND deal.customer_deleted=0 AND deal.is_valid=1
-                  AND customer.channel_id IN ({placeholders})
+                FROM crm_deal_ledger AS deal INDEXED BY crm_deal_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
+                WHERE deal.del_flag=0 AND deal.customer_deleted=0 AND deal.is_valid=1
                   AND deal.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0 AND customer.channel_id IN ({placeholders})
                 """,
-                (*channels, *bounds),
+                (*bounds, *channels),
             ).fetchone()
             overlap = connection.execute(
                 f"""
                 SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
-                FROM crm_dispatch_ledger AS dispatch
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                FROM crm_dispatch_ledger AS dispatch INDEXED BY crm_dispatch_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
                 INNER JOIN crm_deal_ledger AS deal ON deal.customer_id=dispatch.customer_id
-                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                WHERE dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                  AND dispatch.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0
                   AND deal.del_flag=0 AND deal.customer_deleted=0 AND deal.is_valid=1
                   AND customer.channel_id IN ({placeholders})
-                  AND dispatch.create_time BETWEEN ? AND ? AND deal.create_time BETWEEN ? AND ?
+                  AND deal.create_time BETWEEN ? AND ?
                 """,
-                (*channels, *bounds, *bounds),
+                (*bounds, *channels, *bounds),
             ).fetchone()
         return {
             "total_customers": int(customers["total"] or 0),
@@ -1270,38 +1272,41 @@ class CrmMirror:
             dispatch = connection.execute(
                 f"""
                 SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
-                FROM crm_dispatch_ledger AS dispatch
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
-                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
-                  AND customer.channel_id IN ({placeholders}) AND dispatch.create_time BETWEEN ? AND ?
+                FROM crm_dispatch_ledger AS dispatch INDEXED BY crm_dispatch_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                WHERE dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                  AND dispatch.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0 AND customer.channel_id IN ({placeholders})
                 """,
-                (*scope, *bounds),
+                (*bounds, *scope),
             ).fetchone()
             deals = connection.execute(
                 f"""
                 SELECT COUNT(DISTINCT deal.customer_id) AS customers,
                        COUNT(DISTINCT deal.deal_id) AS orders,
                        COALESCE(SUM(deal.amount),0) AS amount
-                FROM crm_deal_ledger AS deal
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
-                WHERE customer.del_flag=0 AND deal.del_flag=0 AND deal.customer_deleted=0
-                  AND customer.channel_id IN ({placeholders}) AND deal.is_valid=1 AND deal.create_time BETWEEN ? AND ?
+                FROM crm_deal_ledger AS deal INDEXED BY crm_deal_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=deal.customer_id
+                WHERE deal.del_flag=0 AND deal.customer_deleted=0 AND deal.is_valid=1
+                  AND deal.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0 AND customer.channel_id IN ({placeholders})
                 """,
-                (*scope, *bounds),
+                (*bounds, *scope),
             ).fetchone()
             overlap = connection.execute(
                 f"""
                 SELECT COUNT(DISTINCT dispatch.customer_id) AS customers
-                FROM crm_dispatch_ledger AS dispatch
-                INNER JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
+                FROM crm_dispatch_ledger AS dispatch INDEXED BY crm_dispatch_ledger_created
+                CROSS JOIN crm_customer_index AS customer ON customer.customer_id=dispatch.customer_id
                 INNER JOIN crm_deal_ledger AS deal ON deal.customer_id=dispatch.customer_id
-                WHERE customer.del_flag=0 AND dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                WHERE dispatch.del_flag=0 AND dispatch.customer_deleted=0
+                  AND dispatch.create_time BETWEEN ? AND ?
+                  AND customer.del_flag=0
                   AND deal.del_flag=0 AND deal.customer_deleted=0
                   AND customer.channel_id IN ({placeholders})
-                  AND dispatch.create_time BETWEEN ? AND ?
                   AND deal.create_time BETWEEN ? AND ? AND deal.is_valid=1
                 """,
-                (*scope, *bounds, *bounds),
+                (*bounds, *scope, *bounds),
             ).fetchone()
         return {
             "dispatch_customers": int(dispatch["customers"] or 0),
