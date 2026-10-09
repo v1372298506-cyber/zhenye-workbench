@@ -8,7 +8,7 @@ from open_platform import CrmMirror, OpenPlatformSettings
 
 
 class Client:
-    settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01")
+    settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", priority_days=90)
 
 
 class DispatchTimeTest(unittest.TestCase):

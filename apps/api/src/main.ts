@@ -1108,7 +1108,11 @@ class ApiController {
   @Get('metrics/recent-deals') async recentDeals(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth()) {
     const user=currentUser(id);const selected=user.role==='OPERATOR'?[user]:user.role==='MANAGER'?store.members.filter((member)=>member.active&&member.teamId===user.teamId):isBrandScopedAdmin(user)?store.members.filter((member)=>member.active&&canAccessMemberScope(user,member)):[];
     const crmEmployeeIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    return {month,deals:await this.crm.recentDeals({month,crmEmployeeIds,bindingRequired:!isGlobalAdmin(user)})};
+    // The celebration card is supplementary.  A slow optional detail query
+    // must never make the entire home-page refresh fail after summary data has
+    // already arrived from the CRM gateway.
+    try{return {month,deals:await this.crm.recentDeals({month,crmEmployeeIds,bindingRequired:!isGlobalAdmin(user)})};}
+    catch{return {month,deals:[]};}
   }
   @Get('metrics/today') async today(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
     const user=currentUser(id);const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=isGlobalAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'):isBrandScopedAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&canAccessMemberScope(user,member)):store.members.filter((member)=>member.active&&member.teamId===user.teamId&&member.role!=='SUPER_ADMIN');const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];

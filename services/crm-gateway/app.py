@@ -143,17 +143,86 @@ def stable_id(value: Any) -> tuple[int, Any]:
 class Metrics:
     def __init__(self, source: CrmMirror):
         self.source = source
-        self.dispatches = {str(row.get("dispatch_id")): row for row in source.records("dispatches")}
-        self.dispatch_items = source.records("dispatch_items")
-        self.deals = {str(row.get("deal_id")): row for row in source.records("deals")}
-        self.deal_items = source.records("deal_items")
-        self.channels = source.records("channels")
-        self.employees = {str(row.get("crm_employee_id")): row for row in source.records("employees") if not self._deleted(row)}
-        self.projects = {str(row.get("project_id")): row.get("project_name") for row in source.records("projects")}
-        self.project_types = {str(row.get("type_id")): row for row in source.records("project_types")}
-        self.channel_types = {str(row.get("type_id")): row for row in source.records("channel_types")}
-        self.organizations = {str(row.get("org_id")): row for row in source.records("organizations")}
-        self.organization_types = {str(row.get("type_id")): row for row in source.records("organization_types")}
+        # Keep normal summary requests independent from the large rolling raw
+        # cache.  These members are intentionally loaded only by drill-down
+        # routes that genuinely need record-level project attribution.
+        self._dispatches: dict[str, dict[str, Any]] | None = None
+        self._dispatch_items: list[dict[str, Any]] | None = None
+        self._deals: dict[str, dict[str, Any]] | None = None
+        self._deal_items: list[dict[str, Any]] | None = None
+        self._channels: list[dict[str, Any]] | None = None
+        self._employees: dict[str, dict[str, Any]] | None = None
+        self._projects: dict[str, Any] | None = None
+        self._project_types: dict[str, dict[str, Any]] | None = None
+        self._channel_types: dict[str, dict[str, Any]] | None = None
+        self._organizations: dict[str, dict[str, Any]] | None = None
+        self._organization_types: dict[str, dict[str, Any]] | None = None
+
+    @property
+    def dispatches(self) -> dict[str, dict[str, Any]]:
+        if self._dispatches is None:
+            self._dispatches = {str(row.get("dispatch_id")): row for row in self.source.records("dispatches")}
+        return self._dispatches
+
+    @property
+    def dispatch_items(self) -> list[dict[str, Any]]:
+        if self._dispatch_items is None:
+            self._dispatch_items = self.source.records("dispatch_items")
+        return self._dispatch_items
+
+    @property
+    def deals(self) -> dict[str, dict[str, Any]]:
+        if self._deals is None:
+            self._deals = {str(row.get("deal_id")): row for row in self.source.records("deals")}
+        return self._deals
+
+    @property
+    def deal_items(self) -> list[dict[str, Any]]:
+        if self._deal_items is None:
+            self._deal_items = self.source.records("deal_items")
+        return self._deal_items
+
+    @property
+    def channels(self) -> list[dict[str, Any]]:
+        if self._channels is None:
+            self._channels = self.source.records("channels")
+        return self._channels
+
+    @property
+    def employees(self) -> dict[str, dict[str, Any]]:
+        if self._employees is None:
+            self._employees = {str(row.get("crm_employee_id")): row for row in self.source.records("employees") if not self._deleted(row)}
+        return self._employees
+
+    @property
+    def projects(self) -> dict[str, Any]:
+        if self._projects is None:
+            self._projects = {str(row.get("project_id")): row.get("project_name") for row in self.source.records("projects")}
+        return self._projects
+
+    @property
+    def project_types(self) -> dict[str, dict[str, Any]]:
+        if self._project_types is None:
+            self._project_types = {str(row.get("type_id")): row for row in self.source.records("project_types")}
+        return self._project_types
+
+    @property
+    def channel_types(self) -> dict[str, dict[str, Any]]:
+        if self._channel_types is None:
+            self._channel_types = {str(row.get("type_id")): row for row in self.source.records("channel_types")}
+        return self._channel_types
+
+    @property
+    def organizations(self) -> dict[str, dict[str, Any]]:
+        if self._organizations is None:
+            self._organizations = {str(row.get("org_id")): row for row in self.source.records("organizations")}
+        return self._organizations
+
+    @property
+    def organization_types(self) -> dict[str, dict[str, Any]]:
+        if self._organization_types is None:
+            self._organization_types = {str(row.get("type_id")): row for row in self.source.records("organization_types")}
+        return self._organization_types
 
     @staticmethod
     def _deleted(row: dict[str, Any]) -> bool:
@@ -246,31 +315,7 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return self._empty(warning)
-        customers_by_id = self.source.customer_index_in_range(channels, start, end)
-        candidate_ids = {str(row.get("customer_id")) for row in self.dispatches.values() if in_range(row.get("create_time"), start, end)}
-        candidate_ids.update(str(row.get("customer_id")) for row in self.deals.values() if in_range(row.get("create_time"), start, end))
-        scoped_ids, _ = self._scoped_customer_ids(channels, candidate_ids)
-        customers = list(customers_by_id.values())
-        dispatches = [row for row in self.dispatches.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end)]
-        dispatch_ids = {str(row.get("customer_id")) for row in dispatches}
-        valid_deals = [row for row in self.deals.values() if str(row.get("customer_id")) in scoped_ids and in_range(row.get("create_time"), start, end) and self._valid_deal(row)]
-        deal_customers = {str(row.get("customer_id")) for row in valid_deals}
-        dispatch_organizations = {str(row.get("org_id")) for row in dispatches if row.get("org_id") is not None}
-        deal_organizations = {str(row.get("org_id")) for row in valid_deals if row.get("org_id") is not None}
-        total = len({str(row.get("customer_id")) for row in customers})
-        valid = len({str(row.get("customer_id")) for row in customers if row.get("customer_type") is None or int(row.get("customer_type") or 0) != 6})
-        return {
-            "total_customers": total,
-            "valid_customers": valid,
-            "dispatch_customers": len(dispatch_ids),
-            "new_customer_dispatch_customers": len(dispatch_ids.intersection({str(row.get("customer_id")) for row in customers})),
-            "dispatch_organizations": len(dispatch_organizations),
-            "deal_customers": len(deal_customers),
-            "deal_organizations": len(deal_organizations),
-            "deal_amount": round(sum(float(row.get("amount") or 0) for row in valid_deals), 2),
-            "deal_orders": len({str(row.get("deal_id")) for row in valid_deals}),
-            "dispatch_deal_customers": len(dispatch_ids.intersection(deal_customers)),
-        }
+        return self.source.metric_summary(channels, start, end)
 
     def historical_summary(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
@@ -386,18 +431,31 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return []
-        candidate_rows = [row for row in self.deals.values() if in_range(row.get("create_time"), start, end)]
-        scoped_ids, _ = self._scoped_customer_ids(channels, {str(row.get("customer_id")) for row in candidate_rows})
-        rows = [row for row in candidate_rows if str(row.get("customer_id")) in scoped_ids and self._valid_deal(row)]
-        items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for item in self.deal_items:
-            items_by_deal[str(item.get("deal_id"))].append(item)
+        rows = self.source.recent_deal_ledger_rows(channels, start, end, limit)
+        raw_deals = self.source.records_by_ids("deals", {str(row["deal_id"]) for row in rows})
+        raw_dispatches = self.source.records_by_ids(
+            "dispatches",
+            {str(row["dispatch_id"]) for row in rows if row.get("dispatch_id") is not None},
+        )
         values = []
-        for deal in sorted(rows, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("deal_id"))), reverse=True)[:limit]:
-            organization = self.organizations.get(str(deal.get("org_id"))) or {}
-            projects = sorted({self._project_name(item) for item in items_by_deal.get(str(deal.get("deal_id")), [])})
-            cycle = self._cycle(self.dispatches.get(str(deal.get("dispatch_id"))), deal)
-            values.append({"id": str(deal.get("deal_id")), "amount": float(deal.get("amount") or 0), "createdAt": str(deal.get("create_time") or ""), "dealDate": str(deal.get("deal_date") or ""), "organization": str(organization.get("org_name") or "未知机构"), "projects": "、".join(projects) or "未标记项目", "cycleDays": cycle or 0})
+        for row in rows:
+            deal_id = str(row["deal_id"])
+            raw = raw_deals.get(deal_id, {})
+            org_id = raw.get("org_id", row.get("org_id"))
+            organization = self.organizations.get(str(org_id)) or {}
+            dispatch_id = raw.get("dispatch_id", row.get("dispatch_id"))
+            cycle = self._cycle(raw_dispatches.get(str(dispatch_id)), raw) if raw else None
+            values.append({
+                "id": deal_id,
+                "amount": float(row.get("amount") or 0),
+                "createdAt": str(row.get("create_time") or ""),
+                "dealDate": str(raw.get("deal_date") or row.get("create_time") or ""),
+                "organization": str(organization.get("org_name") or "机构待同步"),
+                # Recent-deal cards must not trigger an all-record item scan.
+                # Full project detail is available in the project drill-down.
+                "projects": "项目明细请在数据中心查看",
+                "cycleDays": cycle or 0,
+            })
         return values
 
 
@@ -450,7 +508,12 @@ def _sync_worker_loop() -> None:
     # HTTP server down.
     while not _sync_worker_stop.is_set():
         try:
-            _background_sync_cycle(mirror())
+            source = mirror()
+            _background_sync_cycle(source)
+            # Schema additions to the compact ledger are recovered in bounded
+            # local batches.  This uses no upstream request and never blocks a
+            # dashboard HTTP response behind a full raw-cache scan.
+            source.enrich_operational_ledger_dimensions()
         except OpenPlatformError as error:
             try:
                 # The mirror stores a stable reason before raising.  Preserve

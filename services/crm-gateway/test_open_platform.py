@@ -11,7 +11,10 @@ from open_platform import OBJECT_PROPERTIES, OBJECTS, CrmMirror, OpenPlatformCli
 class FakeClient:
     def __init__(self, rows):
         self.rows = rows
-        self.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01")
+        # Fixtures intentionally exercise September 2026 records even when
+        # this suite is run later; keep that window explicit instead of making
+        # assertions depend on the machine date.
+        self.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", priority_days=90)
 
 
 class CapturingMirrorClient:
@@ -140,6 +143,14 @@ class MirrorTest(unittest.TestCase):
             self.assertEqual(client.calls[0]["object"], "employees")
             self.assertEqual(client.calls[0]["properties"], [])
 
+    def test_department_uses_default_v3_fields_without_properties(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.sync_object("departments")
+            self.assertEqual(client.calls[0]["object"], "departments")
+            self.assertEqual(client.calls[0]["properties"], [])
+
     def test_deal_item_requests_omit_non_returnable_create_time(self):
         self.assertNotIn("create_time", OBJECT_PROPERTIES["deal_items"])
 
@@ -153,7 +164,9 @@ class MirrorTest(unittest.TestCase):
 
     def test_operating_window_reuse_requires_all_business_objects_to_span_the_period(self):
         with tempfile.TemporaryDirectory() as directory:
-            mirror = CrmMirror(CapturingMirrorClient(), Path(directory) / "mirror.sqlite3")
+            client = CapturingMirrorClient()
+            client.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", priority_days=90)
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
             for suffix in ("2026-09-01", "2026-09-30"):
                 mirror._upsert("dispatches", [{"dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
                 mirror._upsert("dispatch_items", [{"item_id": f"dispatch-item-{suffix}", "dispatch_id": f"dispatch-{suffix}", "customer_id": f"customer-{suffix}", "create_time": f"{suffix} 10:00:00"}])
@@ -292,6 +305,35 @@ class MirrorTest(unittest.TestCase):
             self.assertEqual(len(rescanned_items), 2)
             self.assertEqual(rescanned_dispatches[0]["filters"][0]["value"], f"{(beijing_now().date() - timedelta(days=29)).isoformat()} 00:00:00")
 
+    def test_incremental_advances_observability_coverage_for_ready_ledgers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.set_meta("bootstrap_status", "COMPLETE")
+            mirror.set_meta("customer_index_status", "COMPLETE")
+            mirror.set_meta("history_status", "COMPLETE")
+            mirror.sync_incremental()
+            today = beijing_now().date().isoformat()
+            self.assertEqual(mirror.meta("coverage_end"), today)
+            self.assertEqual(mirror.meta("customer_index_coverage_end"), today)
+            self.assertEqual(mirror.meta("history_coverage_end"), today)
+            self.assertIsNotNone(mirror.meta("last_successful_sync_at"))
+
+    def test_history_scope_can_extend_backwards_without_replaying_from_old_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = CapturingMirrorClient()
+            client.settings = OpenPlatformSettings(
+                "https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", history_start="2023-12-25"
+            )
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror.set_meta("coverage_start", "2024-01-10")
+            mirror.set_meta("history_status", "COMPLETE")
+            mirror.set_meta("history_coverage_start", "2024-01-01")
+            mirror.set_meta("history_next_date", "2024-01-10")
+            mirror.sync_history("2024-01-09")
+            self.assertEqual(mirror.meta("history_status"), "PENDING")
+            self.assertEqual(client.calls[0]["filters"][0]["value"], "2023-12-25 00:00:00")
+
 
 class MetricsTest(unittest.TestCase):
     def make_metrics(self):
@@ -333,6 +375,26 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["deal_amount"], 1000)
         self.assertEqual(result["dispatch_organizations"], 1)
         self.assertEqual(result["deal_organizations"], 1)
+
+    def test_summary_uses_compact_ledgers_without_decoding_unrelated_raw_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(FakeClient({}), Path(directory) / "mirror.sqlite3")
+            today = beijing_now().date().isoformat()
+            mirror._upsert("channels", [{"channel_id": 10, "channel_name": "帧颜渠道"}])
+            mirror._upsert("customers", [{"customer_id": 1, "channel_id": 10, "create_time": f"{today} 08:00:00"}])
+            mirror._upsert("dispatches", [{"dispatch_id": 11, "customer_id": 1, "org_id": 7, "create_time": f"{today} 09:00:00"}])
+            mirror._upsert("deals", [{"deal_id": 12, "customer_id": 1, "org_id": 7, "amount": 880, "deal_status": 1, "transaction_type": 2, "create_time": f"{today} 10:00:00"}])
+            # A malformed unrelated raw payload would have crashed the old
+            # eager Metrics constructor.  The dashboard summary must now only
+            # read the compact indexes and remain available.
+            with mirror._connection() as connection:
+                connection.execute(
+                    "INSERT INTO crm_record(kind,record_id,payload,provider_updated_at,event_date,mirrored_at) VALUES(?,?,?,?,?,?)",
+                    ("dispatches", "unrelated", "not-json", "", today, f"{today} 10:00:00"),
+                )
+            result = Metrics(mirror).summary(today, today, "ZHENYAN", [])
+            self.assertEqual(result["dispatch_customers"], 1)
+            self.assertEqual(result["deal_amount"], 880)
 
     def test_deep_dive_uses_first_dispatch_item_and_deal_cycle(self):
         fixture = self.make_metrics()
