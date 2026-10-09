@@ -1,6 +1,6 @@
 # 工作台 CRM 数据、接口与字段说明
 
-> 版本：2026-09-28
+> 版本：2026-10-09
 >
 > 适用范围：帧野工作台（帧颜、野美）
 > 本文只描述业务口径、接口契约和字段；不记录任何 CRM 地址、令牌、数据库连接或密码。
@@ -28,6 +28,7 @@ CRM 数据网关（只读、限流、字段白名单）
 - 开放平台仅提供明细记录，因此网关以客户归属索引、近期经营缓存和历史价值账本按本文口径聚合；工作台前端及 API 的内部接口保持不变。
 - 访问范围由工作台账户角色、品牌、团队及成员绑定的 CRM 员工 ID 共同限制。
 - 帧颜与野美数据按渠道严格隔离。系统的野美范围兼容历史关联渠道“智美星翰”，但前端品牌名称统一显示为“野美”。
+- 全局超管选择“全部”时，范围严格等于帧颜渠道与野美渠道的**并集**；不会混入 CRM 中的其他业务渠道。品牌超管只能读取自己的品牌范围。
 - CRM 员工 ID 未绑定，或 ID 没有关联到 CRM 渠道时，页面显示“待绑定 CRM 员工 ID”或具体异常，不把异常伪装成真实 `0`。
 
 ## 2. 时间与去重总规则
@@ -42,6 +43,8 @@ CRM 数据网关（只读、限流、字段白名单）
 | 成交客户、成交金额、成交单量 | 成交记录创建时间 | 客户 ID / 成交单 ID | 仅统计有效的非取消、非零交易类型成交。 |
 | 派单成交客户 | 派单记录与成交记录均在所选区间 | 客户 ID | 用于“派单成交率”。 |
 | 派单项目归因 | 派单记录创建时间 | 客户 ID | 每个客户只归入所选区间内最早派单记录的首个项目；同一时间按派单 ID、项目明细 ID 稳定排序。 |
+
+全局超管查看“全部”时，客户、派单客户、成交客户、成交单量和成交金额等品牌归属指标，等于两个品牌范围的相加结果：每个客户的渠道归属唯一，不会跨品牌重复计入。派单机构数、成交机构数则是两个品牌合并后的**唯一机构数**；同一机构同时服务两个品牌时只计一次，因此机构数不应简单相加。
 
 ### 2.1 常用计算公式
 
@@ -66,9 +69,9 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | `valid_customers` | `valid_leads` / 有效客资 | 整数 | 所选区间内建档、且不属于无效客户类型的客户 ID 去重数。 |
 | `dispatch_customers` | `dispatch_customers` / 本期实际派单客户 | 整数 | 所选区间内派单记录创建、客户 ID 去重数。 |
 | `new_customer_dispatch_customers` | `new_customer_dispatch_customers` / 本期新建客户派单 | 整数 | 客户建档与派单记录创建均在所选区间的客户 ID 去重数。 |
-| `dispatch_organizations` | `dispatch_organizations` / 派单机构数 | 整数 | 所选区间内发生派单的机构 ID 去重数。 |
+| `dispatch_organizations` | `dispatch_organizations` / 派单机构数 | 整数 | 所选区间内发生派单的机构 ID 去重数；全品牌范围按跨品牌唯一机构去重。 |
 | `deal_customers` | `deal_customers` / 成交客户 | 整数 | 所选区间内有效成交的客户 ID 去重数。 |
-| `deal_organizations` | `deal_organizations` / 成交机构数 | 整数 | 所选区间内有效成交的机构 ID 去重数。 |
+| `deal_organizations` | `deal_organizations` / 成交机构数 | 整数 | 所选区间内有效成交的机构 ID 去重数；全品牌范围按跨品牌唯一机构去重。 |
 | `deal_amount` | `gmv` / 成交金额 | 金额 | 所选区间内有效成交金额之和。 |
 | `deal_orders` | `deal_orders` / 成交单量 | 整数 | 所选区间内有效成交单 ID 去重数；为扩展返回字段。 |
 | `dispatch_deal_customers` | `dispatch_deal_customers` / 派单成交客户 | 整数 | 本期有效成交客户中，在本期有派单记录的客户 ID 去重数；为扩展返回字段。 |
@@ -154,6 +157,7 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | `deals/search` | 近期经营缓存、历史成交账本 | `deal_id`、`customer_id`、`dispatch_id`、`org_id`、`amount`、`deal_status`、`transaction_type`、`deal_type`、`deal_date`、`create_time`、`update_time`、`del_flag` |
 | `deal-items/search` | 近期经营缓存 | `item_id`、`deal_id`、`dispatch_id`、`customer_id`、`org_id`、`data_id`、`data_type`、`amount`、`deal_date`、`create_time`、`update_time`、`del_flag` |
 | `employees/search` | CRM 员工 | `crm_employee_id`、`create_time`、`enable_flag`、`managed_channel_ids`、`del_flag` |
+| `departments/search` | 部门分类树 | `dept_id`、`parent_id`、负责人等开放平台默认部门树字段；当前仅作为服务端组织结构缓存，不直接参与经营金额计算 |
 | `channels/search` | 渠道字典 | `channel_id`、`channel_name`、`channel_type_id`、`customer_pool_id`、`enable_flag`、`update_time`、`del_flag` |
 | `channel-types/search` | 渠道分类树 | `type_id`、`type_name`、`parent_id`、`del_flag`；仅在服务端用于渠道归属，不下发前端 |
 | `projects/search` | 项目字典 | `project_id`、`project_name`、`type_id`、`enable_flag`、`update_time`、`del_flag` |
@@ -280,6 +284,7 @@ CRM 网关的 `/v1/query` 返回一行汇总。工作台字段映射如下。
 | `warning` | 绑定、渠道关联、异常等原因 | 优先展示原因；不要用 0 代替不可用数据。 |
 
 - 常规 CRM 汇总、项目下钻和最近成交使用短时缓存并合并同条件并发请求，默认设计目标约 5 分钟。
+- 网关摘要查询从派单/成交的所选日期范围优先读取，再关联客户渠道归属；避免全量渠道逐个回查流水。该优化不改变客户去重、时间范围或品牌归属口径。
 - CRM 员工创建日期变动低，使用更长缓存；历史派单客户价值固定截止到上月末，适合按“成员 + 截止月份”缓存复用。
 - 移动经营简报使用“昨日结算快照”：昨日取完整北京时间自然日，本月累计只取本月 1 日至昨日，不混入今天实时数据。
 - 网关会限制高成本读取并在短暂过载时重试；若仍不可用，页面应显示可理解的网关异常，而不是无限加载或业务零值。
