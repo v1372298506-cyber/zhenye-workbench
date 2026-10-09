@@ -1,4 +1,5 @@
 import hashlib
+import json
 import tempfile
 import unittest
 from datetime import timedelta
@@ -30,6 +31,27 @@ class CapturingMirrorClient:
     def search_page(self, object_name, after="0", filters=None, properties=None):
         self.calls.append({"object": object_name, "after": after, "filters": filters, "properties": properties})
         return [], None
+
+
+class OaSummaryClient(FakeClient):
+    def __init__(self):
+        super().__init__({})
+        self.settings = OpenPlatformSettings(
+            "https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01",
+            oa_summary_path="/api/open/crm/v1/channel-overview",
+            oa_summary_cache_seconds=300,
+        )
+        self.calls = []
+
+    def oa_channel_summary(self, start_date, end_date, channel_ids):
+        self.calls.append((start_date, end_date, channel_ids))
+        return {
+            "total_customers": 21,
+            "valid_customers": 20,
+            "dispatch_customers": 15,
+            "deal_amount": 12345.6,
+            "data_as_of": "2026-10-09T22:18:39+08:00",
+        }
 
 
 class ResumeClient:
@@ -97,6 +119,23 @@ class OpenPlatformProtocolTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError) as context:
             client.ping()
         self.assertEqual(context.exception.detail, "OPEN_PLATFORM_ACCESS_DENIED")
+
+    def test_oa_summary_requires_all_authoritative_metrics(self):
+        captured = {}
+
+        def transport(request, timeout):
+            captured["path"] = request.full_url
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return 200, b'{"data":{"total_customer_count":21,"valid_customer_count":20,"dispatch_customer_count":15,"deal_amount":12345.6,"data_as_of":"2026-10-09T22:18:39+08:00"}}', "application/json"
+
+        settings = OpenPlatformSettings(
+            "https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01",
+            oa_summary_path="/api/open/crm/v1/channel-overview",
+        )
+        result = OpenPlatformClient(settings, transport).oa_channel_summary("2026-10-01", "2026-10-09", ["10", "20"])
+        self.assertEqual(captured["path"], "https://example.test/api/open/crm/v1/channel-overview")
+        self.assertEqual(captured["body"], {"start_date":"2026-10-01","end_date":"2026-10-09","channel_ids":["10","20"],"timezone":"Asia/Shanghai"})
+        self.assertEqual(result, {"total_customers":21,"valid_customers":20,"dispatch_customers":15,"deal_amount":12345.6,"data_as_of":"2026-10-09T22:18:39+08:00"})
 
     def test_maximum_thirty_day_windows(self):
         self.assertEqual(day_windows("2026-09-01", "2026-10-01"), [("2026-09-01", "2026-09-30"), ("2026-10-01", "2026-10-01")])
@@ -375,6 +414,25 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["deal_amount"], 1000)
         self.assertEqual(result["dispatch_organizations"], 1)
         self.assertEqual(result["deal_organizations"], 1)
+
+    def test_summary_uses_configured_oa_headline_snapshot_and_caches_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = OaSummaryClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            mirror._upsert("channels", [{"channel_id": 10, "channel_name": "帧颜渠道"}])
+            mirror._upsert("customers", [{"customer_id": 1, "channel_id": 10, "create_time": "2026-10-01 08:00:00"}])
+            mirror._upsert("dispatches", [{"dispatch_id": 11, "customer_id": 1, "create_time": "2026-10-01 09:00:00"}])
+            mirror._upsert("deals", [{"deal_id": 12, "customer_id": 1, "amount": 880, "deal_status": 1, "transaction_type": 2, "create_time": "2026-10-01 10:00:00"}])
+            first = mirror.metric_summary({"10"}, "2026-10-01", "2026-10-09")
+            second = mirror.metric_summary({"10"}, "2026-10-01", "2026-10-09")
+            self.assertEqual(first["total_customers"], 21)
+            self.assertEqual(first["valid_customers"], 20)
+            self.assertEqual(first["dispatch_customers"], 15)
+            self.assertEqual(first["deal_amount"], 12345.6)
+            self.assertEqual(first["metric_source"], "OA_CHANNEL_SUMMARY")
+            self.assertEqual(first["data_as_of"], "2026-10-09T22:18:39+08:00")
+            self.assertEqual(second["metric_source"], "OA_CHANNEL_SUMMARY")
+            self.assertEqual(len(client.calls), 1)
 
     def test_summary_uses_compact_ledgers_without_decoding_unrelated_raw_records(self):
         with tempfile.TemporaryDirectory() as directory:

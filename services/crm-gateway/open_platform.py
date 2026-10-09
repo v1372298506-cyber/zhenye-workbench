@@ -87,6 +87,11 @@ class OpenPlatformSettings:
     # while allowing a controlled, resumable backfill when the business asks
     # for a longer historical dispatch-value baseline.
     history_start: str | None = None
+    # Optional provider-owned aggregate that uses exactly the same calculation
+    # as the CRM OA channel overview.  It remains opt-in until the provider
+    # supplies the endpoint and grants the corresponding permission.
+    oa_summary_path: str | None = None
+    oa_summary_cache_seconds: int = 300
 
     @classmethod
     def from_env(cls) -> "OpenPlatformSettings":
@@ -111,6 +116,8 @@ class OpenPlatformSettings:
             priority_days=max(7, min(90, int(os.environ.get("OPEN_PLATFORM_PRIORITY_DAYS", "30")))),
             history_step_days=max(1, min(30, int(os.environ.get("OPEN_PLATFORM_HISTORY_STEP_DAYS", "7")))),
             history_start=os.environ.get("OPEN_PLATFORM_HISTORY_START", "").strip() or bootstrap_start,
+            oa_summary_path=os.environ.get("OPEN_PLATFORM_OA_SUMMARY_PATH", "").strip() or None,
+            oa_summary_cache_seconds=max(30, min(900, int(os.environ.get("OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS", "300")))),
         )
 
 
@@ -237,6 +244,49 @@ class OpenPlatformClient:
     def ping(self) -> dict[str, Any]:
         return self.request("GET", "/api/open/ping")
 
+    def oa_channel_summary(self, start_date: str, end_date: str, channel_ids: list[str]) -> dict[str, Any] | None:
+        """Fetch the provider-owned OA channel overview when it is available.
+
+        The Open Platform object APIs are intentionally still used for all
+        drill-downs.  This small optional boundary is only for the four
+        headline counters whose OA implementation may apply rules not exposed
+        on the individual business objects.  A configured endpoint is
+        authoritative: malformed responses fail closed instead of silently
+        falling back to a different calculation.
+        """
+        path = self.settings.oa_summary_path
+        if not path:
+            return None
+        response = self.request(
+            "POST",
+            path,
+            {
+                "start_date": start_date,
+                "end_date": end_date,
+                "channel_ids": channel_ids,
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        payload = response.get("data", response)
+        if not isinstance(payload, dict):
+            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
+        required = ("total_customer_count", "valid_customer_count", "dispatch_customer_count", "deal_amount")
+        if any(key not in payload for key in required):
+            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
+        try:
+            values = {key: float(payload[key]) for key in required}
+        except (TypeError, ValueError) as error:
+            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE") from error
+        if any(value < 0 for value in values.values()):
+            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
+        return {
+            "total_customers": int(values["total_customer_count"]),
+            "valid_customers": int(values["valid_customer_count"]),
+            "dispatch_customers": int(values["dispatch_customer_count"]),
+            "deal_amount": round(values["deal_amount"], 2),
+            "data_as_of": str(payload.get("data_as_of") or payload.get("dataAsOf") or "") or None,
+        }
+
     def search_page(self, object_name: str, after: str = "0", filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> tuple[list[dict[str, Any]], str | None]:
         payload: dict[str, Any] = {"filters": filters or [], "limit": 200, "after": after}
         if properties:
@@ -348,6 +398,10 @@ class CrmMirror:
         self.path = Path(path or os.environ.get("OPEN_PLATFORM_MIRROR_PATH", "/app/data/open_platform.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # Provider-owned OA summaries are independent from the rolling object
+        # mirror.  Keep a short in-process cache so one dashboard refresh does
+        # not fan out into many identical provider aggregate requests.
+        self._oa_summary_cache: dict[tuple[str, str, tuple[str, ...]], tuple[float, dict[str, Any]]] = {}
         with self._connection() as connection:
             connection.executescript(
                 """
@@ -520,6 +574,28 @@ class CrmMirror:
             ).fetchall()
         return {str(row["customer_id"]): dict(row) for row in rows}
 
+    def oa_metric_summary(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, Any] | None:
+        """Return an OA-owned headline snapshot, or ``None`` when not enabled.
+
+        The endpoint is optional while the provider rolls it out.  Once a path
+        is configured, errors must propagate: reporting locally-derived values
+        as OA values would make an outage look like a successful sync.
+        """
+        if not self.client.settings.oa_summary_path or not channel_ids:
+            return None
+        key = (start_date, end_date, tuple(sorted(channel_ids)))
+        now = time.monotonic()
+        with self._lock:
+            cached = self._oa_summary_cache.get(key)
+            if cached and cached[0] > now:
+                return dict(cached[1])
+        result = self.client.oa_channel_summary(start_date, end_date, list(key[2]))
+        if result is None:
+            return None
+        with self._lock:
+            self._oa_summary_cache[key] = (now + self.client.settings.oa_summary_cache_seconds, dict(result))
+        return result
+
     def metric_summary(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, Any]:
         """Calculate dashboard counters from compact SQL indexes.
 
@@ -539,6 +615,11 @@ class CrmMirror:
         channels = tuple(sorted(channel_ids))
         placeholders = ",".join("?" for _ in channels)
         bounds = (f"{start_date} 00:00:00", f"{end_date} 23:59:59")
+        # Fetch a configured OA summary before calculating local drill-down
+        # counters.  The latter are still needed for orders, organizations and
+        # project views, but the four headline figures below must come from OA
+        # when it explicitly provides them.
+        oa_summary = self.oa_metric_summary(channel_ids, start_date, end_date)
         with self._connection() as connection:
             customers = connection.execute(
                 f"""
@@ -592,7 +673,7 @@ class CrmMirror:
                 """,
                 (*bounds, *channels, *bounds),
             ).fetchone()
-        return {
+        result = {
             "total_customers": int(customers["total"] or 0),
             "valid_customers": int(customers["valid"] or 0),
             "dispatch_customers": int(dispatches["customers"] or 0),
@@ -604,6 +685,18 @@ class CrmMirror:
             "deal_orders": int(deals["orders"] or 0),
             "dispatch_deal_customers": int(overlap["customers"] or 0),
         }
+        if oa_summary is not None:
+            result.update({
+                "total_customers": oa_summary["total_customers"],
+                "valid_customers": oa_summary["valid_customers"],
+                "dispatch_customers": oa_summary["dispatch_customers"],
+                "deal_amount": oa_summary["deal_amount"],
+                "metric_source": "OA_CHANNEL_SUMMARY",
+                "data_as_of": oa_summary.get("data_as_of"),
+            })
+        else:
+            result["metric_source"] = "WORKBENCH_DERIVED"
+        return result
 
     def recent_deal_ledger_rows(self, channel_ids: set[str], start_date: str, end_date: str, limit: int) -> list[dict[str, Any]]:
         """Return a small ordered list for the home-page celebration card."""

@@ -8,6 +8,10 @@ export type MetricSummary = {
   /** The response may be safely reused until this time; it is not a new CRM query on every page visit. */
   cacheValidUntil?: string;
   cacheTtlSeconds?: number;
+  /** OA 汇总接口开通后，四项首页指标会明确标识为 OA 同口径来源。 */
+  metricSource?: 'OA_CHANNEL_SUMMARY' | 'WORKBENCH_DERIVED';
+  /** CRM OA 返回的数据截点，区别于工作台本次读取时间。 */
+  dataAsOf?: string;
   values: Record<string, number>;
   warning?: string;
 };
@@ -115,6 +119,8 @@ export class CrmGatewayClient {
         syncedAt: new Date().toISOString(),
         cacheValidUntil: new Date(Date.now()+cacheMs).toISOString(),
         cacheTtlSeconds: Math.round(cacheMs/1000),
+        metricSource: row.metric_source === 'OA_CHANNEL_SUMMARY' ? 'OA_CHANNEL_SUMMARY' : 'WORKBENCH_DERIVED',
+        dataAsOf: typeof row.data_as_of === 'string' ? row.data_as_of : undefined,
         values: {
           total_customers: total,
           valid_leads: valid,

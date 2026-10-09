@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import type { Summary } from '../../types';
 import './crm-data-status.css';
 
-type CrmState = Omit<Pick<Summary,'syncStatus'|'syncedAt'|'warning'|'source'|'cacheValidUntil'|'cacheTtlSeconds'>,'warning'|'syncedAt'> & {syncedAt?:string;warning?:string|null};
+type CrmState = Omit<Pick<Summary,'syncStatus'|'syncedAt'|'warning'|'source'|'cacheValidUntil'|'cacheTtlSeconds'|'metricSource'|'dataAsOf'>,'warning'|'syncedAt'> & {syncedAt?:string;warning?:string|null};
 
 /** A single, intentionally plain explanation of whether CRM values are safe to use. */
 export function CrmDataStatus({data,compact=false}:{data?:CrmState;compact?:boolean}) {
@@ -11,8 +11,9 @@ export function CrmDataStatus({data,compact=false}:{data?:CrmState;compact?:bool
   const at = data.syncedAt ? dayjs(data.syncedAt).format('M月D日 HH:mm:ss') : '—';
   const cache = data.cacheTtlSeconds ? `缓存有效至 ${data.cacheValidUntil ? dayjs(data.cacheValidUntil).format('HH:mm:ss') : '—'}（约 ${Math.ceil(data.cacheTtlSeconds / 60)} 分钟）` : '本次未使用指标缓存';
   let color:'green'|'gold'|'red'|'default' = 'green';
-  let label='CRM 已同步';
+  let label=data.metricSource==='OA_CHANNEL_SUMMARY'?'OA 同口径已同步':'CRM 已同步';
   let detail=`数据更新时间 ${at}；${cache}。`;
+  if(data.metricSource==='OA_CHANNEL_SUMMARY') detail=`OA 数据截至 ${data.dataAsOf?dayjs(data.dataAsOf).format('M月D日 HH:mm:ss'):at}；${cache}。`;
   if (data.syncStatus === 'STALE') {
     color='gold'; label='CRM 待确认';
     detail=`${data.warning ?? 'CRM 暂时不可用'}。${data.cacheValidUntil ? `当前仅显示 ${at} 的最近可用数据` : '当前不展示 CRM 数值'}，不会用 0 代替。`;

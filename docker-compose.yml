@@ -91,6 +91,10 @@ services:
       OPEN_PLATFORM_REFRESH_SECONDS: ${OPEN_PLATFORM_REFRESH_SECONDS:-300}
       OPEN_PLATFORM_PRIORITY_DAYS: ${OPEN_PLATFORM_PRIORITY_DAYS:-30}
       OPEN_PLATFORM_HISTORY_STEP_DAYS: ${OPEN_PLATFORM_HISTORY_STEP_DAYS:-7}
+      # Optional OA-owned channel overview.  It is off until the provider
+      # supplies the endpoint and grants its read permission.
+      OPEN_PLATFORM_OA_SUMMARY_PATH: ${OPEN_PLATFORM_OA_SUMMARY_PATH:-}
+      OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS: ${OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS:-300}
     volumes:
       - crm_gateway_data:/app/data
     healthcheck:
