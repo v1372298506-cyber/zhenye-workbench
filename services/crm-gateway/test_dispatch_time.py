@@ -15,7 +15,11 @@ class DispatchTimeTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.mirror = CrmMirror(Client(), Path(self.directory.name) / "mirror.sqlite3")
-        self.mirror._upsert("channels", [{"channel_id": 10, "channel_name": "帧颜渠道"}])
+        self.mirror._upsert("channels", [
+            {"channel_id": 10, "channel_name": "帧颜渠道"},
+            {"channel_id": 20, "channel_name": "野美渠道"},
+            {"channel_id": 30, "channel_name": "其他业务渠道"},
+        ])
         self.mirror._upsert("customers", [
             {"customer_id": 1, "channel_id": 10, "create_time": "2026-08-01 00:00:00", "customer_type": None},
             {"customer_id": 2, "channel_id": 10, "create_time": "2026-09-01 00:00:00", "customer_type": None},
@@ -39,6 +43,11 @@ class DispatchTimeTest(unittest.TestCase):
         result = Metrics(self.mirror).summary("2026-09-01", "2026-09-30", "ZHENYAN", [])
         self.assertEqual(result["dispatch_customers"], 2)
         self.assertEqual(result["new_customer_dispatch_customers"], 0)
+
+    def test_all_brand_scope_is_the_two_brand_union_only(self):
+        channels, warning = Metrics(self.mirror).channel_scope("ALL", [])
+        self.assertIsNone(warning)
+        self.assertEqual(channels, {"10", "20"})
 
     def test_dispatch_deal_intersection_requires_current_period_dispatch(self):
         result = Metrics(self.mirror).summary("2026-09-01", "2026-09-30", "ZHENYAN", [])

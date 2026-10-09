@@ -288,7 +288,11 @@ class Metrics:
             category_path = " ".join(self._tree_path(self.channel_types, row.get("channel_type_id")))
             channel_id = str(row.get("channel_id"))
             scope_label = f"{category_path} {name}"
-            if brand == "ALL" or (brand == "ZHENYAN" and "帧颜" in scope_label) or (brand == "YEMEI" and ("野美" in scope_label or "智美星翰" in scope_label)):
+            is_zhenyan = "帧颜" in scope_label
+            is_yemei = "野美" in scope_label or "智美星翰" in scope_label
+            # The super-admin "ALL" tab is the union of the two workbench
+            # brands, never every unrelated CRM channel.
+            if (brand == "ALL" and (is_zhenyan or is_yemei)) or (brand == "ZHENYAN" and is_zhenyan) or (brand == "YEMEI" and is_yemei):
                 by_brand.add(channel_id)
         if not by_brand:
             return set(), "CRM品牌渠道映射为空"
