@@ -5,6 +5,10 @@ import { randomUUID } from 'node:crypto';
 import type { Role } from './data';
 import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
+type SnapshotTargetType = 'BRAND' | 'TEAM' | 'MEMBER';
+type SnapshotTarget = { targetType: SnapshotTargetType; targetId: string };
+const targetKeyOf = (target: SnapshotTarget = { targetType: 'BRAND', targetId: '' }) => ({ targetType: target.targetType, targetId: target.targetId });
+
 export type StoredApp = (typeof seedApps)[number];
 export type StoredTask = (typeof seedTasks)[number];
 export type StoredTeam = (typeof seedTeams)[number];
@@ -56,6 +60,35 @@ export class WorkbenchStore {
   async upsertHistoricalDispatchValueCache(input:{id:string;memberId:string;crmEmployeeId:string;brand:string;startDate:string;endDate:string;dispatchCustomers:number;dealAmount:number;dispatchCustomerValue:number|null}){
     return this.prisma.historicalDispatchValueCache.upsert({where:{id:input.id},create:input,update:{dispatchCustomers:input.dispatchCustomers,dealAmount:input.dealAmount,dispatchCustomerValue:input.dispatchCustomerValue,cachedAt:new Date()}});
   }
+  // 成交预估快照与回测使用 Prisma 直写，避免常规配置全量落库时意外覆盖历史快照。
+  async upsertSalesForecastSnapshot(input:{id:string;brand:string;baseMonth:string;dataCutoffMonth:string;modelVersion:string;status:string;error:string|null;payload:unknown;durationMs:number;target?:SnapshotTarget}){
+    const target=targetKeyOf(input.target);
+    return this.prisma.salesForecastSnapshot.upsert({
+      where:{brand_baseMonth_modelVersion_targetType_targetId:{brand:input.brand,baseMonth:input.baseMonth,modelVersion:input.modelVersion,...target}},
+      create:{id:input.id,brand:input.brand,baseMonth:input.baseMonth,dataCutoffMonth:input.dataCutoffMonth,modelVersion:input.modelVersion,status:input.status,error:input.error,payload:input.payload as any,durationMs:input.durationMs,...target},
+      update:{dataCutoffMonth:input.dataCutoffMonth,status:input.status,error:input.error,payload:input.payload as any,durationMs:input.durationMs,generatedAt:new Date()},
+    });
+  }
+  async latestSalesForecastSnapshot(input:{brand:string;baseMonth?:string;target?:SnapshotTarget}){return this.prisma.salesForecastSnapshot.findFirst({where:{brand:input.brand,baseMonth:input.baseMonth,...targetKeyOf(input.target)},orderBy:{generatedAt:'desc'}});}
+  async lastSuccessfulSalesForecastSnapshot(input:{brand:string;target?:SnapshotTarget}){return this.prisma.salesForecastSnapshot.findFirst({where:{brand:input.brand,...targetKeyOf(input.target),status:'SUCCESS'},orderBy:{generatedAt:'desc'}});}
+  async salesForecastSnapshotIndex(input:{brand:string;target?:SnapshotTarget}){return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,...targetKeyOf(input.target)},select:{baseMonth:true,status:true,modelVersion:true,dataCutoffMonth:true,error:true,generatedAt:true},orderBy:{generatedAt:'desc'}});}
+  async salesForecastRoster(){
+    const [teams,members]=await Promise.all([
+      this.prisma.team.findMany({select:{id:true,name:true,brand:true},orderBy:{id:'asc'}}),
+      this.prisma.member.findMany({select:{id:true,name:true,teamId:true,crmEmployeeId:true,active:true,employmentStatus:true},orderBy:{id:'asc'}}),
+    ]);
+    return {teams,members};
+  }
+  async salesForecastSnapshotTargets(brand:string){return this.prisma.salesForecastSnapshot.findMany({where:{brand},select:{targetType:true,targetId:true,baseMonth:true,status:true,generatedAt:true},orderBy:{generatedAt:'desc'},take:2000});}
+  async salesForecastSnapshotsOfType(input:{brand:string;targetType:SnapshotTargetType;baseMonth?:string;take?:number}){return this.prisma.salesForecastSnapshot.findMany({where:{brand:input.brand,targetType:input.targetType,baseMonth:input.baseMonth},orderBy:{generatedAt:'desc'},take:Math.min(200,Math.max(1,input.take??60))});}
+  async upsertSalesForecastBacktest(input:{id:string;brand:string;modelVersion:string;asOfMonth:string;targetMonth:string;lag:number;wape:number|null;amountBias:number|null;samples:number;baselineWape:number|null;coverage?:number|null}){
+    return this.prisma.salesForecastBacktest.upsert({
+      where:{brand_modelVersion_asOfMonth_targetMonth_lag:{brand:input.brand,modelVersion:input.modelVersion,asOfMonth:input.asOfMonth,targetMonth:input.targetMonth,lag:input.lag}},
+      create:{...input,coverage:input.coverage??null},
+      update:{wape:input.wape,amountBias:input.amountBias,samples:input.samples,baselineWape:input.baselineWape,coverage:input.coverage??null},
+    });
+  }
+  async salesForecastBacktests(input:{brand:string;modelVersion?:string;take?:number}){return this.prisma.salesForecastBacktest.findMany({where:{brand:input.brand,modelVersion:input.modelVersion},orderBy:[{asOfMonth:'desc'},{lag:'asc'}],take:Math.min(200,Math.max(1,input.take??120))});}
   async managementReviews(input:{date:string;teamId?:string;managerId?:string}){return this.prisma.managementReview.findMany({where:{date:input.date,teamId:input.teamId,managerId:input.managerId},orderBy:{submittedAt:'desc'}});}
   async upsertManagementReview(input:{id:string;date:string;managerId:string;teamId:string;issueSummary:string;actions:string;followUpMemberIds:string[];tomorrowPlan:string;submittedAt:Date}){return this.prisma.managementReview.upsert({where:{date_managerId:{date:input.date,managerId:input.managerId}},create:input,update:{teamId:input.teamId,issueSummary:input.issueSummary,actions:input.actions,followUpMemberIds:input.followUpMemberIds,tomorrowPlan:input.tomorrowPlan,submittedAt:input.submittedAt}});}
   async learningSubmissions(input:{teamId?:string;userId?:string}){return this.prisma.learningSubmission.findMany({where:{teamId:input.teamId,userId:input.userId},orderBy:{submittedAt:'desc'}});}

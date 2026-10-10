@@ -603,6 +603,65 @@ model HistoricalDispatchValueCache {
   @@index([endDate])
 }
 
+/// 成交预估模型快照。只保存聚合参数和样本量，不保存 CRM 客户明细。
+model SalesForecastSnapshot {
+  id              String   @id
+  brand           String
+  targetType      String   @default("BRAND")
+  targetId        String   @default("")
+  baseMonth       String
+  dataCutoffMonth String
+  modelVersion    String
+  status          String   @default("SUCCESS")
+  error           String?
+  payload         Json
+  durationMs      Int?
+  generatedAt     DateTime @default(now())
+
+  @@unique([brand, baseMonth, modelVersion, targetType, targetId])
+  @@index([brand, baseMonth])
+  @@index([status, generatedAt])
+  @@index([targetType, targetId, generatedAt])
+}
+
+/// 预估运行记录，保存输入与结果摘要，供后续核验使用。
+model SalesForecastRun {
+  id              String   @id
+  brand           String
+  baseMonth       String
+  modelVersion    String
+  targetType      String
+  targetId        String?
+  inputSummary    Json
+  result          Json
+  confidence      String
+  confidenceNote  String?
+  createdAt       DateTime @default(now())
+
+  @@index([brand, baseMonth])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+/// 已成熟月份的回测结果；同一模型和预测窗口仅保留一条。
+model SalesForecastBacktest {
+  id           String   @id
+  brand        String
+  modelVersion String
+  asOfMonth    String
+  targetMonth  String
+  lag          Int
+  wape         Float?
+  amountBias   Float?
+  samples      Int      @default(0)
+  baselineWape Float?
+  coverage     Float?
+  createdAt    DateTime @default(now())
+
+  @@unique([brand, modelVersion, asOfMonth, targetMonth, lag])
+  @@index([brand, asOfMonth])
+}
+
 model ManagementReview {
   id                String   @id
   date              String
