@@ -302,7 +302,21 @@ class Metrics:
         for employee_id in employee_ids:
             row = self.employees.get(str(employee_id))
             if row:
-                managed.update(str(value) for value in row.get("managed_channel_ids") or [])
+                # 历史 OA 员工对象返回一组渠道 ID；新版开放平台改为
+                # managed_channels: [{channel_id, channel_name}, ...]。
+                # 两种载荷都只取渠道 ID，后续仍与品牌渠道范围求交集，
+                # 因此兼容字段不会扩大成员可见范围或穿透品牌。
+                legacy_ids = row.get("managed_channel_ids") or []
+                if not isinstance(legacy_ids, (list, tuple, set)):
+                    legacy_ids = [legacy_ids]
+                managed.update(str(value) for value in legacy_ids if value not in (None, ""))
+                current_channels = row.get("managed_channels") or []
+                if not isinstance(current_channels, (list, tuple, set)):
+                    current_channels = [current_channels]
+                for channel in current_channels:
+                    channel_id = channel.get("channel_id") if isinstance(channel, dict) else channel
+                    if channel_id not in (None, ""):
+                        managed.add(str(channel_id))
         if not managed:
             return set(), "CRM员工ID尚未关联任何渠道"
         return by_brand.intersection(managed), None

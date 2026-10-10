@@ -415,6 +415,18 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["dispatch_organizations"], 1)
         self.assertEqual(result["deal_organizations"], 1)
 
+    def test_summary_accepts_current_managed_channels_shape(self):
+        fixture = self.make_metrics()
+        metrics = next(fixture)
+        employee = metrics.employees["900"]
+        employee.pop("managed_channel_ids")
+        employee["managed_channels"] = [{"channel_id": 10, "channel_name": "渠道一"}]
+
+        channels, warning = metrics.channel_scope("ZHENYAN", ["900"])
+
+        self.assertIsNone(warning)
+        self.assertEqual(channels, {"10"})
+
     def test_summary_uses_configured_oa_headline_snapshot_and_caches_it(self):
         with tempfile.TemporaryDirectory() as directory:
             client = OaSummaryClient()
