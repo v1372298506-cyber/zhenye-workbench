@@ -38,6 +38,23 @@ describe('CRM gateway adapter', () => {
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
     }
   });
+  it('retries a transient gateway 503 so a new weekly range is not rendered empty', async () => {
+    const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
+    process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';
+    const fetchMock=vi.fn()
+      .mockResolvedValueOnce({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_DATA_UNAVAILABLE'})})
+      .mockResolvedValueOnce({ok:true,json:async()=>({rows:[{total_customers:12,valid_customers:9,dispatch_customers:5,new_customer_dispatch_customers:3,deal_customers:1,deal_amount:3000}]})});
+    globalThis.fetch=fetchMock as unknown as typeof fetch;
+    try {
+      const result=await new CrmGatewayClient().summary({startDate:'2026-10-01',endDate:'2026-10-11',brand:'ZHENYAN'});
+      expect(result.syncStatus).toBe('SUCCESS');
+      expect(result.values.total_customers).toBe(12);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch=originalFetch;
+      process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
+    }
+  });
   it('does not replace an unavailable real CRM response with mock business data', async () => {
     const originalFetch=globalThis.fetch,originalMode=process.env.CRM_GATEWAY_MODE,originalUrl=process.env.CRM_GATEWAY_URL,originalToken=process.env.CRM_GATEWAY_TOKEN;
     process.env.CRM_GATEWAY_MODE='gateway';process.env.CRM_GATEWAY_URL='http://gateway.test';process.env.CRM_GATEWAY_TOKEN='test-token';

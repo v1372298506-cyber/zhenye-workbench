@@ -62,6 +62,27 @@ const gatewayFailure = async (response: Response) => {
   return typeof payload?.detail === 'string' ? payload.detail : `gateway status ${response.status}`;
 };
 
+/**
+ * The gateway serves a local CRM mirror.  During a short SQLite write window or
+ * an upstream transient failure it can briefly reply 503, while the following
+ * request succeeds.  A dashboard must not turn that momentary blip into an
+ * empty weekly report.  Retrying is deliberately small and only covers
+ * recoverable transport/status failures; an unavailable source still returns
+ * the existing explicit stale state rather than invented numbers.
+ */
+const retryGatewayRead = async <T>(read:()=>Promise<T>, attempts=3):Promise<T> => {
+  let lastError: unknown;
+  for(let attempt=0;attempt<attempts;attempt++){
+    try{return await read();}
+    catch(error){
+      lastError=error;
+      if(attempt===attempts-1) break;
+      await new Promise((resolve)=>setTimeout(resolve, 250*(attempt+1)));
+    }
+  }
+  throw lastError;
+};
+
 export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
   private cache = new Map<string,{expiresAt:number;cachedAt:string;value:unknown}>();
@@ -100,13 +121,15 @@ export class CrmGatewayClient {
 
     try {
       return await this.cached(`summary:${key}`,cacheMs,async()=>{
-      const response = await fetch(`${url.replace(/\/$/, '')}/v1/query`, {
+      const response = await retryGatewayRead(()=>fetch(`${url.replace(/\/$/, '')}/v1/query`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify(buildGatewayQuery(scope)),
         signal: AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS ?? 8000)),
-      });
-      if (!response.ok) throw new Error(await gatewayFailure(response));
+      }).then(async(response)=>{
+        if (!response.ok) throw new Error(await gatewayFailure(response));
+        return response;
+      }));
       const payload = await response.json() as { rows?: Array<Record<string, unknown>> };
       const row = payload.rows?.[0] ?? {};
       const total = toNumber(row.total_customers);
@@ -154,8 +177,7 @@ export class CrmGatewayClient {
     const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
     if(!url||!token)return this.staleOrMock(key,period,mockSeed,'数据网关尚未配置');
     try{return await this.cached(key,86_400_000,async()=>{
-      const response=await fetch(`${url.replace(/\/$/,'')}/v1/historical-summary`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))});
-      if(!response.ok)throw new Error(await gatewayFailure(response));
+      const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/historical-summary`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw new Error(await gatewayFailure(response));return response;}));
       const payload=await response.json() as {rows?:Array<Record<string,unknown>>};const row=payload.rows?.[0]??{};
       const result:MetricSummary={month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheValidUntil:new Date(Date.now()+86_400_000).toISOString(),cacheTtlSeconds:86_400,values:{dispatch_customers:toNumber(row.dispatch_customers),deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)},warning:typeof row.warning==='string'?row.warning:undefined};
       this.lastGood.set(key,result);return result;
@@ -167,7 +189,7 @@ export class CrmGatewayClient {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     // 项目归因与历史派单价值需要扫描较长周期；不要被首页摘要的短超时提前中断。
-    const key=`deep-dive:${JSON.stringify(scope)}`;const value=await this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))});if(!response.ok)throw new Error(syncWarning(await gatewayFailure(response)));return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:this.metricCacheMs/1000};
+    const key=`deep-dive:${JSON.stringify(scope)}`;const value=await this.cached(key,this.metricCacheMs,async()=>{const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw new Error(syncWarning(await gatewayFailure(response)));return response;}));return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:this.metricCacheMs/1000};
   }
 
   async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
