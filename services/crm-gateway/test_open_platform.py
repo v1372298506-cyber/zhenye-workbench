@@ -475,6 +475,28 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["cycle_days"], 3)
         self.assertEqual(result["organization_types"][0]["path"], "合作机构 / 优选机构")
 
+    def test_dispatch_project_share_uses_deduped_actual_dispatches_in_selected_period(self):
+        fixture = self.make_metrics()
+        metrics = next(fixture)
+        # An older project and a second in-period dispatch for one customer
+        # must not change this period's customer count or project attribution.
+        metrics.dispatches.update({
+            "200000000000000003":{"dispatch_id":"200000000000000003", "customer_id":"100000000000000001", "create_time":"2026-08-31 10:00:00"},
+            "200000000000000004":{"dispatch_id":"200000000000000004", "customer_id":"100000000000000001", "create_time":"2026-09-04 10:00:00"},
+        })
+        metrics.dispatch_items.extend([
+            {"item_id":"2", "dispatch_id":"200000000000000003", "data_name":"历史项目"},
+            {"item_id":"3", "dispatch_id":"200000000000000004", "data_name":"重复派单项目"},
+        ])
+        result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
+        projects = {row["name"]:row for row in result["dispatch_projects"]}
+        self.assertEqual(sum(row["dispatch_customers"] for row in projects.values()), 2)
+        self.assertEqual(sum(row["share"] for row in projects.values()), 100)
+        self.assertEqual(projects["微整注射"]["dispatch_customers"], 1)
+        self.assertEqual(projects["微整注射"]["share"], 50)
+        self.assertNotIn("历史项目", projects)
+        self.assertNotIn("重复派单项目", projects)
+
     def test_deep_dive_uses_data_name_even_when_data_type_is_zero(self):
         fixture = self.make_metrics()
         metrics = next(fixture)

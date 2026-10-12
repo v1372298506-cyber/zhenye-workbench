@@ -18,7 +18,7 @@ export type MetricSummary = {
 export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
 export type DeepDiveProject = CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number;focus?:'MAJOR'|'REGENERATIVE';children?:DeepDiveProject[]};
 export type OrganizationTypeBreakdown = {id:string;name:string;path:string;dispatch_organizations:number;dispatch_customers:number;deal_organizations:number;deal_customers:number;gmv:number};
-export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; deal_organizations:number; dispatch_organizations:number; gmv:number; average_order_value:number; new_customer_dispatch_customers:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; organization_types:OrganizationTypeBreakdown[]; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
+export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; deal_organizations:number; dispatch_organizations:number; gmv:number; average_order_value:number; new_customer_dispatch_customers:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; organization_types:OrganizationTypeBreakdown[]; warning?:string; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
