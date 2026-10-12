@@ -7,10 +7,16 @@ the gateway migrates away from direct CRM database connections.
 from __future__ import annotations
 
 import hmac
+import json
+import logging
 import os
+import re
 import threading
+import time
+import uuid
 from calendar import monthrange
 from collections import defaultdict
+from contextvars import ContextVar
 from datetime import date, datetime
 from functools import lru_cache
 from typing import Any, Optional
@@ -22,6 +28,35 @@ from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+_timing_logger = logging.getLogger("workbench.timing")
+_request_id_context: ContextVar[str | None] = ContextVar("workbench_request_id", default=None)
+
+
+@app.middleware("http")
+async def request_timing_middleware(request, call_next):
+    route = request.url.path
+    if not route.startswith("/v1/"):
+        return await call_next(request)
+    supplied_id = request.headers.get("x-request-id", "")
+    request_id = supplied_id if re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}", supplied_id) else str(uuid.uuid4())
+    context_token = _request_id_context.set(request_id)
+    started_at = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        _timing_logger.info(json.dumps({
+            "event": "crm_gateway_request_timing",
+            "requestId": request_id,
+            "method": request.method,
+            "route": route,
+            "status": status,
+            "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
+        }, separators=(",", ":")))
+        _request_id_context.reset(context_token)
 
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "dispatch_organizations", "deal_customers", "deal_organizations", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
@@ -503,21 +538,23 @@ def _maybe_refresh(source: CrmMirror) -> None:
     threading.Thread(target=refresh, name="crm-open-platform-refresh", daemon=True).start()
 
 
-def _background_sync_cycle(source: CrmMirror) -> None:
+def _background_sync_cycle(source: CrmMirror) -> bool:
     """Give current data priority, then advance one bounded history step."""
     if source.meta("bootstrap_status") != "COMPLETE":
         source.bootstrap()
-        return
+        return True
     if source.meta("customer_index_status") != "COMPLETE":
         source.sync_customer_index()
         # Current events may have changed while the index was catching up.
         source.sync_incremental()
-        return
+        return True
     if source.incremental_age_seconds() is None or source.incremental_age_seconds() >= REFRESH_SECONDS:
         source.sync_incremental()
-        return
+        return True
     if source.meta("history_status") != "COMPLETE":
         source.sync_history()
+        return True
+    return False
 
 
 def _sync_worker_loop() -> None:
@@ -525,25 +562,36 @@ def _sync_worker_loop() -> None:
     # as a stable status and retried on the next short cycle without taking the
     # HTTP server down.
     while not _sync_worker_stop.is_set():
+        started_at = time.perf_counter()
+        outcome = "ok"
+        did_work = False
         try:
             source = mirror()
-            _background_sync_cycle(source)
+            did_work = _background_sync_cycle(source)
             # Schema additions to the compact ledger are recovered in bounded
             # local batches.  This uses no upstream request and never blocks a
             # dashboard HTTP response behind a full raw-cache scan.
             source.enrich_operational_ledger_dimensions()
         except OpenPlatformError as error:
+            outcome = safe_sync_error_code(error)
             try:
                 # The mirror stores a stable reason before raising.  Preserve
                 # it here instead of replacing it with an opaque worker error.
                 mirror().set_meta("last_sync_error", safe_sync_error_code(error))
             except Exception:
                 pass
-        except Exception:
+        except Exception as error:
+            outcome = type(error).__name__
             try:
                 mirror().set_meta("last_sync_error", "OPEN_PLATFORM_BACKGROUND_SYNC_FAILED")
             except Exception:
                 pass
+        if did_work or outcome != "ok":
+            _timing_logger.info(json.dumps({
+                "event": "crm_gateway_sync_timing",
+                "outcome": outcome,
+                "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
+            }, separators=(",", ":")))
         _sync_worker_stop.wait(5)
 
 

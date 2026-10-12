@@ -30,6 +30,7 @@ import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue } from './historical-dispatch-value';
 import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
 import { canManageCollection, canReadCollection, collectionAcceptsResource } from './learning-library/collections';
+import { requestTimingMiddleware } from './request-timing';
 import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatus } from './learning-library/resource-status';
 import { resourceCategories, resourceForms, brandScopeLabels } from './learning-library/types';
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from './learning-library/upload-policy';
@@ -1299,6 +1300,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.enableShutdownHooks();
   app.enableCors();
+  app.use(requestTimingMiddleware);
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
   await app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0');
   const controller=app.get(ApiController);const inspect=()=>controller.runAutomaticInspection().catch(error=>console.error('Automatic management inspection failed',error));void inspect();setInterval(inspect,30*60_000).unref();
