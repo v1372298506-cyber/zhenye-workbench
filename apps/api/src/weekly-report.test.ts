@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,weeklyProjectCategory,weeklyRate} from './weekly-report';
+import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,reliableSummaryValue,weeklyCrmScope,weeklyProjectCategory,weeklyRate} from './weekly-report';
 
 it('calculates weekly customer price from matching deep-dive GMV and order count',()=>{
   expect(consistentAverageOrderValue(120000,3)).toBe(40000);
@@ -23,6 +23,15 @@ it('puts three major categories under the expandable major-project group',()=>{
   expect(groupDeepDiveDispatchProjects([{name:'隆胸',dispatch_customers:1}])[0]).toMatchObject({name:'三大项',dispatch_customers:1});
 });
 it('keeps zero-denominator rates honest',()=>expect(weeklyRate(3,0)).toBe(0));
+it('uses complete brand channels unless a team is explicitly selected',()=>{
+  expect(weeklyCrmScope(undefined,['employee-a','employee-b'])).toEqual({crmEmployeeIds:[],bindingRequired:false});
+  expect(weeklyCrmScope('team-1',['employee-a','employee-a','employee-b'])).toEqual({crmEmployeeIds:['employee-a','employee-b'],bindingRequired:true});
+});
+it('does not turn a failed monthly summary into a zero value',()=>{
+  expect(reliableSummaryValue({syncStatus:'STALE',warning:'temporarily unavailable',values:{}},'gmv')).toBeNull();
+  expect(reliableSummaryValue({syncStatus:'SUCCESS',values:{}},'gmv')).toBe(0);
+  expect(reliableSummaryValue({syncStatus:'SUCCESS',warning:'mapping incomplete',values:{gmv:12}},'gmv')).toBeNull();
+});
 it('reduces CRM project rows to ranked acquisition directions',()=>{
   const result=acquisitionDirections([
     {name:'胸部整形',dispatch_customers:5},{name:'吸脂整形',dispatch_customers:3},

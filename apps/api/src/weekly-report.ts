@@ -12,6 +12,13 @@ const numeric=(value:number|undefined|null)=>Number(value??0);
 
 export const weeklyRate=(numerator:number,denominator:number)=>denominator?Math.round(numerator/denominator*10_000)/100:0;
 
+export const weeklyCrmScope=(teamId:string|null|undefined,employeeIds:string[])=>teamId
+  ? {crmEmployeeIds:[...new Set(employeeIds)],bindingRequired:true}
+  : {crmEmployeeIds:[],bindingRequired:false};
+
+export const reliableSummaryValue=(summary:{syncStatus:string;warning?:string;values:Record<string,number>},metric:string):number|null=>
+  summary.syncStatus==='SUCCESS'&&!summary.warning?Number(summary.values[metric]??0):null;
+
 /** Customer price must always divide the GMV and order count from one CRM result. */
 export const consistentAverageOrderValue=(gmv:number|undefined|null,dealOrders:number|undefined|null)=>{
   const amount=Number(gmv??0),orders=Number(dealOrders??0);
