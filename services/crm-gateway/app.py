@@ -402,8 +402,8 @@ class Metrics:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
         # Use the mirror's indexed event-date range instead of deserializing all
         # recent records and filtering them in Python for every deep-dive call.
-        candidate_dispatches = self.source.records_in_range("dispatches", start, end)
-        candidate_deals = self.source.records_in_range("deals", start, end)
+        candidate_dispatches = self.source.records_in_range_for_channels("dispatches", start, end, channels)
+        candidate_deals = self.source.records_in_range_for_channels("deals", start, end, channels)
         candidates = {str(row.get("customer_id")) for row in candidate_dispatches}
         candidates.update(str(row.get("customer_id")) for row in candidate_deals)
         scoped_ids, customers = self._scoped_customer_ids(channels, candidates)

@@ -561,6 +561,49 @@ class CrmMirror:
         values = [json.loads(str(row["payload"])) for row in rows]
         return [row for row in values if not self._deleted(row)]
 
+    def records_in_range_for_channels(
+        self, kind: str, start_date: str, end_date: str, channel_ids: set[str]
+    ) -> list[dict[str, Any]]:
+        """Load only in-range dispatch/deal payloads belonging to selected channels.
+
+        Project analysis previously decoded every operating record in the date
+        range and only then filtered customer channels in Python.  On a large
+        CRM mirror, unrelated brands and teams dominated that work.  The
+        compact ledgers and customer index already carry the fields needed to
+        apply the same date, deletion, and channel scope before payloads are
+        loaded.
+        """
+        if kind not in {"dispatches", "deals"}:
+            raise ValueError("unsupported range record kind")
+        if not channel_ids:
+            return []
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+        start = max(start_date, cutoff)
+        if start > end_date:
+            return []
+        end_exclusive = (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
+        channels = tuple(sorted({str(value) for value in channel_ids}))
+        placeholders = ",".join("?" for _ in channels)
+        ledger = "crm_dispatch_ledger" if kind == "dispatches" else "crm_deal_ledger"
+        id_field = "dispatch_id" if kind == "dispatches" else "deal_id"
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT record.payload
+                FROM {ledger} AS event INDEXED BY {ledger}_created
+                JOIN crm_customer_index AS customer
+                  ON customer.customer_id=event.customer_id
+                JOIN crm_record AS record
+                  ON record.kind=? AND record.record_id=event.{id_field}
+                WHERE event.create_time>=? AND event.create_time<?
+                  AND event.del_flag=0 AND event.customer_deleted=0
+                  AND customer.del_flag=0 AND customer.channel_id IN ({placeholders})
+                """,
+                (kind, start, end_exclusive, *channels),
+            ).fetchall()
+        values = [json.loads(str(row["payload"])) for row in rows]
+        return [row for row in values if not self._deleted(row)]
+
     def records_by_parent_ids(self, kind: str, parent_ids: set[str]) -> list[dict[str, Any]]:
         """Load only dispatch/deal item records attached to the selected parents."""
         parent_field = {"dispatch_items": "dispatch_id", "deal_items": "deal_id"}.get(kind)

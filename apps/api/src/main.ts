@@ -156,23 +156,30 @@ class ApiController {
     const base={memberId:member.id,startDate,endDate};
     if(endDate<startDate)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:null,cached:true,cachedAt:null};
     if(!member.crmEmployeeId)return {...base,syncStatus:'SUCCESS' as const,warning:'尚未绑定 CRM 员工ID',dispatchCustomerValue:null,cached:false,cachedAt:null};
-    const cacheId=historicalDispatchCacheId({memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate});
-    const cached=await store.historicalDispatchValueCache(cacheId);
-    if(cached)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:cached.dispatchCustomerValue,cached:true,cachedAt:cached.cachedAt.toISOString()};
-    const summary=await this.crm.historicalSummary({startDate,endDate,brand:brand as 'ZHENYAN'|'YEMEI',crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true},1);
-    if(summary.syncStatus!=='SUCCESS'||summary.warning)return {...base,syncStatus:'STALE' as const,warning:summary.warning??'CRM 历史数据暂时无法读取',dispatchCustomerValue:null,cached:false,cachedAt:null};
-    const dispatchCustomers=Math.max(0,Number(summary.values.dispatch_customers??0));
-    const dealAmount=Math.max(0,Number(summary.values.gmv??0));
-    const dispatchCustomerValue=historicalDispatchCustomerValue(dealAmount,dispatchCustomers);
-    const saved=await store.upsertHistoricalDispatchValueCache({id:cacheId,memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate,dispatchCustomers,dealAmount,dispatchCustomerValue});
-    return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue,cached:false,cachedAt:saved.cachedAt.toISOString()};
+    try {
+      const cacheId=historicalDispatchCacheId({memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate});
+      const cached=await store.historicalDispatchValueCache(cacheId);
+      if(cached)return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue:cached.dispatchCustomerValue,cached:true,cachedAt:cached.cachedAt.toISOString()};
+      const summary=await this.crm.historicalSummary({startDate,endDate,brand:brand as 'ZHENYAN'|'YEMEI',crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true},1);
+      if(summary.syncStatus!=='SUCCESS'||summary.warning)return {...base,syncStatus:'STALE' as const,warning:summary.warning??'CRM 历史数据暂时无法读取',dispatchCustomerValue:null,cached:false,cachedAt:null};
+      const dispatchCustomers=Math.max(0,Number(summary.values.dispatch_customers??0));
+      const dealAmount=Math.max(0,Number(summary.values.gmv??0));
+      const dispatchCustomerValue=historicalDispatchCustomerValue(dealAmount,dispatchCustomers);
+      const saved=await store.upsertHistoricalDispatchValueCache({id:cacheId,memberId:member.id,crmEmployeeId:member.crmEmployeeId,brand,startDate,endDate,dispatchCustomers,dealAmount,dispatchCustomerValue});
+      return {...base,syncStatus:'SUCCESS' as const,warning:null,dispatchCustomerValue,cached:false,cachedAt:saved.cachedAt.toISOString()};
+    } catch {
+      // One member's history/cache error must not blank out every other row in
+      // the team batch.  Return a clear member-level unavailable state instead.
+      return {...base,syncStatus:'STALE' as const,warning:'该成员历史数据暂不可用，请稍后刷新',dispatchCustomerValue:null,cached:false,cachedAt:null};
+    }
   }
   private async historicalMemberAverage(members:any[],endDate:string) {
     const values=await mapWithCrmConcurrency(members,member=>this.historicalMemberDispatchValue(member,endDate,brandForMember(store.teams,member)),2);
     const usable=values.filter(value=>value.dispatchCustomerValue!==null);
     const startDate=values.map(value=>value.startDate).sort()[0]??'2000-01-01';
-    const stale=values.find(value=>value.syncStatus!=='SUCCESS');
-    return {startDate,endDate,syncStatus:stale?'STALE' as const:'SUCCESS' as const,warning:stale?.warning??null,dispatchCustomerValue:usable.length?Math.round(usable.reduce((sum,value)=>sum+Number(value.dispatchCustomerValue),0)/usable.length*100)/100:null};
+    const unavailable=values.filter(value=>value.syncStatus!=='SUCCESS'||value.warning);
+    const warning=unavailable.length?`部分成员历史数据暂不可用，当前均值按 ${usable.length} 位可计算成员计算`:usable.length?null:'历史派单客户数为 0，暂不计算价值';
+    return {startDate,endDate,syncStatus:unavailable.length?'STALE' as const:'SUCCESS' as const,warning,memberCount:values.length,sampleCount:usable.length,dispatchCustomerValue:usable.length?Math.round(usable.reduce((sum,value)=>sum+Number(value.dispatchCustomerValue),0)/usable.length*100)/100:null};
   }
   private async audit(id:string|undefined,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){try{await store.audit(currentUser(id),action,resource,resourceId,details);}catch(error){console.error('Audit log write failed',error);}}
   private runtimeFile(path:string){try{return JSON.parse(readFileSync(path,'utf8'));}catch{return null;}}
@@ -974,8 +981,14 @@ class ApiController {
     const scope={brand:(isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brand) as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
     try {
       if(section!=='members'){
-        const currentRaw=await this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids});
-        const previousRaw=await this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids});
+        // The two periods are independent local-mirror reads. Run them
+        // together so the sales board waits for the slower query once instead
+        // of adding both long query times serially.
+        const [currentRaw,previousRaw]=await Promise.all([
+          this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids}),
+          this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids}),
+        ]);
+        if(currentRaw.warning||previousRaw.warning)return {error:'CRM_QUERY_FAILED'};
         const current={...currentRaw,dispatch_projects:groupDeepDiveDispatchProjects(currentRaw.dispatch_projects)};
         const previous={...previousRaw,dispatch_projects:groupDeepDiveDispatchProjects(previousRaw.dispatch_projects)};
         return {teamId,brand,...period,current,previous,syncStatus:'SUCCESS',syncedAt:currentRaw.syncedAt,cacheValidUntil:currentRaw.cacheValidUntil,cacheTtlSeconds:currentRaw.cacheTtlSeconds,updatedAt:new Date().toISOString()};

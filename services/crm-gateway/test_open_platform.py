@@ -652,6 +652,22 @@ class MetricsTest(unittest.TestCase):
         result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
         self.assertIn("项目分类直出名称", {row["name"] for row in result["dispatch_projects"]})
 
+    def test_project_range_reads_only_customers_from_selected_channels(self):
+        fixture = self.make_metrics()
+        metrics = next(fixture)
+        metrics.source._upsert("customers", [
+            {"customer_id": 100000000000000099, "channel_id": 20, "create_time": "2026-09-01 08:00:00", "update_time": "2026-09-01 08:00:00"},
+        ])
+        metrics.source._upsert("dispatches", [
+            {"dispatch_id": 200000000000000099, "customer_id": 100000000000000099, "create_time": "2026-09-03 09:00:00", "update_time": "2026-09-03 09:00:00"},
+        ])
+
+        selected = metrics.source.records_in_range_for_channels("dispatches", "2026-09-01", "2026-09-30", {"10"})
+        other = metrics.source.records_in_range_for_channels("dispatches", "2026-09-01", "2026-09-30", {"20"})
+
+        self.assertEqual({str(row["dispatch_id"]) for row in selected}, {"200000000000000001", "200000000000000002"})
+        self.assertEqual({str(row["dispatch_id"]) for row in other}, {"200000000000000099"})
+
     def test_historical_ledger_uses_customer_index_and_deduplicates_dispatches(self):
         with tempfile.TemporaryDirectory() as directory:
             mirror = CrmMirror(FakeClient({}), Path(directory) / "mirror.sqlite3")
