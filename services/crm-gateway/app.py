@@ -28,7 +28,9 @@ from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-_timing_logger = logging.getLogger("workbench.timing")
+# Uvicorn configures this logger at INFO and routes it to the container log.
+# A custom logger inherits Python's WARNING root level and silently drops timing events.
+_timing_logger = logging.getLogger("uvicorn.error")
 _request_id_context: ContextVar[str | None] = ContextVar("workbench_request_id", default=None)
 
 

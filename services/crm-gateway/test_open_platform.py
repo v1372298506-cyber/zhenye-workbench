@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app import Metrics
 from open_platform import OBJECT_PROPERTIES, OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
+from uvicorn.config import LOGGING_CONFIG
 
 
 class FakeClient:
@@ -71,6 +72,9 @@ class ResumeClient:
 
 
 class OpenPlatformProtocolTest(unittest.TestCase):
+    def test_timing_logger_uses_uvicorn_info_logger(self):
+        self.assertEqual(LOGGING_CONFIG["loggers"]["uvicorn.error"]["level"], "INFO")
+
     def test_sync_error_code_keeps_only_safe_diagnostics(self):
         self.assertEqual(safe_sync_error_code(OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")), "OPEN_PLATFORM_DATA_UNAVAILABLE")
         self.assertEqual(safe_sync_error_code(OpenPlatformError(403, "OPEN_PLATFORM_ACCESS_DENIED")), "OPEN_PLATFORM_ACCESS_DENIED")
