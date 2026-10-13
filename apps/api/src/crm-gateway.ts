@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { currentRequestId, recordCrmTiming } from './request-timing';
+import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 
@@ -102,7 +102,7 @@ export class CrmGatewayClient {
     const now=Date.now(),cached=this.cache.get(key);
     const operation=key.split(':',1)[0]||'crm';
     if(cached&&cached.expiresAt>now){recordCrmTiming(operation,'hit');return cached.value as T;}
-    const ongoing=this.inFlight.get(key);if(ongoing){recordCrmTiming(operation,'coalesced');return ongoing as Promise<T>;}
+    const ongoing=this.inFlight.get(key);if(ongoing){const startedAt=performance.now();recordCrmTiming(operation,'coalesced');try{return await ongoing as Promise<T>;}finally{recordCrmCoalescedWait(operation,performance.now()-startedAt);}}
     const startedAt=performance.now();
     const request=load().then((value)=>{const now=Date.now();this.cache.set(key,{value,expiresAt:now+ttlMs,cachedAt:new Date(now).toISOString()});recordCrmTiming(operation,'miss',performance.now()-startedAt);return value;},(error)=>{recordCrmTiming(operation,'miss',performance.now()-startedAt,true);throw error;}).finally(()=>this.inFlight.delete(key));
     this.inFlight.set(key,request);return request;

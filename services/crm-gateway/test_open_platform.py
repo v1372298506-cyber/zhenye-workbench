@@ -484,11 +484,11 @@ class MetricsTest(unittest.TestCase):
         metrics = next(fixture)
         # An older project and a second in-period dispatch for one customer
         # must not change this period's customer count or project attribution.
-        metrics.dispatches.update({
-            "200000000000000003":{"dispatch_id":"200000000000000003", "customer_id":"100000000000000001", "create_time":"2026-08-31 10:00:00"},
-            "200000000000000004":{"dispatch_id":"200000000000000004", "customer_id":"100000000000000001", "create_time":"2026-09-04 10:00:00"},
-        })
-        metrics.dispatch_items.extend([
+        metrics.source._upsert("dispatches", [
+            {"dispatch_id":"200000000000000003", "customer_id":"100000000000000001", "create_time":"2026-08-31 10:00:00"},
+            {"dispatch_id":"200000000000000004", "customer_id":"100000000000000001", "create_time":"2026-09-04 10:00:00"},
+        ])
+        metrics.source._upsert("dispatch_items", [
             {"item_id":"2", "dispatch_id":"200000000000000003", "data_name":"历史项目"},
             {"item_id":"3", "dispatch_id":"200000000000000004", "data_name":"重复派单项目"},
         ])
@@ -504,8 +504,7 @@ class MetricsTest(unittest.TestCase):
     def test_deep_dive_uses_data_name_even_when_data_type_is_zero(self):
         fixture = self.make_metrics()
         metrics = next(fixture)
-        metrics.dispatch_items[0]["data_id"] = 999
-        metrics.dispatch_items[0]["data_name"] = "项目分类直出名称"
+        metrics.source._upsert("dispatch_items", [{"item_id": 1, "dispatch_id": 200000000000000001, "customer_id": 100000000000000001, "data_id": 999, "data_name": "项目分类直出名称", "data_type": 0, "create_time": "2026-09-02 10:00:01"}])
         result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
         self.assertIn("项目分类直出名称", {row["name"] for row in result["dispatch_projects"]})
 

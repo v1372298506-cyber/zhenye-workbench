@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { NextFunction, Request, Response } from 'express';
 
-type CrmOperationTiming = { calls:number; cacheHits:number; coalesced:number; misses:number; failures:number; totalMs:number; maxMs:number };
+type CrmOperationTiming = { calls:number; cacheHits:number; coalesced:number; coalescedWaitMs:number; misses:number; failures:number; totalMs:number; maxMs:number };
 type RequestTimingContext = { requestId:string; crm:Map<string,CrmOperationTiming> };
 
 const requestTiming = new AsyncLocalStorage<RequestTimingContext>();
@@ -19,7 +19,7 @@ export const currentRequestId = () => requestTiming.getStore()?.requestId;
 export function recordCrmTiming(operation:string, cacheState:'hit'|'coalesced'|'miss', elapsedMs=0, failed=false) {
   const context = requestTiming.getStore();
   if (!context) return;
-  const current = context.crm.get(operation) ?? { calls:0, cacheHits:0, coalesced:0, misses:0, failures:0, totalMs:0, maxMs:0 };
+  const current = context.crm.get(operation) ?? { calls:0, cacheHits:0, coalesced:0, coalescedWaitMs:0, misses:0, failures:0, totalMs:0, maxMs:0 };
   current.calls += 1;
   if (cacheState === 'hit') current.cacheHits += 1;
   else if (cacheState === 'coalesced') current.coalesced += 1;
@@ -27,6 +27,14 @@ export function recordCrmTiming(operation:string, cacheState:'hit'|'coalesced'|'
   if (failed) current.failures += 1;
   current.totalMs += elapsedMs;
   current.maxMs = Math.max(current.maxMs, elapsedMs);
+  context.crm.set(operation, current);
+}
+
+export function recordCrmCoalescedWait(operation:string, elapsedMs:number) {
+  const context = requestTiming.getStore();
+  if (!context) return;
+  const current = context.crm.get(operation) ?? { calls:0, cacheHits:0, coalesced:0, coalescedWaitMs:0, misses:0, failures:0, totalMs:0, maxMs:0 };
+  current.coalescedWaitMs += elapsedMs;
   context.crm.set(operation, current);
 }
 
@@ -48,6 +56,7 @@ export function requestTimingMiddleware(req:Request, res:Response, next:NextFunc
       const crm = Object.fromEntries([...context.crm.entries()].map(([operation, timing]) => [operation, {
         ...timing,
         totalMs:Math.round(timing.totalMs * 10) / 10,
+        coalescedWaitMs:Math.round(timing.coalescedWaitMs * 10) / 10,
         maxMs:Math.round(timing.maxMs * 10) / 10,
       }]));
       console.info(JSON.stringify({

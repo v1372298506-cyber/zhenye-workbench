@@ -468,6 +468,13 @@ class CrmMirror:
                     if name not in current_columns:
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
             connection.execute("CREATE INDEX IF NOT EXISTS crm_record_kind_event_date ON crm_record(kind, event_date)")
+            # Project analysis looks up item rows by their owning dispatch/deal.
+            # Avoid decoding and scanning every recent item for each request.
+            # Keep these non-partial: lookup queries bind ``kind`` as a
+            # parameter, which prevents SQLite from proving a partial-index
+            # predicate at prepare time.
+            connection.execute("CREATE INDEX IF NOT EXISTS crm_record_dispatch_item_parent_v2 ON crm_record(kind, CASE WHEN json_valid(payload) THEN CAST(json_extract(payload, '$.dispatch_id') AS TEXT) END, event_date)")
+            connection.execute("CREATE INDEX IF NOT EXISTS crm_record_deal_item_parent_v2 ON crm_record(kind, CASE WHEN json_valid(payload) THEN CAST(json_extract(payload, '$.deal_id') AS TEXT) END, event_date)")
             connection.execute("CREATE INDEX IF NOT EXISTS crm_customer_index_active_channel ON crm_customer_index(del_flag, channel_id)")
             connection.execute("CREATE INDEX IF NOT EXISTS crm_customer_index_active_channel_created ON crm_customer_index(del_flag, channel_id, create_time)")
             connection.execute("CREATE INDEX IF NOT EXISTS crm_dispatch_ledger_customer_created ON crm_dispatch_ledger(customer_id, create_time)")
@@ -528,6 +535,43 @@ class CrmMirror:
         # Deleted business records remain in the compact cache solely so an
         # upsert can be audited/reversed.  They are never business inputs.
         return [row for row in values if kind not in BUSINESS_OBJECTS or not self._deleted(row)]
+
+    def records_in_range(self, kind: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
+        """Load only operating dispatch/deal records inside the selected period."""
+        if kind not in {"dispatches", "deals"}:
+            raise ValueError("unsupported range record kind")
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+        start = max(start_date, cutoff)
+        if start > end_date:
+            return []
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT payload FROM crm_record WHERE kind=? AND event_date BETWEEN ? AND ?",
+                (kind, start, end_date),
+            ).fetchall()
+        values = [json.loads(str(row["payload"])) for row in rows]
+        return [row for row in values if not self._deleted(row)]
+
+    def records_by_parent_ids(self, kind: str, parent_ids: set[str]) -> list[dict[str, Any]]:
+        """Load only dispatch/deal item records attached to the selected parents."""
+        parent_field = {"dispatch_items": "dispatch_id", "deal_items": "deal_id"}.get(kind)
+        if not parent_field:
+            raise ValueError("unsupported parent record kind")
+        ids = sorted({str(value) for value in parent_ids if str(value) not in {"", "None"}})
+        if not ids:
+            return []
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat()
+        results: list[dict[str, Any]] = []
+        with self._connection() as connection:
+            for offset in range(0, len(ids), 400):
+                batch = ids[offset:offset + 400]
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"SELECT payload FROM crm_record WHERE kind=? AND event_date>=? AND CASE WHEN json_valid(payload) THEN CAST(json_extract(payload, '$.{parent_field}') AS TEXT) END IN ({placeholders})",
+                    (kind, cutoff, *batch),
+                ).fetchall()
+                results.extend(json.loads(str(row["payload"])) for row in rows)
+        return [row for row in results if not self._deleted(row)]
 
     @staticmethod
     def _deleted(row: dict[str, Any]) -> bool:
@@ -725,14 +769,21 @@ class CrmMirror:
             return {}
         results: dict[str, dict[str, Any]] = {}
         ids = sorted(record_ids)
+        cutoff = (beijing_now().date() - timedelta(days=self.client.settings.priority_days - 1)).isoformat() if kind in BUSINESS_OBJECTS else None
         with self._connection() as connection:
             for offset in range(0, len(ids), 500):
                 batch = ids[offset:offset + 500]
                 placeholders = ",".join("?" for _ in batch)
-                rows = connection.execute(
-                    f"SELECT record_id,payload FROM crm_record WHERE kind=? AND record_id IN ({placeholders})",
-                    (kind, *batch),
-                ).fetchall()
+                if cutoff:
+                    rows = connection.execute(
+                        f"SELECT record_id,payload FROM crm_record WHERE kind=? AND event_date>=? AND record_id IN ({placeholders})",
+                        (kind, cutoff, *batch),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        f"SELECT record_id,payload FROM crm_record WHERE kind=? AND record_id IN ({placeholders})",
+                        (kind, *batch),
+                    ).fetchall()
                 for row in rows:
                     results[str(row["record_id"])] = json.loads(str(row["payload"]))
         return results

@@ -395,8 +395,10 @@ class Metrics:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
-        candidate_dispatches = [row for row in self.dispatches.values() if in_range(row.get("create_time"), start, end)]
-        candidate_deals = [row for row in self.deals.values() if in_range(row.get("create_time"), start, end)]
+        # Use the mirror's indexed event-date range instead of deserializing all
+        # recent records and filtering them in Python for every deep-dive call.
+        candidate_dispatches = self.source.records_in_range("dispatches", start, end)
+        candidate_deals = self.source.records_in_range("deals", start, end)
         candidates = {str(row.get("customer_id")) for row in candidate_dispatches}
         candidates.update(str(row.get("customer_id")) for row in candidate_deals)
         scoped_ids, customers = self._scoped_customer_ids(channels, candidates)
@@ -404,14 +406,20 @@ class Metrics:
         by_customer: dict[str, dict[str, Any]] = {}
         for row in sorted(dispatches, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("dispatch_id")))):
             by_customer.setdefault(str(row.get("customer_id")), row)
+        selected_dispatch_ids = {str(row.get("dispatch_id")) for row in by_customer.values()}
         items_by_dispatch: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for item in self.dispatch_items:
+        for item in self.source.records_by_parent_ids("dispatch_items", selected_dispatch_ids):
             items_by_dispatch[str(item.get("dispatch_id"))].append(item)
         first_project: dict[str, str] = {}
         for customer_id, dispatch in by_customer.items():
             items = sorted(items_by_dispatch.get(str(dispatch.get("dispatch_id")), []), key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("item_id"))))
             first_project[customer_id] = self._project_name(items[0]) if items else "未标记项目"
         valid_deals = [row for row in candidate_deals if str(row.get("customer_id")) in scoped_ids and self._valid_deal(row)]
+        valid_deal_ids = {str(row.get("deal_id")) for row in valid_deals}
+        linked_dispatch_ids = {str(row.get("dispatch_id")) for row in valid_deals if row.get("dispatch_id") is not None}
+        dispatch_by_id = {str(row.get("dispatch_id")): row for row in candidate_dispatches}
+        missing_dispatch_ids = linked_dispatch_ids - dispatch_by_id.keys()
+        dispatch_by_id.update(self.source.records_by_ids("dispatches", missing_dispatch_ids))
         deals_by_customer: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for deal in valid_deals:
             deals_by_customer[str(deal.get("customer_id"))].append(deal)
@@ -433,11 +441,11 @@ class Metrics:
         dispatch_projects = [{"name": row["name"], "dispatch_customers": row["dispatch_customers"], "share": round(row["dispatch_customers"] / total_dispatch * 100, 2) if total_dispatch else 0, "deal_customers": len(row["deal_customers"]), "deal_orders": len(row["deal_orders"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in project_summary.values()]
         dispatch_projects.sort(key=lambda row: (-row["dispatch_customers"], row["name"]))
         items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for item in self.deal_items:
+        for item in self.source.records_by_parent_ids("deal_items", valid_deal_ids):
             items_by_deal[str(item.get("deal_id"))].append(item)
         deal_summary: dict[str, dict[str, Any]] = {}
         for deal in valid_deals:
-            cycle = self._cycle(self.dispatches.get(str(deal.get("dispatch_id"))), deal)
+            cycle = self._cycle(dispatch_by_id.get(str(deal.get("dispatch_id"))), deal)
             for item in items_by_deal.get(str(deal.get("deal_id")), []):
                 name = self._project_name(item)
                 row = deal_summary.setdefault(name, {"name": name, "deal_orders": set(), "deal_customers": set(), "gmv": 0.0, "cycles": []})
