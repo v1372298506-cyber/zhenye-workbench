@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -26,6 +27,9 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+
+_timing_logger = logging.getLogger("uvicorn.error")
 
 
 class OpenPlatformError(RuntimeError):
@@ -397,11 +401,16 @@ class CrmMirror:
         self.client = client
         self.path = Path(path or os.environ.get("OPEN_PLATFORM_MIRROR_PATH", "/app/data/open_platform.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        # Background object synchronization can last minutes. Keep its
+        # serialization lock separate from the cache lock used by interactive
+        # OA headline requests so a cache lookup never waits for a full sync.
+        self._sync_lock = threading.RLock()
+        self._oa_summary_lock = threading.RLock()
         # Provider-owned OA summaries are independent from the rolling object
-        # mirror.  Keep a short in-process cache so one dashboard refresh does
-        # not fan out into many identical provider aggregate requests.
+        # mirror. Keep a short in-process cache and merge concurrent cold
+        # reads for the same scope into one provider aggregate request.
         self._oa_summary_cache: dict[tuple[str, str, tuple[str, ...]], tuple[float, dict[str, Any]]] = {}
+        self._oa_summary_inflight: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
         with self._connection() as connection:
             connection.executescript(
                 """
@@ -618,7 +627,13 @@ class CrmMirror:
             ).fetchall()
         return {str(row["customer_id"]): dict(row) for row in rows}
 
-    def oa_metric_summary(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, Any] | None:
+    def oa_metric_summary(
+        self,
+        channel_ids: set[str],
+        start_date: str,
+        end_date: str,
+        request_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Return an OA-owned headline snapshot, or ``None`` when not enabled.
 
         The endpoint is optional while the provider rolls it out.  Once a path
@@ -629,18 +644,87 @@ class CrmMirror:
             return None
         key = (start_date, end_date, tuple(sorted(channel_ids)))
         now = time.monotonic()
-        with self._lock:
+        started_at = time.perf_counter()
+        cache_state = "miss"
+        outcome = "ok"
+        flight: dict[str, Any] | None = None
+        owner = False
+        with self._oa_summary_lock:
             cached = self._oa_summary_cache.get(key)
             if cached and cached[0] > now:
-                return dict(cached[1])
-        result = self.client.oa_channel_summary(start_date, end_date, list(key[2]))
-        if result is None:
-            return None
-        with self._lock:
-            self._oa_summary_cache[key] = (now + self.client.settings.oa_summary_cache_seconds, dict(result))
-        return result
+                cache_state = "hit"
+                result = dict(cached[1])
+                flight = None
+            else:
+                flight = self._oa_summary_inflight.get(key)
+                if flight is None:
+                    flight = {"event": threading.Event(), "result": None, "error": None}
+                    self._oa_summary_inflight[key] = flight
+                    owner = True
+                else:
+                    cache_state = "joined"
+        try:
+            if cache_state == "hit":
+                return result
+            if not owner:
+                assert flight is not None
+                flight["event"].wait()
+                if flight["error"] is not None:
+                    raise flight["error"]
+                value = flight["result"]
+                return dict(value) if value is not None else None
 
-    def metric_summary(self, channel_ids: set[str], start_date: str, end_date: str) -> dict[str, Any]:
+            assert flight is not None
+            value = self.client.oa_channel_summary(start_date, end_date, list(key[2]))
+            if value is not None:
+                with self._oa_summary_lock:
+                    self._oa_summary_cache[key] = (
+                        time.monotonic() + self.client.settings.oa_summary_cache_seconds,
+                        dict(value),
+                    )
+            flight["result"] = dict(value) if value is not None else None
+            return value
+        except OpenPlatformError as error:
+            outcome = safe_sync_error_code(error)
+            if owner and flight is not None:
+                flight["error"] = error
+            raise
+        except Exception:
+            outcome = "SUMMARY_FAILED"
+            if owner and flight is not None:
+                flight["error"] = OpenPlatformError(503, "OPEN_PLATFORM_REQUEST_FAILED")
+            raise
+        finally:
+            if owner and flight is not None:
+                with self._oa_summary_lock:
+                    self._oa_summary_inflight.pop(key, None)
+                    flight["event"].set()
+            try:
+                range_days = (date.fromisoformat(end_date) - date.fromisoformat(start_date)).days + 1
+            except ValueError:
+                range_days = None
+            event = {
+                "event": "crm_gateway_oa_summary_timing",
+                "cacheState": cache_state,
+                "channelCount": len(key[2]),
+                "rangeDays": range_days,
+                "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
+                "outcome": outcome,
+            }
+            try:
+                if request_id:
+                    event["requestId"] = str(uuid.UUID(request_id))
+            except (ValueError, AttributeError):
+                pass
+            _timing_logger.info(json.dumps(event, separators=(",", ":")))
+
+    def metric_summary(
+        self,
+        channel_ids: set[str],
+        start_date: str,
+        end_date: str,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
         """Calculate dashboard counters from compact SQL indexes.
 
         A dashboard request must never deserialize every recent CRM record.
@@ -663,7 +747,7 @@ class CrmMirror:
         # counters.  The latter are still needed for orders, organizations and
         # project views, but the four headline figures below must come from OA
         # when it explicitly provides them.
-        oa_summary = self.oa_metric_summary(channel_ids, start_date, end_date)
+        oa_summary = self.oa_metric_summary(channel_ids, start_date, end_date, request_id)
         with self._connection() as connection:
             customers = connection.execute(
                 f"""
@@ -1042,6 +1126,7 @@ class CrmMirror:
         low: str,
         high: str,
         persist_modes: tuple[str, ...] = ("operational",),
+        stats: dict[str, int] | None = None,
     ) -> int:
         """Persist every page before advancing its provider cursor.
 
@@ -1060,6 +1145,9 @@ class CrmMirror:
             rows, next_after = self.client.search_page(endpoint, after, filters=filters, properties=properties)
             self._persist(kind, rows, persist_modes)
             count += len(rows)
+            if stats is not None:
+                stats["pageCount"] += 1
+                stats["fetchedRows"] += len(rows)
             if not next_after:
                 if cursor_key:
                     self.delete_meta(cursor_key)
@@ -1103,6 +1191,8 @@ class CrmMirror:
         update: bool = False,
         checkpoint_namespace: str | None = None,
         persist_modes: tuple[str, ...] = ("operational",),
+        sync_run_id: str | None = None,
+        sync_phase: str = "manual",
     ) -> int:
         if kind not in OBJECTS:
             raise ValueError("unknown CRM object")
@@ -1110,32 +1200,70 @@ class CrmMirror:
         # The Open Platform defaults to hiding deleted rows.  Asking for both
         # states is mandatory for an upsert-based cache; otherwise a deletion
         # is indistinguishable from "nothing changed" forever.
-        deletion_filter = {"field": "del_flag", "op": "in", "values": [0, 1]}
-        if time_field is None:
-            return self._sync_page_window(kind, endpoint, [deletion_filter], OBJECT_PROPERTIES[kind], checkpoint_namespace, "all", "all", "all", persist_modes)
-        if not start_date or not end_date:
-            raise ValueError("business object sync requires a date range")
-        count = 0
-        field = "update_time" if update else time_field
-        for low, high in day_windows(start_date, end_date):
-            if field in {"create_time", "update_time"}:
-                value, high_value = f"{low} 00:00:00", f"{high} 23:59:59"
-            else:
-                value, high_value = low, high
-            count += self._sync_page_window(
-                kind,
-                endpoint,
-                [{"field": field, "op": "between", "value": value, "high_value": high_value}, deletion_filter],
-                OBJECT_PROPERTIES[kind],
-                checkpoint_namespace,
-                field,
-                low,
-                high,
-                persist_modes,
-            )
-        return count
+        run_id = uuid.uuid4().hex
+        if sync_run_id:
+            try:
+                run_id = uuid.UUID(sync_run_id).hex
+            except (ValueError, AttributeError):
+                pass
+        phase = sync_phase if sync_phase in {"bootstrap", "customer_index", "history", "incremental", "manual"} else "other"
+        mode = "dictionary" if time_field is None else ("update_time" if update else str(time_field))
+        stats = {"pageCount": 0, "fetchedRows": 0}
+        started_at = time.perf_counter()
+        outcome = "ok"
+        try:
+            # The Open Platform defaults to hiding deleted rows.  Asking for
+            # both states is mandatory for an upsert-based cache; otherwise a
+            # deletion is indistinguishable from "nothing changed" forever.
+            deletion_filter = {"field": "del_flag", "op": "in", "values": [0, 1]}
+            if time_field is None:
+                return self._sync_page_window(
+                    kind, endpoint, [deletion_filter], OBJECT_PROPERTIES[kind],
+                    checkpoint_namespace, "all", "all", "all", persist_modes, stats,
+                )
+            if not start_date or not end_date:
+                raise ValueError("business object sync requires a date range")
+            count = 0
+            field = "update_time" if update else time_field
+            for low, high in day_windows(start_date, end_date):
+                if field in {"create_time", "update_time"}:
+                    value, high_value = f"{low} 00:00:00", f"{high} 23:59:59"
+                else:
+                    value, high_value = low, high
+                count += self._sync_page_window(
+                    kind,
+                    endpoint,
+                    [{"field": field, "op": "between", "value": value, "high_value": high_value}, deletion_filter],
+                    OBJECT_PROPERTIES[kind],
+                    checkpoint_namespace,
+                    field,
+                    low,
+                    high,
+                    persist_modes,
+                    stats,
+                )
+            return count
+        except OpenPlatformError as error:
+            outcome = safe_sync_error_code(error)
+            raise
+        except Exception:
+            outcome = "SYNC_FAILED"
+            raise
+        finally:
+            _timing_logger.info(json.dumps({
+                "event": "crm_gateway_sync_object_timing",
+                "runId": run_id,
+                "syncId": uuid.uuid4().hex,
+                "phase": phase,
+                "object": kind,
+                "mode": mode,
+                "pageCount": stats["pageCount"],
+                "fetchedRows": stats["fetchedRows"],
+                "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
+                "outcome": outcome,
+            }, separators=(",", ":")))
 
-    def bootstrap(self, end_date: str | None = None) -> dict[str, int]:
+    def bootstrap(self, end_date: str | None = None, sync_run_id: str | None = None) -> dict[str, int]:
         """Fill dictionary data and the current operating window.
 
         This phase intentionally does not import old dispatch/deal rows.  A
@@ -1147,7 +1275,8 @@ class CrmMirror:
         if date.fromisoformat(start) > date.fromisoformat(end):
             raise ValueError("bootstrap start is after end")
         priority_start = max(date.fromisoformat(start), date.fromisoformat(end) - timedelta(days=self.client.settings.priority_days - 1))
-        with self._lock:
+        run_id = sync_run_id or uuid.uuid4().hex
+        with self._sync_lock:
             self.set_meta("bootstrap_status", "RUNNING")
             self.set_meta("sync_phase", "PRIORITY_WINDOW")
             self.delete_meta("last_sync_error")
@@ -1155,7 +1284,7 @@ class CrmMirror:
             try:
                 for kind in ("channels", "channel_types", "projects", "project_types", "organizations", "organization_types", "employees", "departments"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v3:metadata")
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace="priority-v3:metadata", sync_run_id=run_id, sync_phase="bootstrap")
                 if self._has_usable_operating_window(priority_start.isoformat(), end):
                     self.set_meta("operating_cache_status", "REUSED")
                     self.set_meta("project_deal_items_status", "PENDING")
@@ -1163,7 +1292,7 @@ class CrmMirror:
                     for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                         self.set_meta("sync_current_object", kind)
                         modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
-                        totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v3:business", persist_modes=modes)
+                        totals[kind] = self.sync_object(kind, priority_start.isoformat(), end, checkpoint_namespace="priority-v3:business", persist_modes=modes, sync_run_id=run_id, sync_phase="bootstrap")
                     self.set_meta("operating_cache_status", "REBUILT")
                 self.set_meta("coverage_start", priority_start.isoformat())
                 self.set_meta("coverage_end", end)
@@ -1186,18 +1315,19 @@ class CrmMirror:
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
-    def sync_customer_index(self, end_date: str | None = None) -> dict[str, int]:
+    def sync_customer_index(self, end_date: str | None = None, sync_run_id: str | None = None) -> dict[str, int]:
         """Build the durable customer-to-channel index without raw customer rows."""
         end = end_date or beijing_now().date().isoformat()
         start = self.client.settings.bootstrap_start
         if date.fromisoformat(start) > date.fromisoformat(end):
             raise ValueError("customer index start is after end")
-        with self._lock:
+        run_id = sync_run_id or uuid.uuid4().hex
+        with self._sync_lock:
             self.set_meta("customer_index_status", "RUNNING")
             self.set_meta("sync_phase", "CUSTOMER_INDEX")
             self.set_meta("sync_current_object", "customers")
             try:
-                count = self.sync_object("customers", start, end, checkpoint_namespace="customer-index", persist_modes=("customer-index",))
+                count = self.sync_object("customers", start, end, checkpoint_namespace="customer-index", persist_modes=("customer-index",), sync_run_id=run_id, sync_phase="customer_index")
                 self.set_meta("customer_index_coverage_start", start)
                 self.set_meta("customer_index_coverage_end", end)
                 self.set_meta("customer_index_status", "COMPLETE")
@@ -1216,7 +1346,7 @@ class CrmMirror:
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
-    def sync_history(self, end_date: str | None = None) -> dict[str, int]:
+    def sync_history(self, end_date: str | None = None, sync_run_id: str | None = None) -> dict[str, int]:
         """Advance one compact historical ledger window.
 
         Historical dispatch value only needs a dispatch/deal ledger.  This
@@ -1255,13 +1385,14 @@ class CrmMirror:
             return {"dispatches": 0, "deals": 0}
         window_end = min(history_end, cursor + timedelta(days=self.client.settings.history_step_days - 1))
         totals = {"dispatches": 0, "deals": 0}
-        with self._lock:
+        run_id = sync_run_id or uuid.uuid4().hex
+        with self._sync_lock:
             self.set_meta("history_status", "RUNNING")
             try:
                 namespace = f"history-ledger:{cursor.isoformat()}:{window_end.isoformat()}"
                 for kind in ("dispatches", "deals"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, cursor.isoformat(), window_end.isoformat(), checkpoint_namespace=namespace, persist_modes=("history-ledger",))
+                    totals[kind] = self.sync_object(kind, cursor.isoformat(), window_end.isoformat(), checkpoint_namespace=namespace, persist_modes=("history-ledger",), sync_run_id=run_id, sync_phase="history")
                 next_date = window_end + timedelta(days=1)
                 self.set_meta("history_next_date", next_date.isoformat())
                 self.set_meta("history_coverage_start", start.isoformat())
@@ -1287,7 +1418,7 @@ class CrmMirror:
                 self.set_meta("last_sync_failed_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 raise
 
-    def sync_incremental(self) -> dict[str, int]:
+    def sync_incremental(self, sync_run_id: str | None = None) -> dict[str, int]:
         """Refresh changed rows with a small overlap, using provider server time semantics."""
         if self.meta("bootstrap_status") != "COMPLETE":
             raise MirrorSyncing(self._sync_wait_reason())
@@ -1299,16 +1430,17 @@ class CrmMirror:
             start = now.date() - timedelta(days=1)
         start = min(start, now.date())
         totals = {kind: 0 for kind in OBJECTS}
-        with self._lock:
+        run_id = sync_run_id or uuid.uuid4().hex
+        with self._sync_lock:
             namespace = f"incremental:{previous or start.isoformat()}"
             try:
                 for kind in ("channels", "channel_types", "projects", "project_types", "organizations", "organization_types", "employees", "departments"):
                     self.set_meta("sync_current_object", kind)
-                    totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace)
+                    totals[kind] = self.sync_object(kind, checkpoint_namespace=namespace, sync_run_id=run_id, sync_phase="incremental")
                 for kind in ("customers", "dispatches", "dispatch_items", "deals", "deal_items"):
                     self.set_meta("sync_current_object", kind)
                     modes = ("operational", "history-ledger") if kind in {"dispatches", "deals"} else ("operational",)
-                    totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace, persist_modes=modes)
+                    totals[kind] = self.sync_object(kind, start.isoformat(), now.date().isoformat(), update=True, checkpoint_namespace=namespace, persist_modes=modes, sync_run_id=run_id, sync_phase="incremental")
                 # Since Open Platform v3, deletion updates now advance
                 # update_time.  The remaining non-incremental case is a
                 # customer merge: it can attach old dispatch records without
@@ -1322,7 +1454,7 @@ class CrmMirror:
                     for kind in ("dispatches", "dispatch_items"):
                         self.set_meta("sync_current_object", kind)
                         modes = ("operational", "history-ledger") if kind == "dispatches" else ("operational",)
-                        totals[kind] += self.sync_object(kind, rescan_start, rescan_date, checkpoint_namespace=rescan_namespace, persist_modes=modes)
+                        totals[kind] += self.sync_object(kind, rescan_start, rescan_date, checkpoint_namespace=rescan_namespace, persist_modes=modes, sync_run_id=run_id, sync_phase="incremental")
                     self.set_meta("last_dispatch_merge_rescan_date", rescan_date)
                 # Older operating-cache items were fetched before v3 exposed
                 # data_name.  Backfill the same bounded window once so a
@@ -1332,7 +1464,7 @@ class CrmMirror:
                     backfill_namespace = f"project-label-backfill:{PROJECT_LABEL_BACKFILL_VERSION}"
                     for kind in ("dispatch_items", "deal_items"):
                         self.set_meta("sync_current_object", kind)
-                        totals[kind] += self.sync_object(kind, backfill_start, rescan_date, checkpoint_namespace=backfill_namespace)
+                        totals[kind] += self.sync_object(kind, backfill_start, rescan_date, checkpoint_namespace=backfill_namespace, sync_run_id=run_id, sync_phase="incremental")
                     self.set_meta("project_label_backfill_version", PROJECT_LABEL_BACKFILL_VERSION)
                 self.set_meta("last_incremental_sync", self._sync_watermark(now))
                 self.set_meta("last_incremental_checked_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))

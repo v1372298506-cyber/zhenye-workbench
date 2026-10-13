@@ -63,8 +63,6 @@ async def request_timing_middleware(request, call_next):
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "dispatch_organizations", "deal_customers", "deal_organizations", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
 REFRESH_SECONDS = max(60, int(os.environ.get("OPEN_PLATFORM_REFRESH_SECONDS", "300")))
-_refresh_lock = threading.Lock()
-_refreshing = False
 _sync_worker_stop = threading.Event()
 _sync_worker: threading.Thread | None = None
 
@@ -366,11 +364,18 @@ class Metrics:
     def _valid_deal(row: dict[str, Any]) -> bool:
         return int(row.get("deal_status") or 0) != 2 and int(row.get("transaction_type") or 0) != 0
 
-    def summary(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+    def summary(
+        self,
+        start: str,
+        end: str,
+        brand: str,
+        employee_ids: list[str],
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return self._empty(warning)
-        return self.source.metric_summary(channels, start, end)
+        return self.source.metric_summary(channels, start, end, request_id)
 
     def historical_summary(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
@@ -522,47 +527,22 @@ class Metrics:
         return values
 
 
-def _maybe_refresh(source: CrmMirror) -> None:
-    global _refreshing
-    age = source.incremental_age_seconds()
-    stale = age is None or age >= REFRESH_SECONDS
-    if not stale:
-        return
-    with _refresh_lock:
-        if _refreshing:
-            return
-        _refreshing = True
-
-    def refresh() -> None:
-        global _refreshing
-        try:
-            source.sync_incremental()
-        except OpenPlatformError as error:
-            source.set_meta("last_sync_error", safe_sync_error_code(error))
-        except Exception:
-            source.set_meta("last_sync_error", "OPEN_PLATFORM_REFRESH_FAILED")
-        finally:
-            with _refresh_lock:
-                _refreshing = False
-
-    threading.Thread(target=refresh, name="crm-open-platform-refresh", daemon=True).start()
-
-
-def _background_sync_cycle(source: CrmMirror) -> bool:
+def _background_sync_cycle(source: CrmMirror, sync_run_id: str | None = None) -> bool:
     """Give current data priority, then advance one bounded history step."""
+    run_id = sync_run_id or uuid.uuid4().hex
     if source.meta("bootstrap_status") != "COMPLETE":
-        source.bootstrap()
+        source.bootstrap(sync_run_id=run_id)
         return True
     if source.meta("customer_index_status") != "COMPLETE":
-        source.sync_customer_index()
+        source.sync_customer_index(sync_run_id=run_id)
         # Current events may have changed while the index was catching up.
-        source.sync_incremental()
+        source.sync_incremental(sync_run_id=run_id)
         return True
     if source.incremental_age_seconds() is None or source.incremental_age_seconds() >= REFRESH_SECONDS:
-        source.sync_incremental()
+        source.sync_incremental(sync_run_id=run_id)
         return True
     if source.meta("history_status") != "COMPLETE":
-        source.sync_history()
+        source.sync_history(sync_run_id=run_id)
         return True
     return False
 
@@ -575,9 +555,10 @@ def _sync_worker_loop() -> None:
         started_at = time.perf_counter()
         outcome = "ok"
         did_work = False
+        sync_run_id = uuid.uuid4().hex
         try:
             source = mirror()
-            did_work = _background_sync_cycle(source)
+            did_work = _background_sync_cycle(source, sync_run_id)
             # Schema additions to the compact ledger are recovered in bounded
             # local batches.  This uses no upstream request and never blocks a
             # dashboard HTTP response behind a full raw-cache scan.
@@ -599,6 +580,7 @@ def _sync_worker_loop() -> None:
         if did_work or outcome != "ok":
             _timing_logger.info(json.dumps({
                 "event": "crm_gateway_sync_timing",
+                "runId": sync_run_id,
                 "outcome": outcome,
                 "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
             }, separators=(",", ":")))
@@ -623,7 +605,9 @@ def stop_sync_worker() -> None:
 def data(start_date: str | None = None) -> Metrics:
     source = mirror()
     source.require_ready(start_date)
-    _maybe_refresh(source)
+    # HTTP requests never start a competing object-mirror scan. Most values
+    # come from local ledgers; a configured OA-authoritative headline may make
+    # its own coalesced provider request on a cold summary-cache key.
     return Metrics(source)
 
 
@@ -681,7 +665,7 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
     if any(not employee_id.isdigit() for employee_id in employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
+        return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids, _request_id_context.get())]}
     except Exception as error:
         raise to_http(error)
 

@@ -1,11 +1,14 @@
 import hashlib
 import json
 import tempfile
+import threading
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
-from app import Metrics
+from app import Metrics, data
 from open_platform import OBJECT_PROPERTIES, OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
 from uvicorn.config import LOGGING_CONFIG
 
@@ -145,7 +148,148 @@ class OpenPlatformProtocolTest(unittest.TestCase):
         self.assertEqual(day_windows("2026-09-01", "2026-10-01"), [("2026-09-01", "2026-09-30"), ("2026-10-01", "2026-10-01")])
 
 
+class AppSyncIsolationTest(unittest.TestCase):
+    def test_metric_read_does_not_start_an_upstream_incremental_sync(self):
+        class ReadyMirror:
+            def __init__(self):
+                self.sync_calls = 0
+                self.ready_calls = []
+
+            def require_ready(self, start_date=None):
+                self.ready_calls.append(start_date)
+
+            def sync_incremental(self):
+                self.sync_calls += 1
+
+        source = ReadyMirror()
+        with patch("app.mirror", return_value=source), patch("app.Metrics", return_value="local-metrics"):
+            self.assertEqual(data("2026-10-01"), "local-metrics")
+        self.assertEqual(source.ready_calls, ["2026-10-01"])
+        self.assertEqual(source.sync_calls, 0)
+
+
 class MirrorTest(unittest.TestCase):
+    def test_oa_summary_cache_reads_do_not_wait_for_object_sync_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(OaSummaryClient(), Path(directory) / "mirror.sqlite3")
+            expected = mirror.oa_metric_summary({"10"}, "2026-10-01", "2026-10-09")
+            sync_locked = threading.Event()
+            release_sync = threading.Event()
+            result = []
+
+            def hold_sync_lock():
+                with mirror._sync_lock:
+                    sync_locked.set()
+                    release_sync.wait(2)
+
+            holder = threading.Thread(target=hold_sync_lock)
+            holder.start()
+            self.assertTrue(sync_locked.wait(1))
+            reader = threading.Thread(target=lambda: result.append(mirror.oa_metric_summary({"10"}, "2026-10-01", "2026-10-09")))
+            reader.start()
+            reader.join(0.5)
+            completed_before_sync_release = not reader.is_alive()
+            release_sync.set()
+            holder.join(2)
+            reader.join(2)
+
+        self.assertTrue(completed_before_sync_release)
+        self.assertFalse(holder.is_alive())
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(result, [expected])
+
+    def test_concurrent_oa_summary_requests_share_one_upstream_call(self):
+        class BlockingOaClient(OaSummaryClient):
+            def __init__(self):
+                super().__init__()
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def oa_channel_summary(self, start_date, end_date, channel_ids):
+                self.calls.append((start_date, end_date, channel_ids))
+                self.started.set()
+                self.release.wait(2)
+                return {
+                    "total_customers": 21,
+                    "valid_customers": 20,
+                    "dispatch_customers": 15,
+                    "deal_amount": 12345.6,
+                    "data_as_of": "2026-10-09T22:18:39+08:00",
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            client = BlockingOaClient()
+            mirror = CrmMirror(client, Path(directory) / "mirror.sqlite3")
+            results = []
+            with self.assertLogs("uvicorn.error", level="INFO") as captured:
+                first = threading.Thread(target=lambda: results.append(mirror.oa_metric_summary({"10"}, "2026-10-01", "2026-10-09", "00000000-0000-4000-8000-000000000001")))
+                second = threading.Thread(target=lambda: results.append(mirror.oa_metric_summary({"10"}, "2026-10-01", "2026-10-09", "00000000-0000-4000-8000-000000000002")))
+                first.start()
+                self.assertTrue(client.started.wait(1))
+                second.start()
+                time.sleep(0.03)
+                client.release.set()
+                first.join(2)
+                second.join(2)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["dispatch_customers"], 15)
+        self.assertEqual(results[1]["dispatch_customers"], 15)
+        events = [json.loads(record.getMessage()) for record in captured.records if "crm_gateway_oa_summary_timing" in record.getMessage()]
+        self.assertEqual(len(events), 2)
+        self.assertEqual({event["cacheState"] for event in events}, {"miss", "joined"})
+        self.assertTrue(all(event["channelCount"] == 1 for event in events))
+        self.assertTrue(all(event["rangeDays"] == 9 for event in events))
+        self.assertEqual({event["requestId"] for event in events}, {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"})
+        self.assertTrue(all("channel_ids" not in json.dumps(event) for event in events))
+
+    def test_object_sync_timing_logs_page_and_row_counts_without_provider_data(self):
+        class TwoPageClient(CapturingMirrorClient):
+            def search_page(self, object_name, after="0", filters=None, properties=None):
+                self.calls.append({"object": object_name, "after": after})
+                if after == "0":
+                    return [{"channel_id": 101}], "page-two"
+                return [{"channel_id": 202}], None
+
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(TwoPageClient(), Path(directory) / "mirror.sqlite3")
+            with self.assertLogs("uvicorn.error", level="INFO") as captured:
+                count = mirror.sync_object("channels", sync_phase="incremental")
+
+        self.assertEqual(count, 2)
+        event = json.loads(next(record.getMessage() for record in captured.records if "crm_gateway_sync_object_timing" in record.getMessage()))
+        self.assertEqual(event["event"], "crm_gateway_sync_object_timing")
+        self.assertEqual(event["phase"], "incremental")
+        self.assertEqual(event["object"], "channels")
+        self.assertEqual(event["mode"], "dictionary")
+        self.assertEqual(event["pageCount"], 2)
+        self.assertEqual(event["fetchedRows"], 2)
+        self.assertEqual(event["outcome"], "ok")
+        self.assertNotIn("channel_id", event)
+        self.assertNotIn("page-two", json.dumps(event))
+
+    def test_object_sync_timing_retains_partial_counts_on_safe_failure(self):
+        class FailingSecondPageClient(CapturingMirrorClient):
+            def search_page(self, object_name, after="0", filters=None, properties=None):
+                if after == "0":
+                    return [{"channel_id": 101}], "page-two"
+                raise OpenPlatformError(429, "provider body must not be logged")
+
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = CrmMirror(FailingSecondPageClient(), Path(directory) / "mirror.sqlite3")
+            with self.assertLogs("uvicorn.error", level="INFO") as captured:
+                with self.assertRaises(OpenPlatformError):
+                    mirror.sync_object("channels", sync_phase="incremental")
+
+        event = json.loads(next(record.getMessage() for record in captured.records if "crm_gateway_sync_object_timing" in record.getMessage()))
+        self.assertEqual(event["pageCount"], 1)
+        self.assertEqual(event["fetchedRows"], 1)
+        self.assertEqual(event["outcome"], "OPEN_PLATFORM_HTTP_429")
+        self.assertNotIn("provider body", json.dumps(event))
+
     def test_mirror_preserves_64_bit_record_ids_and_newer_updates(self):
         with tempfile.TemporaryDirectory() as directory:
             mirror = CrmMirror(FakeClient({}), Path(directory) / "mirror.sqlite3")
