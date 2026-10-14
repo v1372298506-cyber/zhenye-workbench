@@ -14,6 +14,7 @@ export function CrmDataStatus({data,compact=false}:{data?:CrmState;compact?:bool
   let label=data.metricSource==='OA_CHANNEL_SUMMARY'?'OA 同口径已同步':'CRM 已同步';
   let detail=`数据更新时间 ${at}；${cache}。`;
   if(data.metricSource==='OA_CHANNEL_SUMMARY') detail=`OA 数据截至 ${data.dataAsOf?dayjs(data.dataAsOf).format('M月D日 HH:mm:ss'):at}；${cache}。`;
+  if(data.metricSource==='OPEN_PLATFORM_QUERY'){label='开放平台已查询';detail=`数据截至 ${data.dataAsOf?dayjs(data.dataAsOf).format('M月D日 HH:mm:ss'):at}；按当前范围查询。`;}
   if (data.syncStatus === 'STALE') {
     color='gold'; label='CRM 待确认';
     detail=`${data.warning ?? 'CRM 暂时不可用'}。${data.cacheValidUntil ? `当前仅显示 ${at} 的最近可用数据` : '当前不展示 CRM 数值'}，不会用 0 代替。`;

@@ -13,6 +13,7 @@ import json
 import sys
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
+from direct_query import direct_queries_enabled
 
 
 def main() -> int:
@@ -25,6 +26,8 @@ def main() -> int:
     args = parser.parse_args()
     if sum(bool(value) for value in (args.bootstrap, args.customer_index, args.history, args.incremental)) != 1:
         parser.error("choose exactly one of --bootstrap, --customer-index, --history or --incremental")
+    if direct_queries_enabled():
+        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
     mirror = CrmMirror(OpenPlatformClient())
     if args.bootstrap:
         totals = mirror.bootstrap(args.end_date)

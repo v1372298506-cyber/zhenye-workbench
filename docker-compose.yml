@@ -35,6 +35,7 @@ services:
       CRM_GATEWAY_URL: ${CRM_GATEWAY_URL:-}
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN:-}
       CRM_GATEWAY_TIMEOUT_MS: ${CRM_GATEWAY_TIMEOUT_MS:-8000}
+      CRM_GATEWAY_READ_MODE: ${OPEN_PLATFORM_READ_MODE:-direct}
       DATA_FILE: /app/data/workbench.json
       AUTH_MODE: ${AUTH_MODE:-local}
       SESSION_SECRET: ${SESSION_SECRET}
@@ -78,6 +79,11 @@ services:
     restart: unless-stopped
     environment:
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN}
+      # Direct mode needs the provider query contract before production cutover.
+      # Only an explicit legacy-mirror setting starts the old sync worker.
+      OPEN_PLATFORM_READ_MODE: ${OPEN_PLATFORM_READ_MODE:-direct}
+      OPEN_PLATFORM_DIRECT_QUERY_PATH: ${OPEN_PLATFORM_DIRECT_QUERY_PATH:-}
+      OPEN_PLATFORM_DIRECT_TIMEOUT_SECONDS: ${OPEN_PLATFORM_DIRECT_TIMEOUT_SECONDS:-5}
       OPEN_PLATFORM_BASE_URL: ${OPEN_PLATFORM_BASE_URL:-https://api.taoxiplan.com}
       OPEN_PLATFORM_APP_KEY: ${OPEN_PLATFORM_APP_KEY:-}
       OPEN_PLATFORM_APP_SECRET: ${OPEN_PLATFORM_APP_SECRET:-}

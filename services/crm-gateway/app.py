@@ -25,6 +25,7 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
+from direct_query import DirectQueries, direct_queries_enabled
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -79,6 +80,10 @@ class Query(BaseModel):
     measures: list[str]
     filters: list[Filter]
     limit: int = 1
+
+
+class BatchQuery(BaseModel):
+    queries: list[Query]
 
 
 class DeepDiveQuery(BaseModel):
@@ -155,8 +160,19 @@ def query_range(values: dict[str, str]) -> tuple[str, str]:
 
 
 @lru_cache(maxsize=1)
-def mirror() -> CrmMirror:
+def _legacy_mirror() -> CrmMirror:
     return CrmMirror(OpenPlatformClient())
+
+
+def mirror() -> CrmMirror:
+    if direct_queries_enabled():
+        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
+    return _legacy_mirror()
+
+
+@lru_cache(maxsize=1)
+def direct_queries() -> DirectQueries:
+    return DirectQueries.configured()
 
 
 def parse_iso(value: Any) -> str:
@@ -590,6 +606,8 @@ def _sync_worker_loop() -> None:
 @app.on_event("startup")
 def start_sync_worker() -> None:
     global _sync_worker
+    if direct_queries_enabled():
+        return
     if _sync_worker and _sync_worker.is_alive():
         return
     _sync_worker_stop.clear()
@@ -614,6 +632,9 @@ def data(start_date: str | None = None) -> Metrics:
 @app.get("/health")
 def health() -> dict[str, str]:
     try:
+        if direct_queries_enabled():
+            direct_queries()
+            return {"status": "configured", "source": "OPEN_PLATFORM_QUERY"}
         source = mirror()
         # Docker calls this endpoint frequently.  It must only report local
         # gateway readiness, not turn every container health probe into an
@@ -631,7 +652,7 @@ def health() -> dict[str, str]:
             return {"status": "paused"}
         return {"status": "syncing"}
     except OpenPlatformError as error:
-        if error.detail == "OPEN_PLATFORM_NOT_CONFIGURED":
+        if error.detail in {"OPEN_PLATFORM_NOT_CONFIGURED", "OPEN_PLATFORM_QUERY_NOT_CONFIGURED"}:
             # Local/mock compose runs must remain usable without production
             # provider credentials.  Gateway-mode requests still fail closed.
             return {"status": "unconfigured"}
@@ -646,6 +667,8 @@ def employees(body: EmployeeQuery, authorization: Optional[str] = Header(default
     if not body.crm_employee_ids or any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
+        if direct_queries_enabled():
+            return direct_queries().employees(body.crm_employee_ids)
         values = data().employees
         return {"employees": [{"crm_employee_id": employee_id, "created_at": parse_iso(values[employee_id].get("create_time"))} for employee_id in body.crm_employee_ids if employee_id in values]}
     except Exception as error:
@@ -660,14 +683,70 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
     if any(item.op != "eq" or item.field not in ALLOWED_FILTERS for item in body.filters):
         raise HTTPException(400, "unsupported filters")
     values = {item.field: item.value for item in body.filters}
+    if len(values) != len(body.filters):
+        raise HTTPException(400, "duplicate filters")
     start, end = query_range(values)
     employee_ids = values.get("crm_employee_ids", "").split(",") if values.get("crm_employee_ids") else []
     if any(not employee_id.isdigit() for employee_id in employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
+        if direct_queries_enabled():
+            return {"rows": [direct_queries().summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
         return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids, _request_id_context.get())]}
     except Exception as error:
         raise to_http(error)
+
+
+def _query_batch(body: BatchQuery, authorization: str | None, historical: bool = False) -> dict[str, Any]:
+    authorize(authorization)
+    if not 1 <= len(body.queries) <= 100:
+        raise HTTPException(400, "invalid batch size")
+    scopes = []
+    for item in body.queries:
+        if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != ALLOWED_MEASURES:
+            raise HTTPException(400, "unsupported query shape")
+        if any(value.op != "eq" or value.field not in ALLOWED_FILTERS for value in item.filters):
+            raise HTTPException(400, "unsupported filters")
+        values = {value.field: value.value for value in item.filters}
+        if len(values) != len(item.filters):
+            raise HTTPException(400, "duplicate filters")
+        start, end = query_range(values)
+        ids = values.get("crm_employee_ids", "").split(",") if values.get("crm_employee_ids") else []
+        try:
+            scopes.append(DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), ids))
+        except Exception as error:
+            raise to_http(error)
+    try:
+        if direct_queries_enabled():
+            return {"results": direct_queries().summaries(scopes, historical)}
+        # Explicit rollback mode only. No new mirror source is introduced.
+        metrics = Metrics(mirror())
+        results = []
+        for scope in scopes:
+            try:
+                if historical:
+                    metrics.source.require_history_ready(scope["date_from"], scope["date_to"])
+                    value = metrics.historical_summary(scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"])
+                else:
+                    metrics.source.require_ready(scope["date_from"])
+                    value = metrics.summary(scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"], _request_id_context.get())
+                results.append({"rows": [value]})
+            except Exception as error:
+                failure = to_http(error)
+                results.append({"error": {"status": failure.status_code, "detail": failure.detail}})
+        return {"results": results}
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post("/v1/query-batch")
+def query_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization)
+
+
+@app.post("/v1/historical-summary-batch")
+def historical_summary_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization, True)
 
 
 @app.post("/v1/historical-summary")
@@ -677,6 +756,8 @@ def historical_summary(body: HistoricalSummaryQuery, authorization: Optional[str
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({"date_from": body.date_from, "date_to": body.date_to})
     try:
+        if direct_queries_enabled():
+            return {"rows": [direct_queries().historical_summary(start, end, body.brand, body.crm_employee_ids)]}
         source = mirror()
         source.require_history_ready(start, end)
         return {"rows": [Metrics(source).historical_summary(start, end, body.brand, body.crm_employee_ids)]}
@@ -691,6 +772,8 @@ def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
+        if direct_queries_enabled():
+            return direct_queries().deep_dive(start, end, body.brand, body.crm_employee_ids)
         return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
     except Exception as error:
         raise to_http(error)
@@ -703,6 +786,9 @@ def recent_deals(body: RecentDealsQuery, authorization: Optional[str] = Header(d
         raise HTTPException(400, "invalid crm employee ids")
     try:
         start, _ = month_range(body.month)
+        if direct_queries_enabled():
+            _, end = month_range(body.month)
+            return direct_queries().recent_deals(start, end, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))
         return {"deals": data(start).recent_deals(body.month, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))}
     except Exception as error:
         raise to_http(error)

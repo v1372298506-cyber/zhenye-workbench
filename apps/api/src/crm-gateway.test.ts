@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGatewayQuery, CrmGatewayClient } from './crm-gateway';
 
 describe('CRM gateway adapter', () => {
+  beforeEach(()=>vi.stubEnv('CRM_GATEWAY_READ_MODE','legacy-mirror'));
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
   it('uses only whitelisted semantic measures', () => {
     expect(buildGatewayQuery({ month:'2026-08', crmEmployeeIds:['1836329200961851392'] })).toEqual({
       version:'1.0', dimensions:[],
@@ -109,5 +111,58 @@ describe('CRM gateway adapter', () => {
       globalThis.fetch=originalFetch;
       process.env.CRM_GATEWAY_MODE=originalMode;process.env.CRM_GATEWAY_URL=originalUrl;process.env.CRM_GATEWAY_TOKEN=originalToken;
     }
+  });
+  it('queries 12 members across four dates with one batch and preserves brand scopes',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn(async(_url:string,init:RequestInit)=>{
+      const body=JSON.parse(String(init.body));
+      expect(body.queries).toHaveLength(48);
+      expect(body.queries.every((item:any)=>item.filters.some((filter:any)=>filter.field==='brand'&&filter.value==='ZHENYAN'))).toBe(true);
+      return {ok:true,json:async()=>({results:body.queries.map(()=>({rows:[{total_customers:8,valid_customers:6,dispatch_customers:4,deal_amount:1200}]}))})};
+    });
+    vi.stubGlobal('fetch',fetchMock);
+    const scopes=Array.from({length:12},(_,member)=>Array.from({length:4},(_,day)=>({date:`2026-10-${10+day}`,brand:'ZHENYAN' as const,crmEmployeeIds:[String(1000+member)],bindingRequired:true}))).flat();
+    const result=await new CrmGatewayClient().summaries(scopes);
+    expect(fetchMock).toHaveBeenCalledTimes(1);expect(fetchMock.mock.calls[0][0]).toBe('http://gateway.test/v1/query-batch');
+    expect(result).toHaveLength(48);expect(result.every(row=>row.values.valid_leads===6&&row.cacheTtlSeconds===0)).toBe(true);
+  });
+  it('shares an in-flight batch with reordered scopes but reads again after it finishes',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn(async(_url:string,init:RequestInit)=>({ok:true,json:async()=>({results:JSON.parse(String(init.body)).queries.map((query:any)=>({rows:[{total_customers:Number(query.filters.find((filter:any)=>filter.field==='crm_employee_ids').value),valid_customers:0,dispatch_customers:0,deal_amount:0}]}))})}));
+    vi.stubGlobal('fetch',fetchMock);
+    const client=new CrmGatewayClient(),a={date:'2026-10-13',crmEmployeeIds:['1']},b={date:'2026-10-13',crmEmployeeIds:['2']};
+    const [first,second]=await Promise.all([client.summaries([a,b]),client.summaries([b,a])]);
+    expect(first.map(row=>row.values.total_customers)).toEqual([1,2]);expect(second.map(row=>row.values.total_customers)).toEqual([2,1]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);await client.summaries([a,b]);expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('keeps partial batch failures out of business zeroes and does not send unbound members',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({results:[{error:{status:503,detail:'OPEN_PLATFORM_QUERY_DATA_NOT_READY'}},{rows:[{total_customers:8,valid_customers:6,dispatch_customers:4,deal_amount:1200}]}]})});
+    vi.stubGlobal('fetch',fetchMock);
+    const result=await new CrmGatewayClient().summaries([{date:'2026-10-13',crmEmployeeIds:['1']},{date:'2026-10-13',crmEmployeeIds:['2']},{date:'2026-10-13',crmEmployeeIds:[],bindingRequired:true}]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).queries).toHaveLength(2);
+    expect(result[0].syncStatus).toBe('STALE');expect(result[0].values).toEqual({});expect(result[1].values.valid_leads).toBe(6);expect(result[2].warning).toContain('尚未绑定');expect(result[2].values).toEqual({});expect(result[2].syncStatus).toBe('STALE');
+  });
+  it('does not retry known missing capabilities, missing history, or timeouts',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'CRM_HISTORY_SYNCING'})});vi.stubGlobal('fetch',fetchMock);
+    await new CrmGatewayClient().historicalSummary({startDate:'2009-01-01',endDate:'2026-09-30'});expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockClear().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_QUERY_NOT_CONFIGURED'})});
+    const missing=await new CrmGatewayClient().summary({month:'2026-10'});expect(fetchMock).toHaveBeenCalledTimes(1);expect(missing.warning).toContain('经营汇总查询');
+    fetchMock.mockClear().mockRejectedValue(new DOMException('TIMEOUT','TimeoutError'));
+    await new CrmGatewayClient().summary({month:'2026-10'});expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('never reuses a saved CRM value when a subsequent direct read fails',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn().mockResolvedValueOnce({ok:true,json:async()=>({rows:[{total_customers:8,valid_customers:6,dispatch_customers:4,deal_amount:1200}]})}).mockResolvedValueOnce({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_QUERY_DATA_NOT_READY'})});vi.stubGlobal('fetch',fetchMock);
+    const client=new CrmGatewayClient();expect((await client.summary({month:'2026-10'})).values.valid_leads).toBe(6);
+    expect((await client.summary({month:'2026-10'})).values).toEqual({});expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('loads historical member references in one query without a local history cutoff',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn(async(_url:string,init:RequestInit)=>({ok:true,json:async()=>({results:JSON.parse(String(init.body)).queries.map(()=>({rows:[{dispatch_customers:100,deal_customers:20,deal_orders:25,dispatch_deal_customers:20,deal_amount:50000}]}))})}));vi.stubGlobal('fetch',fetchMock);
+    const result=await new CrmGatewayClient().historicalSummaries([{startDate:'2009-01-01',endDate:'2026-09-30',crmEmployeeIds:['1']},{startDate:'2024-01-01',endDate:'2026-09-30',crmEmployeeIds:['2']}]);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://gateway.test/v1/historical-summary-batch');expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).queries[0].filters[0].value).toBe('2009-01-01');expect(result[0].values.gmv).toBe(50000);expect(result[0].values).not.toHaveProperty('total_customers');
   });
 });

@@ -96,6 +96,8 @@ class OpenPlatformSettings:
     # supplies the endpoint and grants the corresponding permission.
     oa_summary_path: str | None = None
     oa_summary_cache_seconds: int = 300
+    request_timeout_seconds: float = 25
+    request_deadline_seconds: float | None = None
 
     @classmethod
     def from_env(cls) -> "OpenPlatformSettings":
@@ -172,22 +174,33 @@ class OpenPlatformClient:
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
-    def _throttle(self) -> None:
+    def _throttle(self, deadline: float | None = None) -> None:
         # Serialise paging and stay below the provider's shared application
         # limit. Parallel page reads would also trip the IP burst limit.
-        with self._rate_lock:
+        if deadline is None:
+            acquired = self._rate_lock.acquire()
+        else:
+            acquired = self._rate_lock.acquire(timeout=max(0, deadline - time.monotonic()))
+        if not acquired:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+        try:
             remaining = self.settings.request_interval_seconds - (time.monotonic() - self._last_request_at)
+            if deadline is not None and remaining > deadline - time.monotonic():
+                raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
             if remaining > 0:
                 time.sleep(remaining)
             self._last_request_at = time.monotonic()
+        finally:
+            self._rate_lock.release()
 
     def request(self, method: str, path: str, payload: dict[str, Any] | None = None, raw_query: str = "") -> dict[str, Any]:
         if not path.startswith("/api/open/") or path.endswith("/"):
             raise ValueError("invalid open platform path")
         body = b"" if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         last_error: OpenPlatformError | None = None
+        deadline = time.monotonic() + self.settings.request_deadline_seconds if self.settings.request_deadline_seconds is not None else None
         for attempt in range(self.settings.retry_max_attempts + 1):
-            self._throttle()
+            self._throttle(deadline)
             # Re-sign every retry: timestamp and nonce must always describe
             # the exact request sent, never a stale pre-backoff attempt.
             timestamp = str(int(time.time() * 1000))
@@ -211,7 +224,10 @@ class OpenPlatformClient:
                 method=method.upper(),
                 headers=headers,
             )
-            status, response_body, content_type = self.transport(request, 25)
+            timeout = self.settings.request_timeout_seconds if deadline is None else min(self.settings.request_timeout_seconds, deadline - time.monotonic())
+            if timeout <= 0:
+                raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+            status, response_body, content_type = self.transport(request, timeout)
             if 200 <= status < 300:
                 try:
                     parsed = json.loads(response_body.decode("utf-8"))

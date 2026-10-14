@@ -2,6 +2,9 @@ import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
+export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
+const scopeKey = (scope:GatewayScope) => JSON.stringify({month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired});
+const periodFor = (scope:GatewayScope) => scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
 
 const gatewayHeaders = (token:string) => ({
   'content-type':'application/json', authorization:`Bearer ${token}`,
@@ -17,7 +20,7 @@ export type MetricSummary = {
   cacheValidUntil?: string;
   cacheTtlSeconds?: number;
   /** OA 汇总接口开通后，四项首页指标会明确标识为 OA 同口径来源。 */
-  metricSource?: 'OA_CHANNEL_SUMMARY' | 'WORKBENCH_DERIVED';
+  metricSource?: 'OA_CHANNEL_SUMMARY' | 'WORKBENCH_DERIVED' | 'OPEN_PLATFORM_QUERY';
   /** CRM OA 返回的数据截点，区别于工作台本次读取时间。 */
   dataAsOf?: string;
   values: Record<string, number>;
@@ -59,22 +62,36 @@ export const syncWarning = (detail: string) => {
   if (code === 'CRM_CUSTOMER_INDEX_SYNCING') return 'CRM 正在建立客户渠道关联，用于准确归属跨月派单与成交；完成后会自动展示完整数据。';
   if (code === 'CRM_CUSTOMER_INDEX_PAUSED_RATE_LIMIT') return 'CRM 正在建立客户渠道关联时触发限流；系统会自动续传，当前不展示可能归属不完整的数据。';
   if (code === 'CRM_HISTORY_SYNCING') return '当前查询需要更早的 CRM 历史数据；近期看板不受影响，历史价值与成交周期暂不展示。';
+  if (code === 'OPEN_PLATFORM_QUERY_NOT_CONFIGURED' || code === 'OPEN_PLATFORM_QUERY_REQUIRED') return '开放平台实时查询接口尚未配置；需要平台提供经营汇总查询能力。';
+  if (code === 'OPEN_PLATFORM_QUERY_INVALID_RESPONSE') return '开放平台查询结果缺少必需字段或格式不完整，请联系接口方核对。';
+  if (code === 'OPEN_PLATFORM_QUERY_HISTORY_NOT_AVAILABLE') return '开放平台未覆盖请求的历史范围，请由平台补充历史查询能力。';
+  if (code === 'OPEN_PLATFORM_QUERY_OPERATION_NOT_SUPPORTED' || code === 'OPEN_PLATFORM_HTTP_404' || code === 'OPEN_PLATFORM_HTTP_501') return '开放平台尚未提供当前查询能力，请联系接口方补充。';
+  if (code === 'OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE' || code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND') return '开放平台未授权当前员工范围，或该 CRM 员工不存在，请核对关联。';
+  if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED') return 'CRM 员工 ID 尚未关联任何渠道，请在开放平台维护员工与渠道关联。';
+  if (code === 'OPEN_PLATFORM_QUERY_DATA_NOT_READY' || code === 'OPEN_PLATFORM_QUERY_ITEM_UNAVAILABLE') return '开放平台当前范围的数据暂未就绪，请稍后重试。';
+  if (code === 'OPEN_PLATFORM_QUERY_BUSY') return '开放平台查询正在排队，请稍后重试。';
+  if (detail === 'The operation was aborted due to timeout' || detail === 'TIMEOUT') return '开放平台查询超时，请稍后重试；本次数据未确认。';
   if (code === 'CRM_PRIORITY_SYNC_REQUIRED') return 'CRM 近期数据尚未完成首次同步，当前暂不展示 CRM 指标。';
   if (code === 'OPEN_PLATFORM_DATA_UNAVAILABLE' || detail === 'gateway status 503') return 'CRM 数据源暂时不可用，系统会自动重试；请稍后刷新查看。';
   if (code === 'OPEN_PLATFORM_ACCESS_DENIED') return 'CRM 开放平台尚未完成数据授权；请核对对象权限、服务器出口 IP 与数据范围。';
   if (code === 'OPEN_PLATFORM_UNREACHABLE' || code === 'OPEN_PLATFORM_SYNC_FAILED' || code === 'OPEN_PLATFORM_REFRESH_FAILED') return 'CRM 数据同步暂时不可用，系统会自动重试；请稍后刷新查看。';
   return `数据网关暂不可用：${detail}`;
 };
+class GatewayReadError extends Error {
+  readonly retryable:boolean;
+  constructor(detail:string,status:number){
+    super(detail);
+    this.retryable=[502,503,504].includes(status)&&!detail.startsWith('CRM_')&&!detail.startsWith('OPEN_PLATFORM_QUERY_')&&!['OPEN_PLATFORM_NOT_CONFIGURED','OPEN_PLATFORM_ACCESS_DENIED'].includes(detail);
+  }
+}
 const gatewayFailure = async (response: Response) => {
   const payload = await response.json().catch(() => null) as {detail?:unknown}|null;
-  return typeof payload?.detail === 'string' ? payload.detail : `gateway status ${response.status}`;
+  return new GatewayReadError(typeof payload?.detail === 'string' ? payload.detail : `gateway status ${response.status}`,response.status);
 };
 
 /**
- * The gateway serves a local CRM mirror.  During a short SQLite write window or
- * an upstream transient failure it can briefly reply 503, while the following
- * request succeeds.  A dashboard must not turn that momentary blip into an
- * empty weekly report.  Retrying is deliberately small and only covers
+ * Retry temporary transport/status failures in a bounded manner. Direct-query
+ * capability, permission and coverage errors are not transient. Retrying only covers
  * recoverable transport/status failures; an unavailable source still returns
  * the existing explicit stale state rather than invented numbers.
  */
@@ -84,6 +101,7 @@ const retryGatewayRead = async <T>(read:()=>Promise<T>, attempts=3):Promise<T> =
     try{return await read();}
     catch(error){
       lastError=error;
+      if(error instanceof GatewayReadError&&!error.retryable||error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))break;
       if(attempt===attempts-1) break;
       await new Promise((resolve)=>setTimeout(resolve, 250*(attempt+1)));
     }
@@ -104,7 +122,7 @@ export class CrmGatewayClient {
     if(cached&&cached.expiresAt>now){recordCrmTiming(operation,'hit');return cached.value as T;}
     const ongoing=this.inFlight.get(key);if(ongoing){const startedAt=performance.now();recordCrmTiming(operation,'coalesced');try{return await ongoing as Promise<T>;}finally{recordCrmCoalescedWait(operation,performance.now()-startedAt);}}
     const startedAt=performance.now();
-    const request=load().then((value)=>{const now=Date.now();this.cache.set(key,{value,expiresAt:now+ttlMs,cachedAt:new Date(now).toISOString()});recordCrmTiming(operation,'miss',performance.now()-startedAt);return value;},(error)=>{recordCrmTiming(operation,'miss',performance.now()-startedAt,true);throw error;}).finally(()=>this.inFlight.delete(key));
+    const request=load().then((value)=>{const now=Date.now();if(ttlMs>0)this.cache.set(key,{value,expiresAt:now+ttlMs,cachedAt:new Date(now).toISOString()});recordCrmTiming(operation,'miss',performance.now()-startedAt);return value;},(error)=>{recordCrmTiming(operation,'miss',performance.now()-startedAt,true);throw error;}).finally(()=>this.inFlight.delete(key));
     this.inFlight.set(key,request);return request;
   }
 
@@ -117,12 +135,12 @@ export class CrmGatewayClient {
 
   async summary(scope: GatewayScope, mockSeed = 1, requestedCacheMs = this.metricCacheMs): Promise<MetricSummary> {
     const period=scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
-    const cacheMs=Math.max(this.metricCacheMs,requestedCacheMs);
+    const cacheMs=directCrmQueries()?0:Math.max(this.metricCacheMs,requestedCacheMs);
     const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
-    const key = JSON.stringify(scope);
+    const key = scopeKey(scope);
     if (mode !== 'gateway') return this.mock(period, mockSeed);
     if (scope.bindingRequired && !scope.crmEmployeeIds?.length) {
-      return { month:period, source:'CRM_GATEWAY', syncStatus:'SUCCESS', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{ total_customers:0, valid_leads:0, dispatch_customers:0, new_customer_dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
+      return { month:period, source:'CRM_GATEWAY', syncStatus:directCrmQueries()?'STALE':'SUCCESS', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:directCrmQueries()?{}:{ total_customers:0, valid_leads:0, dispatch_customers:0, new_customer_dispatch_customers:0, valid_rate:0, dispatch_rate:0, deal_customers:0, gmv:0 }, warning:'尚未绑定 CRM 员工ID' };
     }
 
     const url = process.env.CRM_GATEWAY_URL;
@@ -137,11 +155,12 @@ export class CrmGatewayClient {
         body: JSON.stringify(buildGatewayQuery(scope)),
         signal: AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS ?? 8000)),
       }).then(async(response)=>{
-        if (!response.ok) throw new Error(await gatewayFailure(response));
+        if (!response.ok) throw await gatewayFailure(response);
         return response;
       }));
       const payload = await response.json() as { rows?: Array<Record<string, unknown>> };
       const row = payload.rows?.[0] ?? {};
+      if(directCrmQueries()&&!['total_customers','valid_customers','dispatch_customers','deal_amount'].every(field=>row[field]!=null&&Number.isFinite(Number(row[field]))&&Number(row[field])>=0))throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
       const total = toNumber(row.total_customers);
       const valid = toNumber(row.valid_customers);
       const dispatched = toNumber(row.dispatch_customers);
@@ -152,7 +171,7 @@ export class CrmGatewayClient {
         syncedAt: new Date().toISOString(),
         cacheValidUntil: new Date(Date.now()+cacheMs).toISOString(),
         cacheTtlSeconds: Math.round(cacheMs/1000),
-        metricSource: row.metric_source === 'OA_CHANNEL_SUMMARY' ? 'OA_CHANNEL_SUMMARY' : 'WORKBENCH_DERIVED',
+        metricSource: row.metric_source === 'OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source === 'OA_CHANNEL_SUMMARY' ? 'OA_CHANNEL_SUMMARY' : 'WORKBENCH_DERIVED',
         dataAsOf: typeof row.data_as_of === 'string' ? row.data_as_of : undefined,
         values: {
           total_customers: total,
@@ -170,7 +189,7 @@ export class CrmGatewayClient {
         },
         warning: typeof row.warning === 'string' ? row.warning : undefined,
       };
-      this.lastGood.set(key, result);
+      if(!directCrmQueries())this.lastGood.set(key, result);
       return result;
       });
     } catch (error) {
@@ -178,19 +197,70 @@ export class CrmGatewayClient {
     }
   }
 
+  /** One provider query for member/date scopes; direct mode retains no result. */
+  async summaries(scopes:GatewayScope[],mockSeed=1,requestedCacheMs=this.metricCacheMs):Promise<MetricSummary[]> {
+    return this.batchSummaries(scopes,mockSeed,requestedCacheMs,false);
+  }
+  async historicalSummaries(scopes:Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):Promise<MetricSummary[]> {
+    return this.batchSummaries(scopes,1,86_400_000,true);
+  }
+  private async batchSummaries(scopes:GatewayScope[],mockSeed:number,requestedCacheMs:number,historical:boolean):Promise<MetricSummary[]> {
+    if(!scopes.length)return [];
+    const mode=process.env.CRM_GATEWAY_MODE??'mock',url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    const single=(scope:GatewayScope)=>historical?this.historicalSummary(scope as Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope,mockSeed):this.summary(scope,mockSeed,requestedCacheMs);
+    if(mode!=='gateway'||!url||!token)return Promise.all(scopes.map(single));
+    const ttl=directCrmQueries()?0:Math.max(this.metricCacheMs,requestedCacheMs);
+    const values=new Map<string,MetricSummary>(),missing=new Map<string,GatewayScope>();
+    for(const scope of scopes){
+      const key=scopeKey(scope),hit=this.cache.get(`${historical?'historical-summary':'summary'}:${key}`);
+      if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)values.set(key,await single(scope));
+      else if(hit&&hit.expiresAt>Date.now()){recordCrmTiming('summary','hit');values.set(key,hit.value as MetricSummary);}
+      else missing.set(key,scope);
+    }
+    const entries=[...missing.entries()].sort(([a],[b])=>a.localeCompare(b));
+    for(let offset=0;offset<entries.length;offset+=100){
+      const batch=entries.slice(offset,offset+100),key=`${historical?'historical-summary-batch':'summary-batch'}:${batch.map(([key])=>key).join('|')}`;
+      try{
+        const loaded=await this.cached(key,0,async()=>{
+          const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/${historical?'historical-summary-batch':'query-batch'}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({queries:batch.map(([,scope])=>buildGatewayQuery(scope))}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))}).then(async response=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
+          const payload=await response.json() as {results?:Array<{rows?:Array<Record<string,unknown>>;error?:{status:number;detail:string}}>};
+          if(!Array.isArray(payload.results)||payload.results.length!==batch.length)throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+          return payload.results;
+        });
+        for(let index=0;index<batch.length;index++){
+          const [itemKey,scope]=batch[index],item=loaded[index];
+          if(item.error){values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning(item.error.detail)));continue;}
+          const row=item.rows?.[0];
+          const required=historical?['dispatch_customers','deal_customers','deal_orders','deal_amount']:['total_customers','valid_customers','dispatch_customers','deal_amount'];
+          if(!row||!required.every(field=>row[field]!=null&&Number.isFinite(Number(row[field]))&&Number(row[field])>=0)){
+            values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
+          }
+          const total=toNumber(row.total_customers),valid=toNumber(row.valid_customers),dispatched=toNumber(row.dispatch_customers);
+          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,dispatch_rate:total?Math.round(dispatched/total*10_000)/100:0,deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
+          if(historical)result.values={dispatch_customers:dispatched,deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)};
+          values.set(itemKey,result);
+          if(ttl>0&&!result.warning){this.cache.set(`${historical?'historical-summary':'summary'}:${itemKey}`,{value:result,expiresAt:Date.now()+ttl,cachedAt:result.syncedAt});this.lastGood.set(itemKey,result);}
+        }
+      }catch(error){for(const [itemKey,scope] of batch)values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning(error instanceof Error?error.message:'unknown error')));}
+    }
+    return scopes.map(scope=>values.get(scopeKey(scope))!);
+  }
+
   async historicalSummary(scope: Required<Pick<GatewayScope,'startDate'|'endDate'>> & GatewayScope, mockSeed = 1): Promise<MetricSummary> {
     const period=`${scope.startDate}~${scope.endDate}`;
-    const key=`historical-summary:${JSON.stringify(scope)}`;
+    const key=`historical-summary:${scopeKey(scope)}`;
     const mode=process.env.CRM_GATEWAY_MODE??'mock';
     if(mode!=='gateway')return this.mock(period,mockSeed);
     if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)return {month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:0,values:{},warning:'尚未绑定 CRM 员工ID'};
     const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
     if(!url||!token)return this.staleOrMock(key,period,mockSeed,'数据网关尚未配置');
-    try{return await this.cached(key,86_400_000,async()=>{
-      const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/historical-summary`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw new Error(await gatewayFailure(response));return response;}));
+    const ttl=directCrmQueries()?0:86_400_000;
+    try{return await this.cached(key,ttl,async()=>{
+      const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/historical-summary`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000):Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
       const payload=await response.json() as {rows?:Array<Record<string,unknown>>};const row=payload.rows?.[0]??{};
-      const result:MetricSummary={month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheValidUntil:new Date(Date.now()+86_400_000).toISOString(),cacheTtlSeconds:86_400,values:{dispatch_customers:toNumber(row.dispatch_customers),deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)},warning:typeof row.warning==='string'?row.warning:undefined};
-      this.lastGood.set(key,result);return result;
+      if(directCrmQueries()&&!['dispatch_customers','deal_customers','deal_orders','deal_amount'].every(field=>row[field]!=null&&Number.isFinite(Number(row[field]))&&Number(row[field])>=0))throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+      const result:MetricSummary={month:period,source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheValidUntil:new Date(Date.now()+ttl).toISOString(),cacheTtlSeconds:ttl/1000,dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,values:{dispatch_customers:toNumber(row.dispatch_customers),deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)},warning:typeof row.warning==='string'?row.warning:undefined};
+      if(!directCrmQueries())this.lastGood.set(key,result);return result;
     });}catch(error){return this.staleOrMock(key,period,mockSeed,syncWarning(error instanceof Error?error.message:'unknown error'));}
   }
 
@@ -199,22 +269,24 @@ export class CrmGatewayClient {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     // 项目归因与历史派单价值需要扫描较长周期；不要被首页摘要的短超时提前中断。
-    const key=`deep-dive:${JSON.stringify(scope)}`;const value=await this.cached(key,this.metricCacheMs,async()=>{const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw new Error(syncWarning(await gatewayFailure(response)));return response;}));return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:this.metricCacheMs/1000};
+    const key=`deep-dive:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
+    try{const value=await this.cached(key,ttl,async()=>{const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000):Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:ttl/1000};}
+    catch(error){throw new Error(syncWarning(error instanceof Error?error.message:'unknown error'));}
   }
 
   async recentDeals(scope:GatewayScope):Promise<RecentDeal[]> {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return [];
-    const key=`recent-deals:${JSON.stringify(scope)}`;return this.cached(key,this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20000))});if(!response.ok)throw new Error(syncWarning(await gatewayFailure(response)));const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];});
+    const key=`recent-deals:${JSON.stringify(scope)}`;return this.cached(key,directCrmQueries()?0:this.metricCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/recent-deals`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[],limit:8}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))});if(!response.ok)throw await gatewayFailure(response);const payload=await response.json() as {deals?:RecentDeal[]};return payload.deals??[];});
   }
 
   async employees(crmEmployeeIds:string[]):Promise<CrmEmployee[]> {
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;if(!crmEmployeeIds.length||!url||!token||(process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return [];
-    const ids=[...new Set(crmEmployeeIds)].sort();return this.cached(`employees:${ids.join(',')}`,this.employeeCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/employees`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({crm_employee_ids:ids}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))});if(!response.ok)throw new Error(syncWarning(await gatewayFailure(response)));const payload=await response.json() as {employees?:Array<{crm_employee_id:string;created_at:string}>};return (payload.employees??[]).map((item)=>({crmEmployeeId:item.crm_employee_id,createdAt:item.created_at}));});
+    const ids=[...new Set(crmEmployeeIds)].sort();return this.cached(`employees:${ids.join(',')}`,directCrmQueries()?0:this.employeeCacheMs,async()=>{const response=await fetch(`${url.replace(/\/$/,'')}/v1/employees`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({crm_employee_ids:ids}),signal:AbortSignal.timeout(Number(process.env.CRM_GATEWAY_TIMEOUT_MS??8000))});if(!response.ok)throw await gatewayFailure(response);const payload=await response.json() as {employees?:Array<{crm_employee_id:string;created_at:string}>};return (payload.employees??[]).map((item)=>({crmEmployeeId:item.crm_employee_id,createdAt:item.created_at}));});
   }
 
   private staleOrMock(key: string, month: string, seed: number, warning: string): MetricSummary {
-    const cached = this.lastGood.get(key);
+    const cached = directCrmQueries()?undefined:this.lastGood.get(key);
     // In real gateway mode a failed query must never turn into invented zeroes or mock business data.
     // A last successful response is explicitly marked stale; otherwise callers receive no metric values.
     return cached ? { ...cached, syncStatus: 'STALE', warning } : { month, source:'CRM_GATEWAY', syncStatus:'STALE', syncedAt:new Date().toISOString(), cacheTtlSeconds:0, values:{}, warning };
