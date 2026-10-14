@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
+from search_query import SearchQueries
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -171,8 +172,12 @@ def mirror() -> CrmMirror:
 
 
 @lru_cache(maxsize=1)
-def direct_queries() -> DirectQueries:
-    return DirectQueries.configured()
+def direct_queries() -> DirectQueries | SearchQueries:
+    # Existing /search APIs are the default. Never require a proposed provider
+    # aggregate endpoint simply because direct mode was selected.
+    if os.environ.get("OPEN_PLATFORM_DIRECT_QUERY_PATH", "").strip():
+        return DirectQueries.configured()
+    return SearchQueries.configured()
 
 
 def parse_iso(value: Any) -> str:
@@ -634,7 +639,7 @@ def health() -> dict[str, str]:
     try:
         if direct_queries_enabled():
             direct_queries()
-            return {"status": "configured", "source": "OPEN_PLATFORM_QUERY"}
+            return {"status": "configured", "source": "OPEN_PLATFORM_SEARCH" if isinstance(direct_queries(), SearchQueries) else "OPEN_PLATFORM_QUERY"}
         source = mirror()
         # Docker calls this endpoint frequently.  It must only report local
         # gateway readiness, not turn every container health probe into an

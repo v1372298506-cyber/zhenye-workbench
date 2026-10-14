@@ -1,0 +1,188 @@
+import copy
+import unittest
+from datetime import date, timedelta
+from unittest.mock import patch
+
+import app
+from open_platform import OpenPlatformError
+from search_query import SearchQueries, SearchSource
+
+
+class Provider:
+    def __init__(self):
+        self.calls = []
+        self.fail_kind = None
+        self.datasets = {
+            "employees": [{"crm_employee_id": 1, "managed_channels": [{"channel_id": 10}], "create_time": "2024-01-01", "del_flag": 0}, {"crm_employee_id": 2, "managed_channels": [{"channel_id": 20}], "create_time": "2024-01-01", "del_flag": 0}],
+            "channels": [{"channel_id": 10, "channel_name": "帧颜", "channel_type_id": 1, "del_flag": 0}, {"channel_id": 20, "channel_name": "野美", "channel_type_id": 2, "del_flag": 0}, {"channel_id": 30, "channel_name": "other", "channel_type_id": 3, "del_flag": 0}],
+            "channel-types": [{"type_id": 1, "type_name": "帧颜", "parent_id": None, "children": []}, {"type_id": 2, "type_name": "野美", "parent_id": None, "children": []}],
+            "customers": [{"customer_id": 1836329200961851392, "channel_id": 10, "create_time": "2026-10-13 08:00:00", "update_time": "2026-10-13 08:00:00", "customer_type": None, "del_flag": 0}, {"customer_id": 102, "channel_id": 10, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "customer_type": 6, "del_flag": 0}, {"customer_id": 103, "channel_id": 10, "create_time": "2024-01-01 09:00:00", "update_time": "2026-10-13 09:00:00", "customer_type": 2, "del_flag": 0}, {"customer_id": 104, "channel_id": 20, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "customer_type": 2, "del_flag": 0}],
+            "dispatches": [{"dispatch_id": 201, "customer_id": 1836329200961851392, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "org_id": 1, "del_flag": 0}, {"dispatch_id": 202, "customer_id": 103, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "org_id": 1, "del_flag": 0}, {"dispatch_id": 203, "customer_id": 103, "create_time": "2026-10-13 10:00:00", "update_time": "2026-10-13 10:00:00", "org_id": 1, "del_flag": 0}],
+            "deals": [{"deal_id": 301, "customer_id": 103, "dispatch_id": 202, "amount": .1, "transaction_type": 2, "deal_status": 1, "deal_date": "2026-10-13", "create_time": "2026-10-13 12:00:00", "update_time": "2026-10-13 12:00:00", "org_id": 1, "del_flag": 0}, {"deal_id": 302, "customer_id": 103, "dispatch_id": 202, "amount": .2, "transaction_type": 2, "deal_status": 1, "deal_date": "2026-10-13", "create_time": "2026-10-13 12:00:00", "update_time": "2026-10-13 12:00:00", "org_id": 1, "del_flag": 0}, {"deal_id": 303, "customer_id": 103, "dispatch_id": 202, "amount": 90000, "transaction_type": 0, "deal_status": 1, "deal_date": "2026-10-13", "create_time": "2026-10-13 12:00:00", "update_time": "2026-10-13 12:00:00", "org_id": 1, "del_flag": 0}],
+            "dispatch-items": [{"item_id": 401, "dispatch_id": 201, "customer_id": 1836329200961851392, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "data_name": "A", "data_id": 1, "del_flag": 0}, {"item_id": 402, "dispatch_id": 202, "customer_id": 103, "create_time": "2026-10-13 09:00:00", "update_time": "2026-10-13 09:00:00", "data_name": "B", "data_id": 2, "del_flag": 0}],
+            "deal-items": [],
+            "organizations": [{"org_id": 1, "org_name": "Organization", "org_type": 1, "del_flag": 0}],
+            "organization-types": [{"type_id": 1, "type_name": "机构分类", "parent_id": None, "children": []}],
+        }
+
+    def request(self, method, path, payload):
+        self.calls.append((method, path, copy.deepcopy(payload)))
+        kind = path.split("/")[-2]
+        if self.fail_kind == kind:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
+        rows = copy.deepcopy(self.datasets.get(kind, []))
+        if path.endswith("/tree"):
+            return {"results": rows, "paging": {}}
+        for condition in payload["filters"]:
+            field = condition["field"]
+            if condition["op"] == "in":
+                rows = [row for row in rows if row.get(field) in condition["values"]]
+            elif condition["op"] == "between":
+                rows = [row for row in rows if condition["value"] <= str(row.get(field, "")) <= condition["high_value"]]
+        return {"results": rows, "paging": {}, "server_time": "2026-10-14 11:00:00"}
+
+
+class SearchQueryTest(unittest.TestCase):
+    def query(self, provider=None):
+        return SearchQueries(provider or Provider())
+
+    def test_cross_month_customer_and_duplicate_dispatch_are_counted_once(self):
+        query = self.query()
+        row = query.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["total_customers"], 2)
+        self.assertEqual(row["valid_customers"], 1)
+        self.assertEqual(row["dispatch_customers"], 2)
+        self.assertEqual(row["new_customer_dispatch_customers"], 1)
+        self.assertEqual(row["deal_customers"], 1)
+        self.assertEqual(row["deal_orders"], 2)
+        self.assertEqual(row["deal_amount"], .3)
+        self.assertNotIn("data_as_of", row)  # server_time is not source freshness
+        self.assertEqual(query._flights, {})
+        self.assertFalse(hasattr(query, "_known"))
+
+    def test_only_existing_read_endpoints_and_requested_employees_are_used(self):
+        provider = Provider()
+        self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertTrue(all(path.endswith(("/search", "/tree")) for _, path, _ in provider.calls))
+        employee = next(body for _, path, body in provider.calls if path.endswith("employees/search"))
+        self.assertEqual(employee["filters"][0]["values"], [1])
+        # No unsupported channel filters are sent to dispatch/deal endpoints.
+        for _, path, body in provider.calls:
+            if path.endswith(("dispatches/search", "deals/search")):
+                self.assertFalse(any(item["field"] == "channel_id" for item in body["filters"]))
+
+    def test_batch_shares_period_reads_and_does_not_retain_results(self):
+        provider = Provider()
+        query = self.query(provider)
+        scopes = [query.scope("2026-10-13", "2026-10-13", brand, [employee]) for brand, employee in [("ZHENYAN", "1"), ("YEMEI", "2")]]
+        rows = query.summaries(scopes)
+        self.assertEqual(rows[0]["rows"][0]["total_customers"], 2)
+        self.assertEqual(rows[1]["rows"][0]["total_customers"], 1)
+        self.assertEqual(sum(path.endswith("dispatches/search") for _, path, _ in provider.calls), 1)
+        before = len(provider.calls)
+        query.summaries(scopes)
+        self.assertEqual(len(provider.calls), before * 2)
+
+    def test_all_brand_scope_excludes_unrelated_channels(self):
+        row = self.query().summary("2026-10-13", "2026-10-13", "ALL", [])
+        self.assertEqual(row["total_customers"], 3)
+
+    def test_missing_employee_is_an_item_error_not_zero(self):
+        query = self.query()
+        rows = query.summaries([query.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"]), query.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["99"])])
+        self.assertIn("rows", rows[0])
+        self.assertEqual(rows[1]["error"]["detail"], "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+
+    def test_history_does_not_scan_new_customers_across_all_history(self):
+        provider = Provider()
+        row = self.query(provider).historical_summary("2026-10-01", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["deal_amount"], .3)
+        for _, path, body in provider.calls:
+            if path.endswith("customers/search"):
+                self.assertTrue(any(item["field"] == "customer_id" for item in body["filters"]))
+
+    def test_query_slots_reject_overload_without_starting_more_reads(self):
+        provider = Provider()
+        query = self.query(provider)
+        for _ in range(4):
+            query._slots.acquire()
+        try:
+            with self.assertRaises(OpenPlatformError) as error:
+                query.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_BUSY")
+            self.assertEqual(provider.calls, [])
+            self.assertEqual(query._flights, {})
+        finally:
+            for _ in range(4):
+                query._slots.release()
+
+    def test_upstream_failure_never_returns_partial_counts(self):
+        provider = Provider()
+        provider.fail_kind = "deals"
+        with self.assertRaises(OpenPlatformError):
+            self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+
+    def test_missing_type_field_is_not_treated_as_valid_null(self):
+        provider = Provider()
+        del provider.datasets["customers"][0]["customer_type"]
+        with self.assertRaises(OpenPlatformError) as error:
+            self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
+
+    def test_provider_ignoring_filters_is_rejected_instead_of_miscounted(self):
+        provider = Provider()
+        original = provider.request
+        def leaking(method, path, payload):
+            result = original(method, path, payload)
+            if path.endswith("dispatches/search"):
+                row = copy.deepcopy(provider.datasets["dispatches"][0])
+                row["create_time"] = "2020-01-01 00:00:00"
+                result["results"].append(row)
+            return result
+        provider.request = leaking
+        with self.assertRaises(OpenPlatformError) as error:
+            self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(error.exception.detail, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
+
+    def test_partial_pages_or_unresolved_relations_cannot_escape_budget(self):
+        provider = Provider()
+        query = SearchQueries(provider, budget_seconds=0)
+        with self.assertRaises(OpenPlatformError) as error:
+            query.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(error.exception.detail, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
+        self.assertEqual(provider.calls, [])
+
+    def test_version_conflicts_fail_but_updated_tombstones_remove_record(self):
+        target = {}
+        SearchSource._merge(target, "customers", [{"customer_id": 1, "update_time": "2026-10-13", "del_flag": 0}])
+        SearchSource._merge(target, "customers", [{"customer_id": 1, "update_time": "2026-10-14", "del_flag": 1}])
+        self.assertEqual(target["1"]["del_flag"], 1)
+        with self.assertRaises(OpenPlatformError):
+            SearchSource._merge(target, "customers", [{"customer_id": 1, "update_time": "2026-10-14", "del_flag": 0}])
+
+    def test_project_attribution_uses_first_dispatch_per_customer(self):
+        query = self.query()
+        row = query.deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(sum(project["dispatch_customers"] for project in row["dispatch_projects"]), 2)
+        self.assertEqual({project["name"] for project in row["dispatch_projects"]}, {"A", "B"})
+        self.assertEqual(row["gmv"], .3)
+
+    def test_periods_are_split_under_platform_maximum(self):
+        provider = Provider()
+        scope = SearchQueries.scope("2026-07-01", "2026-10-13", "ZHENYAN", ["1"])
+        source = SearchSource(provider, [scope])
+        source.period("customers", scope["date_from"], scope["date_to"])
+        for _, _, body in provider.calls:
+            window = body["filters"][0]
+            self.assertLessEqual((date.fromisoformat(window["high_value"][:10]) - date.fromisoformat(window["value"][:10])).days, 30)
+
+    def test_direct_default_factory_uses_search_not_proposed_endpoint(self):
+        with patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_QUERY_PATH": ""}), patch("app.SearchQueries.configured", return_value=self.query()), patch("app.DirectQueries.configured") as aggregates:
+            app.direct_queries.cache_clear()
+            self.assertIsInstance(app.direct_queries(), SearchQueries)
+            aggregates.assert_not_called()
+            app.direct_queries.cache_clear()
+
+
+if __name__ == "__main__":
+    unittest.main()

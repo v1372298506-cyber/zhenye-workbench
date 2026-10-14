@@ -227,7 +227,10 @@ class OpenPlatformClient:
             timeout = self.settings.request_timeout_seconds if deadline is None else min(self.settings.request_timeout_seconds, deadline - time.monotonic())
             if timeout <= 0:
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
-            status, response_body, content_type = self.transport(request, timeout)
+            try:
+                status, response_body, content_type = self.transport(request, timeout)
+            except TimeoutError as error:
+                raise OpenPlatformError(504, "OPEN_PLATFORM_QUERY_TIMEOUT") from error
             if 200 <= status < 300:
                 try:
                     parsed = json.loads(response_body.decode("utf-8"))
