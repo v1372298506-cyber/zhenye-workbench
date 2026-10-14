@@ -4,7 +4,7 @@ cd /opt/zhenyan-workbench
 mkdir -p /tmp/workbench-search-check-20261014
 tar -xzf /tmp/workbench-search-check-20261014.tgz -C /tmp/workbench-search-check-20261014
 sudo docker cp /tmp/workbench-search-check-20261014 zhenyan-workbench-crm-gateway-1:/tmp/
-sudo docker compose exec -T api node <<'NODE' | sudo docker compose exec -T crm-gateway python /tmp/workbench-search-check-20261014/scripts/check-open-platform-search.py /tmp/workbench-search-check-20261014 "${1:-}"
+sudo docker compose exec -T api node <<'NODE' | sudo docker compose exec -T crm-gateway python /tmp/workbench-search-check-20261014/scripts/check-open-platform-search.py /tmp/workbench-search-check-20261014 "${1:-}" "${2:-}"
 const {PrismaClient}=require('@prisma/client');
 const db=new PrismaClient();
 (async()=>{

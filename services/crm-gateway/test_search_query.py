@@ -33,12 +33,41 @@ class Provider:
         rows = copy.deepcopy(self.datasets.get(kind, []))
         if path.endswith("/tree"):
             return {"results": rows, "paging": {}}
-        for condition in payload["filters"]:
+        direct = "filters" not in payload and not path.endswith("/tree")
+        conditions = payload.get("filters")
+        if conditions is None:
+            conditions = []
+            for field, value in payload.items():
+                if field in {"limit", "after"}:
+                    continue
+                if field in {"create_time", "update_time", "deal_date"}:
+                    conditions.append({"field": field, "op": "between", "value": value[0], "high_value": value[1]})
+                else:
+                    conditions.append({"field": field, "op": "in", "values": value if isinstance(value, list) else [value]})
+        for condition in conditions:
             field = condition["field"]
             if condition["op"] == "in":
-                rows = [row for row in rows if row.get(field) in condition["values"]]
+                def value(row):
+                    if field == "channel_id" and kind in {"dispatches", "deals"}:
+                        customer = next((item for item in self.datasets["customers"] if item["customer_id"] == row["customer_id"]), {})
+                        return customer.get("channel_id")
+                    return row.get(field)
+                rows = [row for row in rows if str(value(row)) in {str(item) for item in condition["values"]}]
             elif condition["op"] == "between":
                 rows = [row for row in rows if condition["value"] <= str(row.get(field, "")) <= condition["high_value"]]
+            elif condition["op"] == "lte":
+                rows = [row for row in rows if str(row.get(field, "")) <= condition["value"]]
+            elif condition["op"] == "gte":
+                rows = [row for row in rows if str(row.get(field, "")) >= condition["value"]]
+        if direct and kind in {"dispatches", "deals"}:
+            parent = "dispatch_id" if kind == "dispatches" else "deal_id"
+            for row in rows:
+                customer = next((copy.deepcopy(item) for item in self.datasets["customers"] if item["customer_id"] == row["customer_id"]), None)
+                if customer:
+                    customer.update({"customer_name": "do-not-retain", "phone_number": ["do-not-retain"], "wechat_number": ["do-not-retain"]})
+                row["customer"] = customer
+                row["customer_name"] = "do-not-retain"
+                row["items"] = [copy.deepcopy(item) for item in self.datasets.get("dispatch-items" if kind == "dispatches" else "deal-items", []) if item[parent] == row[parent]]
         return {"results": rows, "paging": {}, "server_time": "2026-10-14 11:00:00"}
 
 
@@ -66,10 +95,11 @@ class SearchQueryTest(unittest.TestCase):
         self.assertTrue(all(path.endswith(("/search", "/tree")) for _, path, _ in provider.calls))
         employee = next(body for _, path, body in provider.calls if path.endswith("employees/search"))
         self.assertEqual(employee["filters"][0]["values"], [1])
-        # No unsupported channel filters are sent to dispatch/deal endpoints.
+        # v10 narrows upstream reads to the requested customer channels.
         for _, path, body in provider.calls:
             if path.endswith(("dispatches/search", "deals/search")):
-                self.assertFalse(any(item["field"] == "channel_id" for item in body["filters"]))
+                self.assertIn({"field": "channel_id", "op": "in", "values": [10]}, body["filters"])
+                self.assertNotIn("items", body["properties"])
 
     def test_batch_shares_period_reads_and_does_not_retain_results(self):
         provider = Provider()
@@ -100,6 +130,30 @@ class SearchQueryTest(unittest.TestCase):
         for _, path, body in provider.calls:
             if path.endswith("customers/search"):
                 self.assertTrue(any(item["field"] == "customer_id" for item in body["filters"]))
+                self.assertFalse(any(item["field"] in {"create_time", "update_time"} for item in body["filters"]))
+
+    def test_history_uses_one_sided_cutoff_and_excludes_later_events(self):
+        provider = Provider()
+        provider.datasets["dispatches"].append({**provider.datasets["dispatches"][0], "dispatch_id": 204, "create_time": "2026-10-14 01:00:00", "update_time": "2026-10-14 01:00:00"})
+        row = self.query(provider).historical_summary("2024-01-01", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["dispatch_customers"], 2)
+        for _, path, body in provider.calls:
+            if path.endswith(("dispatches/search", "deals/search")):
+                self.assertIn({"field": "create_time", "op": "lte", "value": "2026-10-13 23:59:59"}, body["filters"])
+                self.assertFalse(any(item["op"] == "between" for item in body["filters"]))
+
+    def test_history_rejects_ignored_cutoff(self):
+        provider = Provider()
+        original = provider.request
+        def ignored(method, path, payload):
+            response = original(method, path, payload)
+            if path.endswith("dispatches/search"):
+                response["results"].append({**provider.datasets["dispatches"][0], "dispatch_id": 204, "create_time": "2026-10-14 01:00:00"})
+            return response
+        provider.request = ignored
+        with self.assertRaises(OpenPlatformError) as error:
+            self.query(provider).historical_summary("2024-01-01", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(error.exception.detail, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
 
     def test_query_slots_reject_overload_without_starting_more_reads(self):
         provider = Provider()
@@ -173,8 +227,57 @@ class SearchQueryTest(unittest.TestCase):
         source = SearchSource(provider, [scope])
         source.period("customers", scope["date_from"], scope["date_to"])
         for _, _, body in provider.calls:
-            window = body["filters"][0]
-            self.assertLessEqual((date.fromisoformat(window["high_value"][:10]) - date.fromisoformat(window["value"][:10])).days, 30)
+            window = next(item for item in body["filters"] if item["field"] == "create_time")
+            low, high = window["value"], window["high_value"]
+            self.assertLessEqual((date.fromisoformat(high[:10]) - date.fromisoformat(low[:10])).days, 30)
+
+    def test_inline_customer_and_items_remove_all_counterpart_backqueries(self):
+        provider = Provider()
+        query = self.query(provider)
+        row = query.deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["gmv"], .3)
+        self.assertFalse(any(path.endswith(("customers/search", "dispatch-items/search", "deal-items/search")) for _, path, _ in provider.calls))
+
+    def test_pii_is_removed_before_request_local_data_is_retained(self):
+        provider = Provider()
+        source = SearchSource(provider, [SearchQueries.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])])
+        source._event_rows("dispatches")
+        self.assertNotIn("do-not-retain", str(source._loaded))
+        self.assertNotIn("do-not-retain", str(source._known))
+
+    def test_items_created_after_parent_period_are_not_lost(self):
+        provider = Provider()
+        provider.datasets["dispatch-items"][0]["create_time"] = "2026-10-14 09:00:00"
+        provider.datasets["dispatch-items"][0]["update_time"] = "2026-10-14 09:00:00"
+        row = self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertIn("A", {item["name"] for item in row["dispatch_projects"]})
+
+    def test_project_amounts_are_not_added_again_to_headline_gmv(self):
+        provider = Provider()
+        provider.datasets["deal-items"] = [{"item_id": 501, "deal_id": 301, "customer_id": 103, "dispatch_id": 202, "data_id": 1, "data_name": "A", "amount": .1, "deal_date": "2026-10-13", "deal_status": 1, "transaction_type": 2, "update_time": "2026-10-13 12:00:00", "del_flag": 0}]
+        row = self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["gmv"], .3)
+        self.assertEqual(row["deal_projects"][0]["gmv"], .1)
+
+    def test_deleted_customer_and_deleted_items_are_not_counted(self):
+        provider = Provider()
+        provider.datasets["customers"][2]["del_flag"] = 1
+        row = self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(row["dispatch_customers"], 1)
+        self.assertEqual(row["deal_amount"], 0)
+
+    def test_null_inline_customer_does_not_become_empty_statistics(self):
+        provider = Provider()
+        original = provider.request
+        def missing(method, path, payload):
+            result = original(method, path, payload)
+            if path.endswith("dispatches/search") and "filters" not in payload:
+                result["results"][0]["customer"] = None
+            return result
+        provider.request = missing
+        with self.assertRaises(OpenPlatformError) as error:
+            self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual(error.exception.detail, "OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE")
 
     def test_direct_default_factory_uses_search_not_proposed_endpoint(self):
         with patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_QUERY_PATH": ""}), patch("app.SearchQueries.configured", return_value=self.query()), patch("app.DirectQueries.configured") as aggregates:
