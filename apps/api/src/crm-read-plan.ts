@@ -1,0 +1,17 @@
+import type {GatewayScope,MetricSummary} from './crm-gateway';
+
+type Reader={summaries:(scopes:GatewayScope[],seed?:number,cacheMs?:number)=>Promise<MetricSummary[]>;summary:(scope:GatewayScope,seed?:number,cacheMs?:number)=>Promise<MetricSummary>};
+/** Reuse overlapping ranges in one request; demo seeds retain the old values. */
+export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewayScope;seed:number}>,cacheMs?:number){
+  if(process.env.CRM_GATEWAY_MODE==='gateway')return reader.summaries(items.map(item=>item.scope),items[0]?.seed??1,cacheMs);
+  return Promise.all(items.map(item=>reader.summary(item.scope,item.seed,cacheMs)));
+}
+
+export function needsBrandCrm(rules:Array<{enabled:boolean;dimension:string;benchmarkType:string}>){
+  return rules.some(rule=>rule.enabled&&rule.dimension==='SPEECH_QUALITY'&&rule.benchmarkType==='BRAND_AVERAGE');
+}
+
+const defaults=[{dimension:'ACCOUNT_COUNT',benchmarkType:'TEAM_AVERAGE',fixedValue:null,yellowRatio:1,redRatio:.6,minimumSample:0,enabled:true,version:1},{dimension:'PRIVATE_MESSAGES',benchmarkType:'TEAM_AVERAGE',fixedValue:null,yellowRatio:1,redRatio:.6,minimumSample:1,enabled:true,version:1},{dimension:'SPEECH_QUALITY',benchmarkType:'TEAM_AVERAGE',fixedValue:null,yellowRatio:1,redRatio:.6,minimumSample:10,enabled:true,version:1}];
+export function resolvedManagerRules(stored:Array<any>,teamId:string,brand:string){
+  return defaults.map(item=>stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='TEAM'&&rule.scopeId===teamId)??stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='BRAND'&&rule.scopeId===brand)??stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='GLOBAL')??item);
+}

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import app
 from open_platform import OpenPlatformError
-from search_query import SearchQueries, SearchSource
+from search_query import SearchQueries, SearchSource, uncovered_ranges
 
 
 class Provider:
@@ -75,6 +75,47 @@ class Provider:
 class SearchQueryTest(unittest.TestCase):
     def query(self, provider=None):
         return SearchQueries(provider or Provider())
+
+    def test_week_month_plan_reuses_only_uncovered_windows_and_preserves_order(self):
+        provider=Provider()
+        query=self.query(provider)
+        month=query.scope('2026-10-01','2026-10-13','ZHENYAN',['1'])
+        week=query.scope('2026-10-07','2026-10-13','ZHENYAN',['1'])
+        rows=query.summaries([month,week])
+        self.assertEqual([item['rows'][0]['total_customers'] for item in rows],[2,2])
+        for kind in ('customers','dispatches','deals'):
+            windows=[]
+            for _,path,body in provider.calls:
+                if path.endswith(f'/{kind}/search'):
+                    conditions=[item for item in body.get('filters',[]) if item['field']=='create_time' and item['op']=='between']
+                    windows.extend((item['value'][:10],item['high_value'][:10]) for item in conditions)
+            self.assertEqual(windows,[('2026-10-07','2026-10-13'),('2026-10-01','2026-10-06')])
+        self.assertEqual(sum(path.endswith('employees/search') for _,path,_ in provider.calls),1)
+        self.assertEqual(sum(path.endswith('channel-types/tree') for _,path,_ in provider.calls),1)
+        self.assertEqual(query._flights,{})
+
+    def test_broad_range_failure_does_not_erase_a_completed_narrow_item(self):
+        provider=Provider();original=provider.request
+        def fail_month(method,path,payload):
+            conditions=payload.get('filters',[])
+            if path.endswith('/customers/search') and any(item['field']=='create_time' and item.get('value','').startswith('2026-10-01') for item in conditions):
+                raise OpenPlatformError(503,'OPEN_PLATFORM_SEARCH_QUERY_BUDGET')
+            return original(method,path,payload)
+        provider.request=fail_month;query=self.query(provider)
+        rows=query.summaries([query.scope('2026-10-01','2026-10-13','ZHENYAN',['1']),query.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])])
+        self.assertEqual(rows[0]['error']['detail'],'OPEN_PLATFORM_SEARCH_QUERY_BUDGET')
+        self.assertEqual(rows[1]['rows'][0]['total_customers'],2)
+        self.assertEqual(query.scheduler.active,0)
+
+    def test_uncovered_windows_handle_overlap_and_month_boundary(self):
+        self.assertEqual(uncovered_ranges('2026-09-29','2026-10-04',[('2026-09-30','2026-10-02')]),[('2026-09-29','2026-09-29'),('2026-10-03','2026-10-04')])
+        self.assertEqual(uncovered_ranges('2026-10-01','2026-10-03',[('2026-09-01','2026-10-10')]),[])
+
+    def test_mixed_ranges_are_requeried_after_completion(self):
+        provider=Provider();query=self.query(provider)
+        scopes=[query.scope('2026-10-01','2026-10-13','ZHENYAN',['1']),query.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])]
+        query.summaries(scopes);first=len(provider.calls);query.summaries(scopes)
+        self.assertEqual(len(provider.calls),first*2)
 
     def test_cross_month_customer_and_duplicate_dispatch_are_counted_once(self):
         query = self.query()

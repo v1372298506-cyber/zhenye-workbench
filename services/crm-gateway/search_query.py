@@ -18,6 +18,7 @@ from typing import Any
 
 from direct_query import DirectQueries
 from query_scheduler import QueryScheduler, query_priority, query_request_id
+from query_observation import observe_source, record_source_wait, source_timings
 from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, day_windows
 
 _logger = logging.getLogger("uvicorn.error")
@@ -46,10 +47,27 @@ def id_filter(field: str, values: list[str]) -> dict[str, Any]:
     return {"field": field, "op": "in", "values": [int(value) for value in values]}
 
 
+def uncovered_ranges(start: str, end: str, covered: list[tuple[str,str]]) -> list[tuple[str,str]]:
+    gaps = [(date.fromisoformat(start),date.fromisoformat(end))]
+    for first,last in covered:
+        low,high = date.fromisoformat(first),date.fromisoformat(last)
+        remaining = []
+        for left,right in gaps:
+            if high < left or low > right:
+                remaining.append((left,right))
+            else:
+                if left < low:
+                    remaining.append((left,low-timedelta(days=1)))
+                if high < right:
+                    remaining.append((high+timedelta(days=1),right))
+        gaps = remaining
+    return [(low.isoformat(),high.isoformat()) for low,high in gaps]
+
+
 class SearchSource:
     """All dictionaries and relation maps die with this one HTTP operation."""
 
-    def __init__(self, client: OpenPlatformClient, scopes: list[dict[str, Any]], budget_seconds: float = 40, page_limit: int = 200, history_only: bool = False, include_details: bool = True):
+    def __init__(self, client: OpenPlatformClient, scopes: list[dict[str, Any]], budget_seconds: float = 40, page_limit: int = 200, history_only: bool = False, include_details: bool = True, request_state: dict | None = None):
         self.client = client
         self.started = time.monotonic()
         self.deadline = self.started + budget_seconds
@@ -64,8 +82,10 @@ class SearchSource:
         self.scopes = scopes
         self.global_scope = any(not scope["crm_employee_ids"] for scope in scopes)
         self.data_as_of: str | None = None
+        self.request_state = request_state if request_state is not None else {}
+        self._dictionaries = self.request_state.setdefault('dictionaries',{})
         self._loaded: dict[str, Any] = {}
-        self._known: dict[str, dict[str, dict[str, Any]]] = {}
+        self._known: dict[str, dict[str, dict[str, Any]]] = self.request_state.setdefault('known',{})
         self._events: dict[str, list[dict[str, Any]]] = {}
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
@@ -205,8 +225,8 @@ class SearchSource:
 
     def records(self, kind: str) -> list[dict[str, Any]]:
         cache_key = f"dictionary:{kind}"
-        if cache_key in self._loaded:
-            return self._loaded[cache_key]
+        if cache_key in self._dictionaries:
+            return self._dictionaries[cache_key]
         if kind == "employees":
             rows = [row for batch in chunks(self.employee_ids) for row in self.search(kind, [id_filter("crm_employee_id", batch)])]
         elif kind == "channels" and not self.global_scope:
@@ -237,8 +257,18 @@ class SearchSource:
             rows = []
         else:
             rows = self.search(kind)
-        self._loaded[cache_key] = [row for row in rows if live(row)]
-        return self._loaded[cache_key]
+        self._dictionaries[cache_key] = [row for row in rows if live(row)]
+        return self._dictionaries[cache_key]
+
+    def period_rows(self, kind: str) -> list[dict[str,Any]]:
+        """Reuse complete date windows only inside this one query operation."""
+        rows = self.request_state.setdefault('period_rows',{}).setdefault(kind,{})
+        covered = self.request_state.setdefault('covered',{}).setdefault(kind,[])
+        for low,high in uncovered_ranges(self.start,self.end,covered):
+            fetched = [row for batch in chunks(self.query_channels()) for row in self.period(kind,low,high,[id_filter('channel_id',batch)])]
+            self._merge(rows,kind,fetched)
+            covered.append((low,high))  # Only complete validated windows qualify.
+        return list(rows.values())
 
     def _event_rows(self, kind: str) -> list[dict[str, Any]]:
         if kind not in self._events:
@@ -249,7 +279,7 @@ class SearchSource:
                 # events; still apply each batch scope's original range below.
                 rows = [row for batch in chunks(channels) for row in self.search(kind, [id_filter("channel_id", batch), {"field": "create_time", "op": "lte", "value": f"{self.end} 23:59:59"}])]
             else:
-                rows = [row for batch in chunks(channels) for row in self.period(kind, self.start, self.end, [id_filter("channel_id", batch)])]
+                rows = self.period_rows(kind)
             self._events[kind] = [row for row in rows if live(row)]
         return self._events[kind]
 
@@ -276,8 +306,7 @@ class SearchSource:
         # local scan rather than querying 12 members x four days separately.
         cache_key = "period_customers"
         if cache_key not in self._loaded:
-            ids = self.query_channels()
-            rows = [row for batch in chunks(ids) for row in self.period("customers", self.start, self.end, [id_filter("channel_id", batch)])]
+            rows = self.period_rows('customers')
             self._loaded[cache_key] = rows
         return {str(row["customer_id"]): row for row in self._loaded[cache_key] if live(row) and str(row.get("channel_id")) in channel_ids and in_range(row.get("create_time"), start, end)}
 
@@ -353,33 +382,66 @@ class SearchQueries(DirectQueries):
     def request(self, method: str, path: str, payload: dict[str, Any]):
         # Share identical dictionary/event pages only while they are pending.
         # Distinct consumers still apply their own authorized scope afterwards.
-        return self._coalesce(json.dumps(["search_page", method, path, payload], sort_keys=True), lambda: self.client.request(method, path, payload))
+        owned = False
+        started = time.monotonic()
+        def read():
+            nonlocal owned
+            owned = True
+            return self.client.request(method,path,payload)
+        try:
+            return self._coalesce(json.dumps(["search_page", method, path, payload], sort_keys=True), read)
+        finally:
+            if not owned:
+                record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
         from app import Metrics
-        source = SearchSource(self, scopes, self.budget_seconds if budget_seconds is None else budget_seconds, history_only=operation == "historical_summary", include_details=operation in {"deep_dive", "recent_deals"})
-        metrics = Metrics(source)
-        results = []
-        for scope in scopes:
+        started = time.monotonic()
+        deadline = started + (self.budget_seconds if budget_seconds is None else budget_seconds)
+        groups = {}
+        for index,scope in enumerate(scopes):
+            # Equal-length daily/member batches keep their existing union scan.
+            # For mixed week/month/today ranges, complete smaller ranges first.
+            span = (date.fromisoformat(scope["date_to"])-date.fromisoformat(scope["date_from"])).days if operation == "summary" else 0
+            groups.setdefault(span,[]).append((index,scope))
+        results = [None] * len(scopes)
+        request_state = {}
+        pages = 0
+        for _,group in sorted(groups.items()):
+            source = SearchSource(self,scopes,max(0,deadline-time.monotonic()),max(0,200-pages),history_only=operation == "historical_summary",include_details=operation in {"deep_dive","recent_deals"},request_state=request_state)
+            if operation == "summary":
+                source.start = min(scope["date_from"] for _,scope in group)
+                source.end = max(scope["date_to"] for _,scope in group)
             try:
-                args = (scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"])
-                if any(identity not in metrics.employees for identity in scope["crm_employee_ids"]):
-                    raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
-                channels, warning = metrics.channel_scope(scope["brand"], scope["crm_employee_ids"])
-                if warning or not channels:
-                    raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
-                if operation == "deep_dive":
-                    value = metrics.deep_dive(*args)
-                elif operation == "recent_deals":
-                    value = {"deals": metrics.recent_deals(scope["date_from"][:7], scope["brand"], scope["crm_employee_ids"], limit)}
-                elif operation == "historical_summary":
-                    value = metrics.historical_summary(*args)
-                else:
-                    value = metrics.summary(*args)
-                results.append({"rows": [value]})
+                source.check_budget()
+                metrics = Metrics(source)
             except OpenPlatformError as error:
-                results.append({"error": {"status": error.status, "detail": error.detail}})
-        _logger.info(json.dumps({"event": "crm_gateway_search_query_timing", "operation": operation, "queries": len(scopes), "pages": source.pages, "durationMs": round((time.monotonic() - source.started) * 1000, 1), "successfulItems": sum("rows" in result for result in results), "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
+                for index,_ in group:
+                    results[index] = {"error":{"status":error.status,"detail":error.detail}}
+                pages += source.pages
+                continue
+            for index,scope in group:
+                try:
+                    source.check_budget()
+                    args = (scope["date_from"],scope["date_to"],scope["brand"],scope["crm_employee_ids"])
+                    if any(identity not in metrics.employees for identity in scope["crm_employee_ids"]):
+                        raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+                    channels,warning = metrics.channel_scope(scope["brand"],scope["crm_employee_ids"])
+                    if warning or not channels:
+                        raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
+                    if operation == "deep_dive":
+                        value = metrics.deep_dive(*args)
+                    elif operation == "recent_deals":
+                        value = {"deals":metrics.recent_deals(scope["date_from"][:7],scope["brand"],scope["crm_employee_ids"],limit)}
+                    elif operation == "historical_summary":
+                        value = metrics.historical_summary(*args)
+                    else:
+                        value = metrics.summary(*args)
+                    results[index] = {"rows":[value]}
+                except OpenPlatformError as error:
+                    results[index] = {"error":{"status":error.status,"detail":error.detail}}
+            pages += source.pages
+        _logger.info(json.dumps({"event":"crm_gateway_search_query_timing","requestId":query_request_id.get(),"operation":operation,"queries":len(scopes),"pages":pages,"durationMs":round((time.monotonic()-started)*1000,1),"sourceTimings":source_timings(),"successfulItems":sum("rows" in result for result in results),"errorCodes":sorted({result["error"]["detail"] for result in results if "error" in result})},separators=(",",":")))
         return results
 
     def _operation(self, operation: str, scopes: list[dict[str, Any]], limit: int = 8):
@@ -395,7 +457,8 @@ class SearchQueries(DirectQueries):
                     if waited >= self.budget_seconds:
                         raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
                     _logger.info(json.dumps({"event": "crm_gateway_query_admission", "requestId": query_request_id.get(), "operation": operation, "priority": priority, "queueMs": round(waited*1000, 1), "result": "admitted"}))
-                    return self._calculate(operation, scopes, limit, self.budget_seconds-waited)
+                    with observe_source():
+                        return self._calculate(operation, scopes, limit, self.budget_seconds-waited)
             except OpenPlatformError as error:
                 if error.detail in {"OPEN_PLATFORM_QUERY_QUEUE_FULL", "OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT"}:
                     _logger.info(json.dumps({"event": "crm_gateway_query_admission", "requestId": query_request_id.get(), "operation": operation, "priority": priority, "queueMs": round((time.monotonic()-started)*1000, 1), "result": error.detail}))

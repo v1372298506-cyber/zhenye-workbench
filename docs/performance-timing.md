@@ -1,5 +1,11 @@
 # 数据加载全链路耗时统计
 
+## #217 本地新增：源调用阶段
+
+尚未部署。`crm_gateway_search_query_timing` 补齐 `requestId` 与 `sourceTimings`，按白名单 `对象/search|tree` 分类记录：实际 `calls`、`throttleMs`（含共享限速锁等待）、`transportMs`（HTTP 请求至读取响应体）、安全 HTTP 状态计数、在途合并次数与 `coalescedWaitMs`。冷却/本地准入失败以 `LOCAL_429` 等记录，实际调用数不增加；未知路径仅记 `other`，不输出原路径。
+
+`transportMs` 同时包含网络与平台处理，不等于 SQL 时间；对方仍需其 trace/执行计划。合并等待不得加算为第二次源接口执行。计时是请求级 ContextVar，线程/嵌套上下文隔离，结束释放，不新增遥测表或 CRM 缓存。小范围先完成的混合批次仍共享原预算/页数上限，不能把多个分组各给 40 秒。
+
 ## 2026-10-15 已上线：查询准入耗时
 
 `#215 / fe39897` 已部署。`crm_gateway_query_admission` 单行事件记录安全 UUID `requestId`、`operation`、`priority`、`queueMs`、`result`，不记录筛选值或业务明细。该等待包含在原有 40 秒查询预算内，不能将排队 8 秒再额外叠加 40 秒执行；失败会记录安全队满/排队超时码。

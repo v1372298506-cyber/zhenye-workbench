@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildGatewayQuery, CrmGatewayClient } from './crm-gateway';
+import { buildGatewayQuery, CrmGatewayClient, syncWarning } from './crm-gateway';
 import {withCrmPriority} from './crm-priority';
 
 describe('CRM gateway adapter', () => {
+  it('explains provider rate-limit cooldown without implying empty CRM data',()=>{
+    expect(syncWarning('OPEN_PLATFORM_RATE_LIMITED')).toContain('冷却时间');
+    expect(syncWarning('OPEN_PLATFORM_RATE_LIMITED')).toContain('不用 0 代替');
+  });
   beforeEach(()=>vi.stubEnv('CRM_GATEWAY_READ_MODE','legacy-mirror'));
   afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
   it('propagates internal priority and does not retry a full/expired queue',async()=>{

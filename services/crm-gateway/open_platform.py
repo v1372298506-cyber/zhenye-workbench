@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from query_observation import record_source
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
@@ -156,21 +158,22 @@ class OpenPlatformClient:
     def __init__(
         self,
         settings: OpenPlatformSettings | None = None,
-        transport: Callable[[Request, float], tuple[int, bytes, str]] | None = None,
+        transport: Callable[[Request, float], tuple[int, bytes, str] | tuple[int, bytes, str, dict]] | None = None,
     ):
         self.settings = settings or OpenPlatformSettings.from_env()
         self.transport = transport or self._urlopen
         self._last_request_at = 0.0
+        self._rate_limited_until = 0.0
         self._rate_lock = threading.Lock()
         self.last_server_time: str | None = None
 
     @staticmethod
-    def _urlopen(request: Request, timeout: float) -> tuple[int, bytes, str]:
+    def _urlopen(request: Request, timeout: float) -> tuple[int, bytes, str, dict]:
         try:
             with urlopen(request, timeout=timeout) as response:
-                return response.status, response.read(), response.headers.get("Content-Type", "")
+                return response.status, response.read(), response.headers.get("Content-Type", ""), {'retry-after':response.headers.get('Retry-After')}
         except HTTPError as error:
-            return error.code, error.read(), error.headers.get("Content-Type", "")
+            return error.code, error.read(), error.headers.get("Content-Type", ""), {'retry-after':error.headers.get('Retry-After')}
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
@@ -184,6 +187,8 @@ class OpenPlatformClient:
         if not acquired:
             raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
         try:
+            if time.monotonic() < self._rate_limited_until:
+                raise OpenPlatformError(429,'OPEN_PLATFORM_RATE_LIMITED')
             remaining = self.settings.request_interval_seconds - (time.monotonic() - self._last_request_at)
             if deadline is not None and remaining > deadline - time.monotonic():
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
@@ -200,7 +205,13 @@ class OpenPlatformClient:
         last_error: OpenPlatformError | None = None
         deadline = time.monotonic() + self.settings.request_deadline_seconds if self.settings.request_deadline_seconds is not None else None
         for attempt in range(self.settings.retry_max_attempts + 1):
-            self._throttle(deadline)
+            throttling = time.monotonic()
+            try:
+                self._throttle(deadline)
+            except OpenPlatformError as error:
+                record_source(path,(time.monotonic()-throttling)*1000,0,error.status,sent=False)
+                raise
+            throttle_ms = (time.monotonic()-throttling)*1000
             # Re-sign every retry: timestamp and nonce must always describe
             # the exact request sent, never a stale pre-backoff attempt.
             timestamp = str(int(time.time() * 1000))
@@ -227,10 +238,16 @@ class OpenPlatformClient:
             timeout = self.settings.request_timeout_seconds if deadline is None else min(self.settings.request_timeout_seconds, deadline - time.monotonic())
             if timeout <= 0:
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+            transporting = time.monotonic()
+            status = None
             try:
-                status, response_body, content_type = self.transport(request, timeout)
+                transport_result = self.transport(request, timeout)
+                status, response_body, content_type = transport_result[:3]
+                metadata = transport_result[3] if len(transport_result)>3 else {}
             except TimeoutError as error:
                 raise OpenPlatformError(504, "OPEN_PLATFORM_QUERY_TIMEOUT") from error
+            finally:
+                record_source(path,throttle_ms,(time.monotonic()-transporting)*1000,status)
             if 200 <= status < 300:
                 try:
                     parsed = json.loads(response_body.decode("utf-8"))
@@ -259,6 +276,19 @@ class OpenPlatformClient:
                 else f"OPEN_PLATFORM_HTTP_{status}"
             )
             last_error = OpenPlatformError(status, detail)
+            if status == 429:
+                # Metadata only, not a CRM data cache. Do not block a request
+                # thread through the provider's five-minute penalty window.
+                try:
+                    retry_after = float(metadata.get('retry-after'))
+                    if not math.isfinite(retry_after) or retry_after < 0:
+                        raise ValueError()
+                except (ValueError,TypeError):
+                    retry_after = 300.0
+                with self._rate_lock:
+                    self._rate_limited_until = max(self._rate_limited_until,time.monotonic()+retry_after)
+                if retry_after>0:
+                    raise last_error
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
                 raise last_error
             time.sleep(min(300.0, self.settings.retry_base_seconds * (2**attempt)))

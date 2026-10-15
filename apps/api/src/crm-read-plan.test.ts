@@ -1,0 +1,44 @@
+import {readFileSync} from 'node:fs';
+import {afterEach,describe,expect,it,vi} from 'vitest';
+import {needsBrandCrm,readSummaryPlan,resolvedManagerRules} from './crm-read-plan';
+
+afterEach(()=>vi.unstubAllEnvs());
+describe('scoped CRM read plans',()=>{
+  it('uses one ordered batch and preserves authorized period and brand scopes',async()=>{
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');
+    const week={startDate:'2026-10-08',endDate:'2026-10-14',brand:'YEMEI' as const,crmEmployeeIds:['9007199254740993'],bindingRequired:true};
+    const month={...week,startDate:'2026-10-01'};
+    const summaries=vi.fn().mockResolvedValue([{values:{total_customers:7}},{values:{total_customers:14}}]),summary=vi.fn();
+    const result=await readSummaryPlan({summaries,summary},[{scope:week,seed:8},{scope:month,seed:8}]);
+    expect(summaries).toHaveBeenCalledExactlyOnceWith([week,month],8,undefined);expect(summary).not.toHaveBeenCalled();
+    expect(result.map(item=>item.values.total_customers)).toEqual([7,14]);
+  });
+  it('retains a valid item next to a failed item without substituting zero',async()=>{
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');
+    const summaries=vi.fn().mockResolvedValue([{syncStatus:'SUCCESS',values:{gmv:20}},{syncStatus:'STALE',values:{},warning:'budget'}]);
+    const result=await readSummaryPlan({summaries,summary:vi.fn()},[{scope:{date:'2026-10-14'},seed:1},{scope:{month:'2026-10'},seed:8}]);
+    expect(result[0].values.gmv).toBe(20);expect(result[1].values).toEqual({});
+  });
+  it('preserves the existing seeds in mock mode',async()=>{
+    vi.stubEnv('CRM_GATEWAY_MODE','mock');const summary=vi.fn().mockResolvedValue({values:{}}),summaries=vi.fn();
+    await readSummaryPlan({summary,summaries},[{scope:{date:'2026-10-14'},seed:1},{scope:{month:'2026-10'},seed:4}],300);
+    expect(summary.mock.calls.map(call=>call.slice(1))).toEqual([[1,300],[4,300]]);expect(summaries).not.toHaveBeenCalled();
+  });
+  it('loads brand CRM only when the effective enabled speech rule requires it',()=>{
+    const brand={dimension:'SPEECH_QUALITY',benchmarkType:'BRAND_AVERAGE',scopeType:'BRAND',scopeId:'YEMEI',enabled:true};
+    const override={...brand,benchmarkType:'TEAM_AVERAGE',scopeType:'TEAM',scopeId:'team-a'};
+    expect(needsBrandCrm(resolvedManagerRules([],'team-a','YEMEI'))).toBe(false);
+    expect(needsBrandCrm(resolvedManagerRules([brand],'team-a','YEMEI'))).toBe(true);
+    expect(needsBrandCrm(resolvedManagerRules([brand,override],'team-a','YEMEI'))).toBe(false);
+    expect(needsBrandCrm(resolvedManagerRules([{...brand,enabled:false}],'team-a','YEMEI'))).toBe(false);
+    expect(needsBrandCrm(resolvedManagerRules([{...brand,scopeId:'ZHENYAN'}],'team-a','YEMEI'))).toBe(false);
+    expect(needsBrandCrm([{...brand,dimension:'ACCOUNT_COUNT'}])).toBe(false);
+  });
+  it('wires all three previously duplicated range reads through the planner',()=>{
+    const source=readFileSync('src/main.ts','utf8');
+    for(const [first,next] of [['brand-summary','sales-board'],['weekly-report','weekly-report/projects'],['today','team-ranking']]){
+      const route=source.split(`@Get('metrics/${first}')`)[1].split(`@Get('metrics/${next}')`)[0];
+      expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
+    }
+  });
+});

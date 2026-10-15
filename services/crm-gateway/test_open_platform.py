@@ -111,11 +111,34 @@ class OpenPlatformProtocolTest(unittest.TestCase):
         attempts = []
         def transport(request, timeout):
             attempts.append(request)
-            return (429, b'{"detail":"too many requests"}', "application/json") if len(attempts) == 1 else (200, b'{"server_time":"2026-09-27 12:00:00"}', "application/json")
+            return (429, b'{"detail":"too many requests"}', "application/json", {'retry-after':'0'}) if len(attempts) == 1 else (200, b'{"server_time":"2026-09-27 12:00:00"}', "application/json")
         settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", 0, 1, 0)
         client = OpenPlatformClient(settings, transport)
         self.assertEqual(client.ping()["server_time"], "2026-09-27 12:00:00")
         self.assertEqual(len(attempts), 2)
+
+    def test_retry_after_cools_down_all_paths_without_sleep_or_repeated_transport(self):
+        calls=[]
+        def transport(request,timeout):
+            calls.append(request)
+            return 429,b'private provider body','application/json',{'retry-after':'7'}
+        settings=OpenPlatformSettings('https://example.test','fake','fake','test','2024-01-01',0,5,8)
+        client=OpenPlatformClient(settings,transport)
+        with patch('open_platform.time.monotonic',return_value=100),patch('open_platform.time.sleep') as sleep:
+            with self.assertRaises(OpenPlatformError):client.ping()
+            with self.assertRaises(OpenPlatformError):client.request('POST','/api/open/crm/v1/deals/search',{})
+            self.assertEqual(len(calls),1);self.assertEqual(client._rate_limited_until,107);sleep.assert_not_called()
+        client.transport=lambda request,timeout:(200,b'{"results":[]}','application/json')
+        with patch('open_platform.time.monotonic',return_value=108):
+            self.assertEqual(client.ping(),{'results':[]})
+
+    def test_malformed_retry_after_uses_safe_penalty_instead_of_bypassing_it(self):
+        settings=OpenPlatformSettings('https://example.test','fake','fake','test','2024-01-01',0,0,0)
+        for value in ('not-a-number','NaN','-1',None):
+            client=OpenPlatformClient(settings,lambda request,timeout:(429,b'{}','application/json',{'retry-after':value}))
+            with patch('open_platform.time.monotonic',return_value=100):
+                with self.assertRaises(OpenPlatformError):client.ping()
+                self.assertEqual(client._rate_limited_until,400)
 
     def test_client_keeps_forbidden_response_private(self):
         def transport(request, timeout):

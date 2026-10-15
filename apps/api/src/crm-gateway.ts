@@ -75,6 +75,7 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_QUERY_BUSY') return '开放平台查询正在排队，请稍后重试。';
   if (code === 'OPEN_PLATFORM_QUERY_QUEUE_FULL') return '当前查询较多，队列已满；请稍后手动重试，当前不展示未确认数值。';
   if (code === 'OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT') return '当前查询排队等待超时，请稍后重试；未使用不完整统计。';
+  if (code === 'OPEN_PLATFORM_RATE_LIMITED') return '开放平台触发限流，系统会按接口返回的冷却时间停止重复请求；请稍后重试，不要频繁刷新。当前数值仍待确认，不用 0 代替。';
   if (code === 'OPEN_PLATFORM_QUERY_TIMEOUT') return '开放平台查询超时，本次未确认完整数据，请稍后重试。';
   if (code === 'OPEN_PLATFORM_SEARCH_QUERY_BUDGET') return '开放平台明细查询已达到等待或分页上限；当前结果不完整，未作为完整统计展示。';
   if (code === 'OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE') return '开放平台暂不能完整确认跨期客户或派单关联，请补充按 ID 查询能力。';
