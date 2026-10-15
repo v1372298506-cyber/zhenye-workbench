@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
+import { crmPriority } from './crm-priority';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
@@ -9,6 +10,7 @@ const gatewayReadTimeout = () => Number(directCrmQueries()?process.env.CRM_DIREC
 
 const gatewayHeaders = (token:string) => ({
   'content-type':'application/json', authorization:`Bearer ${token}`,
+  'x-workbench-query-priority':crmPriority(),
   ...(currentRequestId() ? { 'x-request-id':currentRequestId()! } : {}),
 });
 
@@ -71,6 +73,8 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED') return 'CRM 员工 ID 尚未关联任何渠道，请在开放平台维护员工与渠道关联。';
   if (code === 'OPEN_PLATFORM_QUERY_DATA_NOT_READY' || code === 'OPEN_PLATFORM_QUERY_ITEM_UNAVAILABLE') return '开放平台当前范围的数据暂未就绪，请稍后重试。';
   if (code === 'OPEN_PLATFORM_QUERY_BUSY') return '开放平台查询正在排队，请稍后重试。';
+  if (code === 'OPEN_PLATFORM_QUERY_QUEUE_FULL') return '当前查询较多，队列已满；请稍后手动重试，当前不展示未确认数值。';
+  if (code === 'OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT') return '当前查询排队等待超时，请稍后重试；未使用不完整统计。';
   if (code === 'OPEN_PLATFORM_QUERY_TIMEOUT') return '开放平台查询超时，本次未确认完整数据，请稍后重试。';
   if (code === 'OPEN_PLATFORM_SEARCH_QUERY_BUDGET') return '开放平台明细查询已达到等待或分页上限；当前结果不完整，未作为完整统计展示。';
   if (code === 'OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE') return '开放平台暂不能完整确认跨期客户或派单关联，请补充按 ID 查询能力。';

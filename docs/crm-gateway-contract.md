@@ -13,7 +13,17 @@
 
 内部 `POST /v1/query-batch` 和 `POST /v1/historical-summary-batch` 每批最多 100 项，结果逐项关联与隔离。12 位成员四日只发一次工作台到网关请求，但使用现有明细接口时仍要多个分页请求，不能宣称一次开放平台调用。请求内复用同范围数据，仅合并在途的同条件页面；最多四个不同经营查询并行，全进程共享限速，额度不按用户翻倍。结果必须完整；缺字段、游标回退、冲突版本、范围外记录或预算耗尽均明确不可用，不补 0。
 
+### #215 本地接口加载调整（尚未部署）
+
+- `GET /api/metrics/personal-dashboard?date=YYYY-MM-DD` 只取本人 CRM 摘要，不再隐式读取本组与整个品牌。旧网页兼容字段 `teamBenchmark` / `brandBenchmark` 保留，但平均值为 `null`、`benchmarksPending=true`，不能冒充已计算数据。
+- 新增 `GET /api/metrics/personal-benchmarks?date=YYYY-MM-DD&scope=TEAM|BRAND`：仅业务专员，范围由服务端按当前账号的团队/品牌决定，不接受任意成员或品牌参数。页面点击后读取，参考失败不影响本人指标；CRM 不完整时客户均值/转化率为 `null`。
+- `GET /api/metrics/historical-dispatch-value?month=YYYY-MM&teamId=...` 默认只算授权本人/当前团队。`reference=TEAM|BRAND` 显式读取授权参考；不再默认额外读取整个品牌。`historical-dispatch-values` 同样支持授权 `teamId` 与 `memberIds`，保持原历史价值公式和截止日。
+- 参考与后台读取使用内部优先级，四路总上限与开放平台共享限速不变。队满或排队超时明确不可用、不进行相同失败的三次重试；排队占用原查询预算，详见 [耗时统计](performance-timing.md)。
+- 浏览器只合并同会话、同 URL、同选项的在途普通 GET；完成/失败立即移除，不保存 CRM 结果。写入、上传和自定义取消/请求头不合并。前端旧用户/旧日期/旧页面响应不得覆盖当前范围。
+
 ## 1. 数据流与边界
+
+当前 direct 读取链路为“浏览器 → 工作台 API → 只读网关 → 开放平台 → 请求内统计 → 返回页面”，完成后不另存 CRM 数据。以下包含“私有缓存/账本”的旧图和说明只适用于显式 `legacy-mirror` 回滚，不能作为当前线上架构。
 
 ```text
 浏览器 / 移动端

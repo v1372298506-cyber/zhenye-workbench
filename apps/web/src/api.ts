@@ -1,3 +1,4 @@
+import {transientReads} from './shared/data/loading';
 const base = import.meta.env.VITE_API_BASE ?? '/api';
 const readLocal=(key:string)=>{try{return localStorage.getItem(key)??undefined;}catch{return undefined;}};
 const writeLocal=(key:string,value?:string)=>{try{if(value===undefined)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch{/* Restrictive browser storage should never prevent a normal login. */}};
@@ -8,15 +9,25 @@ export const setAccessToken = (token?:string) => { accessToken = token; writeLoc
 export const hasAccessToken = () => {if(accessToken&&tokenExpired(accessToken))setAccessToken();return !!accessToken;};
 const expireSession=()=>{setAccessToken();window.dispatchEvent(new Event('workbench-auth-expired'));};
 const newRequestId=()=>globalThis.crypto?.randomUUID?.()??'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,(char)=>{const value=Math.floor(Math.random()*16);return (char==='x'?value:(value&0x3)|0x8).toString(16);});
-export async function api<T>(path:string, init?:RequestInit):Promise<T> {
+const readInFlight=transientReads();
+export function api<T>(path:string,init?:RequestInit):Promise<T>{
+  const token=accessToken;
+  // Only identical plain GETs share their currently pending response. Token is
+  // part of this in-memory key; nothing is retained after completion or logged.
+  if((init?.method??'GET').toUpperCase()==='GET'&&Object.keys(init??{}).every(key=>key==='method'||key==='cache')){
+    return readInFlight(`${token??''}:${base}:${path}:${init?.cache??''}`,()=>requestApi<T>(path,init,token));
+  }
+  return requestApi<T>(path,init,token);
+}
+async function requestApi<T>(path:string, init:RequestInit|undefined, token:string|undefined):Promise<T> {
   const requestId=newRequestId();
   const route=path.split('?')[0];
   const startedAt=performance.now();
   let status:number|string='NETWORK_ERROR';
   try {
-    const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', 'X-Workbench-Device':deviceId, 'X-Request-ID':requestId, ...(accessToken ? { Authorization:`Bearer ${accessToken}` } : {}), ...(init?.headers ?? {}) } });
+    const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', 'X-Workbench-Device':deviceId, 'X-Request-ID':requestId, ...(token ? { Authorization:`Bearer ${token}` } : {}), ...(init?.headers ?? {}) } });
     status=response.status;
-    if(response.status===401)expireSession();
+    if(response.status===401&&token===accessToken)expireSession();
     if (!response.ok) throw new Error(`请求失败 ${response.status}`);
     const payload=await response.json();
     if(payload?.error) throw new Error(payload.error);

@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
 from search_query import SearchQueries
+from query_scheduler import query_priority, query_request_id, PRIORITIES
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -44,6 +45,9 @@ async def request_timing_middleware(request, call_next):
     supplied_id = request.headers.get("x-request-id", "")
     request_id = supplied_id if re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}", supplied_id) else str(uuid.uuid4())
     context_token = _request_id_context.set(request_id)
+    priority = request.headers.get('x-workbench-query-priority', 'interactive')
+    priority_token = query_priority.set(priority if priority in PRIORITIES else 'interactive')
+    query_id_token = query_request_id.set(request_id)
     started_at = time.perf_counter()
     status = 500
     try:
@@ -61,6 +65,8 @@ async def request_timing_middleware(request, call_next):
             "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
         }, separators=(",", ":")))
         _request_id_context.reset(context_token)
+        query_priority.reset(priority_token)
+        query_request_id.reset(query_id_token)
 
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "dispatch_organizations", "deal_customers", "deal_organizations", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}

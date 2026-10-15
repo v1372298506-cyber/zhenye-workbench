@@ -17,6 +17,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from direct_query import DirectQueries
+from query_scheduler import QueryScheduler, query_priority, query_request_id
 from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, day_windows
 
 _logger = logging.getLogger("uvicorn.error")
@@ -337,7 +338,7 @@ class SearchQueries(DirectQueries):
         self.max_wait_seconds = budget_seconds + 6
         self._flight_lock = threading.Lock()
         self._flights: dict[str, dict[str, Any]] = {}
-        self._slots = threading.BoundedSemaphore(4)
+        self.scheduler = QueryScheduler()
 
     @classmethod
     def configured(cls):
@@ -354,9 +355,9 @@ class SearchQueries(DirectQueries):
         # Distinct consumers still apply their own authorized scope afterwards.
         return self._coalesce(json.dumps(["search_page", method, path, payload], sort_keys=True), lambda: self.client.request(method, path, payload))
 
-    def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int):
+    def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
         from app import Metrics
-        source = SearchSource(self, scopes, self.budget_seconds, history_only=operation == "historical_summary", include_details=operation in {"deep_dive", "recent_deals"})
+        source = SearchSource(self, scopes, self.budget_seconds if budget_seconds is None else budget_seconds, history_only=operation == "historical_summary", include_details=operation in {"deep_dive", "recent_deals"})
         metrics = Metrics(source)
         results = []
         for scope in scopes:
@@ -382,14 +383,23 @@ class SearchQueries(DirectQueries):
         return results
 
     def _operation(self, operation: str, scopes: list[dict[str, Any]], limit: int = 8):
-        key = json.dumps([operation, scopes, limit], sort_keys=True)
+        # A foreground read must not inherit a reference owner's queued slot.
+        # Equal in-flight provider pages still coalesce across both priorities.
+        key = json.dumps([operation, scopes, limit, query_priority.get()], sort_keys=True)
         def read():
-            if not self._slots.acquire(timeout=.5):
-                raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+            started = time.monotonic()
+            priority = query_priority.get()
             try:
-                return self._calculate(operation, scopes, limit)
-            finally:
-                self._slots.release()
+                with self.scheduler.admit(priority, timeout=min(8, self.budget_seconds)):
+                    waited = time.monotonic() - started
+                    if waited >= self.budget_seconds:
+                        raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
+                    _logger.info(json.dumps({"event": "crm_gateway_query_admission", "requestId": query_request_id.get(), "operation": operation, "priority": priority, "queueMs": round(waited*1000, 1), "result": "admitted"}))
+                    return self._calculate(operation, scopes, limit, self.budget_seconds-waited)
+            except OpenPlatformError as error:
+                if error.detail in {"OPEN_PLATFORM_QUERY_QUEUE_FULL", "OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT"}:
+                    _logger.info(json.dumps({"event": "crm_gateway_query_admission", "requestId": query_request_id.get(), "operation": operation, "priority": priority, "queueMs": round((time.monotonic()-started)*1000, 1), "result": error.detail}))
+                raise
         return self._coalesce(key, read)
 
     def summary(self, start: str, end: str, brand: str, employee_ids: list[str]):

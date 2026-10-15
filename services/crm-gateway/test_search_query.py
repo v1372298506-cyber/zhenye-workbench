@@ -1,4 +1,5 @@
 import copy
+from contextlib import ExitStack
 import unittest
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -157,18 +158,16 @@ class SearchQueryTest(unittest.TestCase):
 
     def test_query_slots_reject_overload_without_starting_more_reads(self):
         provider = Provider()
-        query = self.query(provider)
-        for _ in range(4):
-            query._slots.acquire()
-        try:
+        query = SearchQueries(provider, budget_seconds=.02)
+        with ExitStack() as stack:
+            for _ in range(4):
+                stack.enter_context(query.scheduler.admit())
             with self.assertRaises(OpenPlatformError) as error:
                 query.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
-            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_BUSY")
+            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT")
             self.assertEqual(provider.calls, [])
             self.assertEqual(query._flights, {})
-        finally:
-            for _ in range(4):
-                query._slots.release()
+        self.assertEqual(query.scheduler.active, 0)
 
     def test_upstream_failure_never_returns_partial_counts(self):
         provider = Provider()

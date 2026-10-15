@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGatewayQuery, CrmGatewayClient } from './crm-gateway';
+import {withCrmPriority} from './crm-priority';
 
 describe('CRM gateway adapter', () => {
   beforeEach(()=>vi.stubEnv('CRM_GATEWAY_READ_MODE','legacy-mirror'));
   afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it('propagates internal priority and does not retry a full/expired queue',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','test-token');
+    const fetchMock=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT'})});vi.stubGlobal('fetch',fetchMock);
+    const result=await withCrmPriority('reference',()=>new CrmGatewayClient().summary({date:'2026-10-14',crmEmployeeIds:['1'],bindingRequired:true}));
+    expect(fetchMock).toHaveBeenCalledTimes(1);expect(fetchMock.mock.calls[0][1].headers['x-workbench-query-priority']).toBe('reference');
+    expect(result.values).toEqual({});expect(result.syncStatus).toBe('STALE');expect(result.warning).toContain('排队等待超时');
+  });
   it('uses only whitelisted semantic measures', () => {
     expect(buildGatewayQuery({ month:'2026-08', crmEmployeeIds:['1836329200961851392'] })).toEqual({
       version:'1.0', dimensions:[],
