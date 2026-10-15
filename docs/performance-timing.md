@@ -1,8 +1,10 @@
 # 数据加载全链路耗时统计
 
-## #217 本地新增：源调用阶段
+## #217 已上线：源调用阶段
 
-尚未部署。`crm_gateway_search_query_timing` 补齐 `requestId` 与 `sourceTimings`，按白名单 `对象/search|tree` 分类记录：实际 `calls`、`throttleMs`（含共享限速锁等待）、`transportMs`（HTTP 请求至读取响应体）、安全 HTTP 状态计数、在途合并次数与 `coalescedWaitMs`。冷却/本地准入失败以 `LOCAL_429` 等记录，实际调用数不增加；未知路径仅记 `other`，不输出原路径。
+2026-10-15 已部署并核验日志。`crm_gateway_search_query_timing` 补齐 `requestId` 与 `sourceTimings`，按白名单 `对象/search|tree` 分类记录：实际 `calls`、`throttleMs`（含共享限速锁等待）、`transportMs`（HTTP 请求至读取响应体）、安全 HTTP 状态计数、在途合并次数与 `coalescedWaitMs`。冷却/本地准入失败以 `LOCAL_429` 等记录，实际调用数不增加；未知路径仅记 `other`，不输出原路径。
+
+一次团队周报 13.50 秒，API/网关接近，准入 0 ms；14 页的共享限速/锁等待累计约 10.56 秒，源 HTTP 读取约 2.90 秒。周/月摘要各只有一次 summary-batch。不能再把总耗时直接称为 SQL 慢；仍需用 sourceTimings 区分调用量与共享节奏争用。详见 [发布样本](release-217-20261015.md)，不是 200 人或高峰 P95 验收。
 
 `transportMs` 同时包含网络与平台处理，不等于 SQL 时间；对方仍需其 trace/执行计划。合并等待不得加算为第二次源接口执行。计时是请求级 ContextVar，线程/嵌套上下文隔离，结束释放，不新增遥测表或 CRM 缓存。小范围先完成的混合批次仍共享原预算/页数上限，不能把多个分组各给 40 秒。
 
