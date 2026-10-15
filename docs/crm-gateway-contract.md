@@ -13,7 +13,7 @@
 
 内部 `POST /v1/query-batch` 和 `POST /v1/historical-summary-batch` 每批最多 100 项，结果逐项关联与隔离。12 位成员四日只发一次工作台到网关请求，但使用现有明细接口时仍要多个分页请求，不能宣称一次开放平台调用。请求内复用同范围数据，仅合并在途的同条件页面；最多四个不同经营查询并行，全进程共享限速，额度不按用户翻倍。结果必须完整；缺字段、游标回退、冲突版本、范围外记录或预算耗尽均明确不可用，不补 0。
 
-### #215 本地接口加载调整（尚未部署）
+### #215 接口加载调整（2026-10-15 已部署）
 
 - `GET /api/metrics/personal-dashboard?date=YYYY-MM-DD` 只取本人 CRM 摘要，不再隐式读取本组与整个品牌。旧网页兼容字段 `teamBenchmark` / `brandBenchmark` 保留，但平均值为 `null`、`benchmarksPending=true`，不能冒充已计算数据。
 - 新增 `GET /api/metrics/personal-benchmarks?date=YYYY-MM-DD&scope=TEAM|BRAND`：仅业务专员，范围由服务端按当前账号的团队/品牌决定，不接受任意成员或品牌参数。页面点击后读取，参考失败不影响本人指标；CRM 不完整时客户均值/转化率为 `null`。
