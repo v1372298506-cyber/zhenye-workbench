@@ -78,7 +78,11 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_RATE_LIMITED') return '开放平台触发限流，系统会按接口返回的冷却时间停止重复请求；请稍后重试，不要频繁刷新。当前数值仍待确认，不用 0 代替。';
   if (code === 'OPEN_PLATFORM_QUERY_TIMEOUT') return '开放平台查询超时，本次未确认完整数据，请稍后重试。';
   if (code === 'OPEN_PLATFORM_SEARCH_QUERY_BUDGET') return '开放平台明细查询已达到等待或分页上限；当前结果不完整，未作为完整统计展示。';
-  if (code === 'OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE') return '开放平台暂不能完整确认跨期客户或派单关联，请补充按 ID 查询能力。';
+  if (code === 'OPEN_PLATFORM_SEARCH_CUSTOMER_PERMISSION_REQUIRED') return '开放平台未返回客户关联资料，请核对客户读取权限；当前客户归属与统计待确认，不用 0 代替。';
+  if (code === 'OPEN_PLATFORM_SEARCH_DISPATCH_ITEMS_PERMISSION_REQUIRED') return '开放平台未返回派单项目明细，请核对派单明细读取权限；项目占比暂不展示，不按 0 处理。';
+  if (code === 'OPEN_PLATFORM_SEARCH_DEAL_ITEMS_PERMISSION_REQUIRED') return '开放平台未返回成交项目明细，请核对成交明细读取权限；成交项目分析暂不展示，不按 0 处理。';
+  if (code === 'OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT') return '开放平台已撤除独立项目明细入口，需通过派单或成交主查询读取内嵌明细。';
+  if (code === 'OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE') return '开放平台返回的客户或派单关联不完整，请核查关联记录或数据就绪情况；当前数值待确认，不用 0 代替。';
   if (code === 'OPEN_PLATFORM_SEARCH_AMBIGUOUS_RECORD') return '开放平台返回同 ID 的冲突版本，无法确认最新记录，请由接口方核查。';
   if (code === 'OPEN_PLATFORM_SEARCH_INVALID_CURSOR') return '开放平台分页游标未向前推进，请由接口方核查。';
   if (code === 'OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED') return '开放平台返回了筛选范围外的记录，本次未使用这些数据，请由接口方核查筛选条件。';

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGatewayQuery, CrmGatewayClient, syncWarning } from './crm-gateway';
+
+it.each([
+  ['OPEN_PLATFORM_SEARCH_CUSTOMER_PERMISSION_REQUIRED','客户读取权限'],
+  ['OPEN_PLATFORM_SEARCH_DISPATCH_ITEMS_PERMISSION_REQUIRED','派单明细读取权限'],
+  ['OPEN_PLATFORM_SEARCH_DEAL_ITEMS_PERMISSION_REQUIRED','成交明细读取权限'],
+  ['OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT','内嵌明细'],
+])('explains v14 unavailable data safely: %s',(code,reason)=>{
+  expect(syncWarning(code)).toContain(reason);
+});
 import {withCrmPriority} from './crm-priority';
 
 describe('CRM gateway adapter', () => {

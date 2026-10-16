@@ -19,7 +19,7 @@ from typing import Any
 from direct_query import DirectQueries
 from query_scheduler import QueryScheduler, query_priority, query_request_id
 from query_observation import observe_source, record_source_wait, source_timings
-from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, day_windows
+from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, search_payload
 
 _logger = logging.getLogger("uvicorn.error")
 REQUIRED_FIELDS = {
@@ -44,7 +44,7 @@ def chunks(values: set[str] | list[str]):
 def id_filter(field: str, values: list[str]) -> dict[str, Any]:
     if any(not value.isdigit() for value in values):
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
-    return {"field": field, "op": "in", "values": [int(value) for value in values]}
+    return {"field": field, "op": "in", "values": list(values)}
 
 
 def uncovered_ranges(start: str, end: str, covered: list[tuple[str,str]]) -> list[tuple[str,str]]:
@@ -115,6 +115,8 @@ class SearchSource:
                 target[key] = row
 
     def search(self, kind: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        if kind in {"dispatch_items", "deal_items"}:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT")
         key = json.dumps([kind, filters], sort_keys=True)
         if key in self._loaded:
             return self._loaded[key]
@@ -123,24 +125,8 @@ class SearchSource:
         while True:
             self.check_budget()
             conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1]}]
-            payload: dict[str, Any] = {"limit": 200, "after": after}
-            direct = kind in {"dispatches", "deals"} and self.include_details
-            if direct:
-                for condition in conditions:
-                    field = condition["field"]
-                    if field in payload:
-                        raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
-                    if condition["op"] == "in":
-                        payload[field] = [str(value) for value in condition["values"]] if field.endswith("_id") or field == "create_by" else condition["values"]
-                    elif condition["op"] == "between":
-                        payload[field] = [condition["value"], condition["high_value"]]
-                    else:
-                        raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
-            else:
-                payload["filters"] = conditions
-                properties = OBJECT_PROPERTIES[kind]
-                if properties:
-                    payload["properties"] = properties
+            payload = search_payload(conditions, after)
+            direct = kind in {"dispatches", "deals"}
             response = self.client.request("POST", f"/api/open/crm/v1/{OBJECTS[kind][2]}/search", payload)
             self.pages += 1
             rows = response.get("results")
@@ -149,8 +135,14 @@ class SearchSource:
             safe_rows = []
             for raw in rows:
                 # Explicit whitelisting happens before any request-local map
-                # retains data. v10 may add PII even to projected old responses.
-                row = {field: raw[field] for field in OBJECT_PROPERTIES[kind] if field in raw} if OBJECT_PROPERTIES[kind] else {field: raw[field] for field in ("crm_employee_id", "create_time", "enable_flag", "del_flag", "managed_channels", "departments") if field in raw}
+                # retains data. v14 always returns all authorized fields.
+                row = {field: raw[field] for field in OBJECT_PROPERTIES[kind] if field in raw and field != "data_type"} if OBJECT_PROPERTIES[kind] else {field: raw[field] for field in ("crm_employee_id", "create_time", "enable_flag", "del_flag") if field in raw}
+                if kind == "employees":
+                    for collection, identity in (("managed_channels", "channel_id"), ("departments", "dept_id")):
+                        linked = raw.get(collection)
+                        if not isinstance(linked, list) or any(not isinstance(item, dict) or not str(item.get(identity, "")).isdigit() for item in linked):
+                            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
+                        row[collection] = [{identity: str(item[identity])} for item in linked]
                 for condition in conditions:
                     field = condition["field"]
                     if field not in row:
@@ -170,30 +162,40 @@ class SearchSource:
                         if not matches:
                             raise OpenPlatformError(502, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
                 if direct:
+                    if "customer" not in raw:
+                        raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_CUSTOMER_PERMISSION_REQUIRED")
                     customer = raw.get("customer")
-                    items = raw.get("items")
                     if customer is None:
                         raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE")
-                    if not isinstance(customer, dict) or not REQUIRED_FIELDS["customers"].issubset(customer) or str(customer["customer_id"]) != str(row["customer_id"]) or not isinstance(items, list):
+                    if not isinstance(customer, dict) or not REQUIRED_FIELDS["customers"].issubset(customer) or str(customer["customer_id"]) != str(row["customer_id"]):
                         raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
                     safe_customer = {field: customer[field] for field in OBJECT_PROPERTIES["customers"] if field in customer}
                     self._merge(self._known.setdefault("customers", {}), "customers", [safe_customer])
+                    selected_channels = {str(value) for value in payload.get("channel_id", [])}
+                    if selected_channels and str(safe_customer["channel_id"]) not in selected_channels:
+                        raise OpenPlatformError(502, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
+                    if not self.include_details:
+                        safe_rows.append(row)
+                        continue
                     item_kind = "dispatch_items" if kind == "dispatches" else "deal_items"
+                    if "items" not in raw:
+                        permission = "DISPATCH" if kind == "dispatches" else "DEAL"
+                        raise OpenPlatformError(503, f"OPEN_PLATFORM_SEARCH_{permission}_ITEMS_PERMISSION_REQUIRED")
+                    items = raw["items"]
+                    if not isinstance(items, list):
+                        raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
                     parent = "dispatch_id" if kind == "dispatches" else "deal_id"
                     safe_items = []
                     for item in items:
                         if not isinstance(item, dict):
                             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
-                        safe_item = {field: item[field] for field in OBJECT_PROPERTIES[item_kind] if field in item}
+                        safe_item = {field: item[field] for field in OBJECT_PROPERTIES[item_kind] if field in item and field != "data_type"}
                         safe_item.setdefault(parent, row[parent])
                         if not REQUIRED_FIELDS[item_kind].issubset(safe_item) or str(safe_item[parent]) != str(row[parent]) or str(safe_item["customer_id"]) != str(row["customer_id"]):
                             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
                         safe_items.append(safe_item)
                     self._merge(self._known.setdefault(item_kind, {}), item_kind, safe_items)
                     self._embedded_parents[item_kind].add(str(row[parent]))
-                    selected_channels = {str(value) for value in payload.get("channel_id", [])}
-                    if selected_channels and str(safe_customer["channel_id"]) not in selected_channels:
-                        raise OpenPlatformError(502, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
                 safe_rows.append(row)
             self._merge(result, kind, safe_rows)
             stamp = response.get("server_time")
@@ -217,11 +219,10 @@ class SearchSource:
         return values
 
     def period(self, kind: str, start: str, end: str, extra: list[dict[str, Any]] | None = None, field: str = "create_time") -> list[dict[str, Any]]:
-        result: dict[str, dict[str, Any]] = {}
-        for low, high in day_windows(start, end):
-            filters = [{"field": field, "op": "between", "value": f"{low} 00:00:00", "high_value": f"{high} 23:59:59"}, *(extra or [])]
-            self._merge(result, kind, self.search(kind, filters))
-        return list(result.values())
+        # v14 has no date-span ceiling; paging and the original total budget
+        # still bound this read. Do not multiply empty scans every 30 days.
+        filters = [{"field": field, "op": "between", "value": f"{start} 00:00:00", "high_value": f"{end} 23:59:59"}, *(extra or [])]
+        return self.search(kind, filters)
 
     def records(self, kind: str) -> list[dict[str, Any]]:
         cache_key = f"dictionary:{kind}"
@@ -244,7 +245,7 @@ class SearchSource:
                 for row in nodes:
                     if not isinstance(row, dict):
                         raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
-                    rows.append({key: value for key, value in row.items() if key != "children"})
+                    rows.append({key: row[key] for key in OBJECT_PROPERTIES[kind] if key in row})
                     flatten(row.get("children", []), depth + 1)
             flatten(response.get("results"))
         elif kind == "organizations":
@@ -274,10 +275,9 @@ class SearchSource:
         if kind not in self._events:
             channels = self.query_channels()
             if self.history_only:
-                # v10 allows one-sided cutoffs without the 31-day span cap.
-                # Read history only through the requested cutoff, not today's
-                # events; still apply each batch scope's original range below.
-                rows = [row for batch in chunks(channels) for row in self.search(kind, [id_filter("channel_id", batch), {"field": "create_time", "op": "lte", "value": f"{self.end} 23:59:59"}])]
+                # Preserve the caller's original historical range. v14 has no
+                # lte operator; neither omit the cutoff nor invent a new start.
+                rows = [row for batch in chunks(channels) for row in self.period(kind, self.start, self.end, [id_filter("channel_id", batch)])]
             else:
                 rows = self.period_rows(kind)
             self._events[kind] = [row for row in rows if live(row)]

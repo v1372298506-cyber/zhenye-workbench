@@ -1,14 +1,10 @@
-"""Taoxi Open Platform client and durable CRM read cache.
+"""Signed v14 client plus disabled legacy-mirror implementation.
 
-The gateway keeps three deliberately small kinds of local state:
-
-* a customer-to-channel index, needed to attribute later dispatches and deals;
-* a rolling operating cache for the current dashboard window; and
-* compact dispatch/deal ledgers used to build historical aggregate snapshots.
-
-It never exposes this module, upstream credentials, or raw provider responses
-to browsers. Provider ids remain opaque strings so 64-bit ids are never rounded
-by JavaScript.
+Active SearchQueries uses only this client's signing, throttling and transport;
+it never instantiates CrmMirror or persists CRM records/results. Historical
+mirror code remains for old-release recovery, not as a v14 data fallback.
+Neither credentials nor raw provider responses are exposed to browsers.
+Provider IDs stay decimal strings, preserving 64-bit identifiers exactly.
 """
 from __future__ import annotations
 
@@ -18,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -41,6 +38,71 @@ class OpenPlatformError(RuntimeError):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+def search_payload(filters: list[dict[str, Any]] | None = None, after: str = "0", limit: int = 200) -> dict[str, Any]:
+    """Translate internal predicates to the v14 wire format, never legacy keys.
+
+    Internal gateway/mirror contracts are not provider protocols. Keep their
+    predicates local; v14 accepts only top-level business fields and paging.
+    """
+    def invalid():
+        return OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
+
+    if not isinstance(after, str) or not re.fullmatch(r"[0-9]+", after) or type(limit) is not int or not 1 <= limit <= 200:
+        raise invalid()
+    if filters is not None and not isinstance(filters, list):
+        raise invalid()
+    payload: dict[str, Any] = {"limit": limit, "after": after}
+    reserved = {"limit", "after", "filters", "properties", "op", "value", "values", "high_value"}
+    for condition in filters or []:
+        if not isinstance(condition, dict):
+            raise invalid()
+        field, operator = condition.get("field"), condition.get("op")
+        if not isinstance(field, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", field) or field in reserved or field in payload:
+            raise invalid()
+        if operator == "in":
+            value = condition.get("values")
+            if not isinstance(value, list) or not 1 <= len(value) <= 500:
+                raise invalid()
+        elif operator == "between":
+            if not field.endswith(("_time", "_date")):
+                raise invalid()
+            value = [condition.get("value"), condition.get("high_value")]
+        elif operator == "eq":
+            value = condition.get("value")
+            if isinstance(value, list):
+                raise invalid()
+        else:
+            # In particular, do not silently drop obsolete gte/lte cutoffs.
+            raise invalid()
+        if isinstance(value, list) and not 1 <= len(value) <= 500:
+            raise invalid()
+        values = value if isinstance(value, list) else [value]
+        if field.endswith("_id") or field in {"create_by", "org_type"}:
+            if any(type(item) not in {int, str} or not re.fullmatch(r"[0-9]+", str(item)) for item in values):
+                raise invalid()
+            values = [str(item) for item in values]
+            value = values if isinstance(value, list) else values[0]
+        elif field.endswith("_time") or field.endswith("_date"):
+            if operator == 'in':
+                raise invalid()
+            pattern = r"\d{4}-\d{2}-\d{2}" + (r" \d{2}:\d{2}:\d{2}" if field.endswith("_time") else "")
+            if isinstance(value, list) and len(value) != 2:
+                raise invalid()
+            if any(not isinstance(item, str) or not re.fullmatch(pattern, item) for item in values):
+                raise invalid()
+            try:
+                for item in values:
+                    datetime.fromisoformat(item)
+            except ValueError:
+                raise invalid()
+            if isinstance(value, list) and value[0] > value[1]:
+                raise invalid()
+        elif any(type(item) is not int for item in values):
+            raise invalid()
+        payload[field] = value
+    return payload
 
 
 _SAFE_SYNC_ERROR_CODES = frozenset(
@@ -341,15 +403,18 @@ class OpenPlatformClient:
         }
 
     def search_page(self, object_name: str, after: str = "0", filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> tuple[list[dict[str, Any]], str | None]:
-        payload: dict[str, Any] = {"filters": filters or [], "limit": 200, "after": after}
-        if properties:
-            payload["properties"] = properties
+        if object_name in {"dispatch-items", "deal-items"}:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT")
+        payload = search_payload(filters, after)
         response = self.request("POST", f"/api/open/crm/v1/{object_name}/search", payload)
         rows = response.get("results")
         if not isinstance(rows, list):
             raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESULTS")
         next_after = str(((response.get("paging") or {}).get("next") or {}).get("after") or "") or None
-        return [row for row in rows if isinstance(row, dict)], next_after
+        # properties remains a LOCAL projection for legacy callers, never a
+        # provider parameter. The active adapter applies its own safe whitelist.
+        selected = [{key: row[key] for key in properties if key in row} if properties else row for row in rows if isinstance(row, dict)]
+        return selected, next_after
 
     def search(self, object_name: str, filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> list[dict[str, Any]]:
         after = "0"
@@ -392,26 +457,19 @@ READ_CACHE_SCHEMA_VERSION = "3"
 PROJECT_LABEL_BACKFILL_VERSION = "open-platform-v3-data-name"
 LEDGER_DIMENSION_BACKFILL_VERSION = "v1"
 
-# Keep request fields explicit.  Incremental sync is only sound when the
-# provider returns update_time together with every record used by aggregates.
+# Local safe projection only: v14 does not accept properties on the wire.
+# Active reads strip personal information before request-local retention.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
     "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag"],
     "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
     "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],
     "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "amount", "deal_date", "deal_status", "transaction_type", "update_time", "del_flag"],
-    # The v3 employee endpoint returns every field the gateway needs by
-    # default.  Its live implementation rejects a properties list despite
-    # accepting the same fields in the response, so omit properties entirely
-    # and retain the documented default schema.
+    # Employee relationships are projected separately by the active adapter.
     "employees": [],
-    # The department endpoint follows the same live behaviour: its default
-    # v3 schema contains the tree fields (dept_id, parent_id and leaders),
-    # while an explicit whitelist is not needed for a durable mirror.
+    # Kept for the disabled legacy mirror; active reads never scan departments.
     "departments": [],
-    # Dictionary APIs permit an update_time filter, but the field is not in
-    # their response whitelist.  They are small full snapshots, so requesting
-    # only documented fields is both correct and avoids a blocking 400.
+    # Some dictionary times are filter-only, not response fields.
     "channels": ["channel_id", "channel_name", "channel_type_id", "customer_pool_id", "enable_flag", "del_flag"],
     "projects": ["project_id", "project_name", "type_id", "enable_flag", "del_flag"],
     "project_types": ["type_id", "type_name", "parent_id", "del_flag"],

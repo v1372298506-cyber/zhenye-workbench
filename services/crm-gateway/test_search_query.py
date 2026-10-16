@@ -1,7 +1,6 @@
 import copy
 from contextlib import ExitStack
 import unittest
-from datetime import date, timedelta
 from unittest.mock import patch
 
 import app
@@ -26,25 +25,38 @@ class Provider:
             "organization-types": [{"type_id": 1, "type_name": "机构分类", "parent_id": None, "children": []}],
         }
 
+    @staticmethod
+    def wire_ids(value):
+        if isinstance(value, list):
+            return [Provider.wire_ids(item) for item in value]
+        if isinstance(value, dict):
+            return {key: str(item) if item is not None and (key.endswith('_id') or key in {'create_by','org_type'}) else Provider.wire_ids(item) for key,item in value.items()}
+        return value
+
     def request(self, method, path, payload):
         self.calls.append((method, path, copy.deepcopy(payload)))
         kind = path.split("/")[-2]
+        if kind in {'dispatch-items','deal-items'}:
+            raise OpenPlatformError(404,'OPEN_PLATFORM_HTTP_404')
+        if not isinstance(payload,dict) or any(key in payload for key in ('filters','properties','op','value','values','high_value')):
+            raise OpenPlatformError(400,'OPEN_PLATFORM_HTTP_400')
         if self.fail_kind == kind:
             raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
         rows = copy.deepcopy(self.datasets.get(kind, []))
         if path.endswith("/tree"):
-            return {"results": rows, "paging": {}}
-        direct = "filters" not in payload and not path.endswith("/tree")
-        conditions = payload.get("filters")
-        if conditions is None:
-            conditions = []
-            for field, value in payload.items():
-                if field in {"limit", "after"}:
-                    continue
-                if field in {"create_time", "update_time", "deal_date"}:
-                    conditions.append({"field": field, "op": "between", "value": value[0], "high_value": value[1]})
-                else:
-                    conditions.append({"field": field, "op": "in", "values": value if isinstance(value, list) else [value]})
+            assert payload == {}
+            return {"results": self.wire_ids(rows), "paging": {}}
+        conditions = []
+        for field, value in payload.items():
+            if field in {"limit", "after"}:
+                continue
+            if field.endswith('_id') or field in {'create_by','org_type'}:
+                assert all(isinstance(item,str) and item.isascii() and item.isdigit() for item in (value if isinstance(value,list) else [value]))
+            if field in {"create_time", "update_time", "deal_date"}:
+                assert isinstance(value,list) and len(value)==2
+                conditions.append({"field": field, "op": "between", "value": value[0], "high_value": value[1]})
+            else:
+                conditions.append({"field": field, "op": "in", "values": value if isinstance(value, list) else [value]})
         for condition in conditions:
             field = condition["field"]
             if condition["op"] == "in":
@@ -56,11 +68,9 @@ class Provider:
                 rows = [row for row in rows if str(value(row)) in {str(item) for item in condition["values"]}]
             elif condition["op"] == "between":
                 rows = [row for row in rows if condition["value"] <= str(row.get(field, "")) <= condition["high_value"]]
-            elif condition["op"] == "lte":
-                rows = [row for row in rows if str(row.get(field, "")) <= condition["value"]]
-            elif condition["op"] == "gte":
-                rows = [row for row in rows if str(row.get(field, "")) >= condition["value"]]
-        if direct and kind in {"dispatches", "deals"}:
+        if kind == 'employees':
+            for row in rows:row.setdefault('departments',[])
+        if kind in {"dispatches", "deals"}:
             parent = "dispatch_id" if kind == "dispatches" else "deal_id"
             for row in rows:
                 customer = next((copy.deepcopy(item) for item in self.datasets["customers"] if item["customer_id"] == row["customer_id"]), None)
@@ -69,7 +79,7 @@ class Provider:
                 row["customer"] = customer
                 row["customer_name"] = "do-not-retain"
                 row["items"] = [copy.deepcopy(item) for item in self.datasets.get("dispatch-items" if kind == "dispatches" else "deal-items", []) if item[parent] == row[parent]]
-        return {"results": rows, "paging": {}, "server_time": "2026-10-14 11:00:00"}
+        return {"results": self.wire_ids(rows), "paging": {}, "server_time": "2026-10-14 11:00:00"}
 
 
 class SearchQueryTest(unittest.TestCase):
@@ -87,8 +97,7 @@ class SearchQueryTest(unittest.TestCase):
             windows=[]
             for _,path,body in provider.calls:
                 if path.endswith(f'/{kind}/search'):
-                    conditions=[item for item in body.get('filters',[]) if item['field']=='create_time' and item['op']=='between']
-                    windows.extend((item['value'][:10],item['high_value'][:10]) for item in conditions)
+                    if 'create_time' in body:windows.append(tuple(value[:10] for value in body['create_time']))
             self.assertEqual(windows,[('2026-10-07','2026-10-13'),('2026-10-01','2026-10-06')])
         self.assertEqual(sum(path.endswith('employees/search') for _,path,_ in provider.calls),1)
         self.assertEqual(sum(path.endswith('channel-types/tree') for _,path,_ in provider.calls),1)
@@ -97,8 +106,7 @@ class SearchQueryTest(unittest.TestCase):
     def test_broad_range_failure_does_not_erase_a_completed_narrow_item(self):
         provider=Provider();original=provider.request
         def fail_month(method,path,payload):
-            conditions=payload.get('filters',[])
-            if path.endswith('/customers/search') and any(item['field']=='create_time' and item.get('value','').startswith('2026-10-01') for item in conditions):
+            if path.endswith('/customers/search') and payload.get('create_time',[''])[0].startswith('2026-10-01'):
                 raise OpenPlatformError(503,'OPEN_PLATFORM_SEARCH_QUERY_BUDGET')
             return original(method,path,payload)
         provider.request=fail_month;query=self.query(provider)
@@ -136,12 +144,13 @@ class SearchQueryTest(unittest.TestCase):
         self.query(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
         self.assertTrue(all(path.endswith(("/search", "/tree")) for _, path, _ in provider.calls))
         employee = next(body for _, path, body in provider.calls if path.endswith("employees/search"))
-        self.assertEqual(employee["filters"][0]["values"], [1])
-        # v10 narrows upstream reads to the requested customer channels.
+        self.assertEqual(employee['crm_employee_id'], ['1'])
+        # v14 keeps customer-channel narrowing and never sends legacy keys.
         for _, path, body in provider.calls:
             if path.endswith(("dispatches/search", "deals/search")):
-                self.assertIn({"field": "channel_id", "op": "in", "values": [10]}, body["filters"])
-                self.assertNotIn("items", body["properties"])
+                self.assertEqual(body['channel_id'], ['10'])
+                self.assertNotIn('filters',body)
+                self.assertNotIn('properties',body)
 
     def test_batch_shares_period_reads_and_does_not_retain_results(self):
         provider = Provider()
@@ -171,18 +180,21 @@ class SearchQueryTest(unittest.TestCase):
         self.assertEqual(row["deal_amount"], .3)
         for _, path, body in provider.calls:
             if path.endswith("customers/search"):
-                self.assertTrue(any(item["field"] == "customer_id" for item in body["filters"]))
-                self.assertFalse(any(item["field"] in {"create_time", "update_time"} for item in body["filters"]))
+                self.assertIn('customer_id',body)
+                self.assertNotIn('create_time',body)
+                self.assertNotIn('update_time',body)
 
-    def test_history_uses_one_sided_cutoff_and_excludes_later_events(self):
+    def test_history_preserves_original_start_and_cutoff_and_excludes_later_events(self):
         provider = Provider()
         provider.datasets["dispatches"].append({**provider.datasets["dispatches"][0], "dispatch_id": 204, "create_time": "2026-10-14 01:00:00", "update_time": "2026-10-14 01:00:00"})
+        provider.datasets['deals'].append({**provider.datasets['deals'][0],'deal_id':304,'amount':700,'create_time':'2023-01-01 00:00:00','update_time':'2023-01-01 00:00:00'})
         row = self.query(provider).historical_summary("2024-01-01", "2026-10-13", "ZHENYAN", ["1"])
         self.assertEqual(row["dispatch_customers"], 2)
+        self.assertEqual(row['deal_amount'],.3)
         for _, path, body in provider.calls:
             if path.endswith(("dispatches/search", "deals/search")):
-                self.assertIn({"field": "create_time", "op": "lte", "value": "2026-10-13 23:59:59"}, body["filters"])
-                self.assertFalse(any(item["op"] == "between" for item in body["filters"]))
+                self.assertEqual(body['create_time'], ['2024-01-01 00:00:00','2026-10-13 23:59:59'])
+                self.assertNotIn('filters',body)
 
     def test_history_rejects_ignored_cutoff(self):
         provider = Provider()
@@ -261,15 +273,13 @@ class SearchQueryTest(unittest.TestCase):
         self.assertEqual({project["name"] for project in row["dispatch_projects"]}, {"A", "B"})
         self.assertEqual(row["gmv"], .3)
 
-    def test_periods_are_split_under_platform_maximum(self):
+    def test_cross_year_period_is_not_split_by_the_removed_thirty_day_limit(self):
         provider = Provider()
-        scope = SearchQueries.scope("2026-07-01", "2026-10-13", "ZHENYAN", ["1"])
+        scope = SearchQueries.scope("2023-07-01", "2026-10-13", "ZHENYAN", ["1"])
         source = SearchSource(provider, [scope])
         source.period("customers", scope["date_from"], scope["date_to"])
-        for _, _, body in provider.calls:
-            window = next(item for item in body["filters"] if item["field"] == "create_time")
-            low, high = window["value"], window["high_value"]
-            self.assertLessEqual((date.fromisoformat(high[:10]) - date.fromisoformat(low[:10])).days, 30)
+        self.assertEqual(len(provider.calls),1)
+        self.assertEqual(provider.calls[0][2]['create_time'],['2023-07-01 00:00:00','2026-10-13 23:59:59'])
 
     def test_inline_customer_and_items_remove_all_counterpart_backqueries(self):
         provider = Provider()
@@ -318,6 +328,97 @@ class SearchQueryTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError) as error:
             self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
         self.assertEqual(error.exception.detail, "OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE")
+
+    def test_missing_inline_permissions_are_not_successful_zero_projects(self):
+        for kind,field,code in [('dispatches','customer','CUSTOMER'),('dispatches','items','DISPATCH_ITEMS'),('deals','items','DEAL_ITEMS')]:
+            with self.subTest(kind=kind,field=field):
+                provider=Provider();original=provider.request
+                def missing(method,path,payload):
+                    result=original(method,path,payload)
+                    if path.endswith(f'/{kind}/search'):
+                        for row in result['results']:row.pop(field,None)
+                    return result
+                provider.request=missing
+                with self.assertRaises(OpenPlatformError) as error:self.query(provider).deep_dive('2026-10-13','2026-10-13','ZHENYAN',['1'])
+                self.assertEqual(error.exception.detail,f'OPEN_PLATFORM_SEARCH_{code}_PERMISSION_REQUIRED')
+
+    def test_summary_does_not_require_project_permissions_or_backquery_customers(self):
+        provider=Provider();original=provider.request
+        def missing_items(method,path,payload):
+            result=original(method,path,payload)
+            if path.endswith(('/dispatches/search','/deals/search')):
+                for row in result['results']:row.pop('items',None)
+            return result
+        provider.request=missing_items
+        row=self.query(provider).summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(row['dispatch_customers'],2);self.assertEqual(row['deal_amount'],.3)
+        customer_reads=[body for _,path,body in provider.calls if path.endswith('/customers/search')]
+        self.assertEqual(len(customer_reads),1);self.assertIn('create_time',customer_reads[0])
+
+    def test_missing_customer_permission_makes_summary_unavailable(self):
+        provider=Provider();original=provider.request
+        def missing_customer(method,path,payload):
+            result=original(method,path,payload)
+            if path.endswith('/dispatches/search'):
+                for row in result['results']:row.pop('customer',None)
+            return result
+        provider.request=missing_customer
+        with self.assertRaises(OpenPlatformError) as error:self.query(provider).summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(error.exception.detail,'OPEN_PLATFORM_SEARCH_CUSTOMER_PERMISSION_REQUIRED')
+
+    def test_v14_string_ids_survive_scope_mapping_without_precision_loss(self):
+        provider=Provider();employee='9007199254740993123';channel='9007199254740993223'
+        provider.datasets['employees'][0]['crm_employee_id']=employee
+        provider.datasets['employees'][0]['managed_channels'][0]['channel_id']=channel
+        provider.datasets['channels'][0]['channel_id']=channel
+        for row in provider.datasets['customers']:
+            if row['channel_id']==10:row['channel_id']=channel
+        row=self.query(provider).summary('2026-10-13','2026-10-13','ZHENYAN',[employee])
+        self.assertEqual(row['total_customers'],2)
+        self.assertEqual(next(body['crm_employee_id'] for _,path,body in provider.calls if path.endswith('/employees/search')),[employee])
+        self.assertEqual(next(body['channel_id'] for _,path,body in provider.calls if path.endswith('/dispatches/search')),[channel])
+
+    def test_all_response_fields_are_sanitized_before_any_request_local_retention(self):
+        provider=Provider();original=provider.request
+        def private_fields(method,path,payload):
+            result=original(method,path,payload)
+            for row in result.get('results',[]):
+                row.update({'customer_name':'private-marker','phone_number':['private-marker'],'wechat_number':['private-marker'],'collaborators':[{'employee_name':'private-marker'}]})
+                if path.endswith('/employees/search'):
+                    for item in row['managed_channels']:item['channel_name']='private-marker'
+            return result
+        provider.request=private_fields
+        for details in (True,False):
+            source=SearchSource(provider,[SearchQueries.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])],include_details=details)
+            source._event_rows('dispatches')
+            self.assertNotIn('private-marker',str(source.request_state))
+            self.assertNotIn('private-marker',str(source._loaded))
+            self.assertNotIn('private-marker',str(source._events))
+            self.assertNotIn('do-not-retain',str(source.request_state))
+
+    def test_v14_cursor_pages_keep_exact_ids_and_complete_customer_counts(self):
+        provider=Provider();original=provider.request
+        def paged(method,path,payload):
+            result=original(method,path,payload)
+            if path.endswith('/customers/search') and 'create_time' in payload:
+                rows=sorted((row for row in result['results'] if int(row['customer_id'])>int(payload['after'])),key=lambda row:int(row['customer_id']))
+                result['results']=rows[:1]
+                result['paging']={'next':{'after':rows[0]['customer_id']}} if len(rows)>1 else {}
+            return result
+        provider.request=paged
+        row=self.query(provider).summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(row['total_customers'],2)
+        self.assertEqual([body['after'] for _,path,body in provider.calls if path.endswith('/customers/search')],['0','102'])
+
+    def test_v14_cursor_regression_is_not_treated_as_a_complete_page_set(self):
+        provider=Provider();original=provider.request
+        def invalid_cursor(method,path,payload):
+            result=original(method,path,payload)
+            if path.endswith('/customers/search'):result['paging']={'next':{'after':'0'}}
+            return result
+        provider.request=invalid_cursor
+        with self.assertRaises(OpenPlatformError) as error:self.query(provider).summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(error.exception.detail,'OPEN_PLATFORM_SEARCH_INVALID_CURSOR')
 
     def test_direct_default_factory_uses_search_not_proposed_endpoint(self):
         with patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_QUERY_PATH": ""}), patch("app.SearchQueries.configured", return_value=self.query()), patch("app.DirectQueries.configured") as aggregates:
