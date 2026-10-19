@@ -233,6 +233,12 @@ class DirectQueries:
         value["organization_types"] = [{"id": _text(item, "id"), "name": _text(item, "name"), "path": _text(item, "path"), **_counts(item, ("dispatch_organizations", "dispatch_customers", "deal_organizations", "deal_customers"), "gmv")} for item in _rows(row.get("organization_types"))]
         return value
 
+    def dispatch_projects(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+        # Explicit old /query-contract deployments keep their supported deep
+        # operation; do not invent a new operation on the external platform.
+        value = self.deep_dive(start, end, brand, employee_ids)
+        return {key: value[key] for key in ("deal_orders", "gmv", "dispatch_projects")}
+
     def recent_deals(self, start: str, end: str, brand: str, employee_ids: list[str], limit: int) -> dict[str, Any]:
         row, _ = self._request("recent_deals", scope=self.scope(start, end, brand, employee_ids), limit=limit)
         deals = _rows(row.get("deals"))

@@ -76,6 +76,7 @@ class SearchSource:
         self.page_limit = page_limit
         self.history_only = history_only
         self.include_details = include_details
+        self.dispatch_only = False
         self.pages = 0
         self.start = min(scope["date_from"] for scope in scopes)
         self.end = max(scope["date_to"] for scope in scopes)
@@ -191,7 +192,7 @@ class SearchSource:
                     selected_channels = {str(value) for value in payload.get("channel_id", [])}
                     if selected_channels and str(safe_customer["channel_id"]) not in selected_channels:
                         raise OpenPlatformError(502, "OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED")
-                    if not self.include_details:
+                    if not self.include_details or (self.dispatch_only and kind == "deals"):
                         safe_rows.append(row)
                         continue
                     item_kind = "dispatch_items" if kind == "dispatches" else "deal_items"
@@ -464,6 +465,9 @@ class SearchQueries(DirectQueries):
         pages = 0
         for _,group in sorted(groups.items()):
             source = SearchSource(self,scopes,max(0,deadline-time.monotonic()),max(0,200-pages),history_only=operation == "historical_summary",include_details=operation in {"deep_dive","recent_deals"},request_state=request_state)
+            source.dispatch_only = operation == "dispatch_projects"
+            if source.dispatch_only:
+                source.include_details = True
             if operation == "summary":
                 source.start = min(scope["date_from"] for _,scope in group)
                 source.end = max(scope["date_to"] for _,scope in group)
@@ -500,6 +504,8 @@ class SearchQueries(DirectQueries):
                             raise
                     if operation == "deep_dive":
                         value = metrics.deep_dive(*args)
+                    elif operation == "dispatch_projects":
+                        value = metrics.deep_dive(*args, dispatch_only=True)
                     elif operation == "recent_deals":
                         value = {"deals":metrics.recent_deals(scope["date_from"][:7],scope["brand"],scope["crm_employee_ids"],limit)}
                     elif operation == "historical_summary":
@@ -640,6 +646,12 @@ class SearchQueries(DirectQueries):
 
     def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str]):
         result = self._operation("deep_dive", [self.scope(start, end, brand, employee_ids)])[0]
+        if "error" in result:
+            raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
+        return result["rows"][0]
+
+    def dispatch_projects(self, start: str, end: str, brand: str, employee_ids: list[str]):
+        result = self._operation("dispatch_projects", [self.scope(start, end, brand, employee_ids)])[0]
         if "error" in result:
             raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
         return result["rows"][0]

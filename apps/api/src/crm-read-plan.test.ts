@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {needsBrandCrm,readSummaryPlan,resolvedManagerRules} from './crm-read-plan';
+import {needsBrandCrm,readSummaryPlan,readWeeklySections,resolvedManagerRules} from './crm-read-plan';
 
 afterEach(()=>vi.unstubAllEnvs());
 describe('scoped CRM read plans',()=>{
@@ -38,7 +38,24 @@ describe('scoped CRM read plans',()=>{
     const source=readFileSync('src/main.ts','utf8');
     for(const [first,next] of [['brand-summary','sales-board'],['weekly-report','weekly-report/projects'],['today','team-ranking']]){
       const route=source.split(`@Get('metrics/${first}')`)[1].split(`@Get('metrics/${next}')`)[0];
-      expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
+      expect(route).toContain(first==='weekly-report'?'readWeeklySections(this.crm':'readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
     }
+  });
+  it('week-only reads return independently and never start the monthly request',async()=>{
+    const week={startDate:'2026-10-12',endDate:'2026-10-18',brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true};
+    const month={...week,startDate:'2026-10-01'},summary=vi.fn().mockResolvedValue({values:{total_customers:7}}),summaries=vi.fn();
+    expect(await readWeeklySections({summary,summaries},week,month,'week')).toEqual({week:{values:{total_customers:7}}});
+    expect(summary).toHaveBeenCalledExactlyOnceWith(week,8);expect(summaries).not.toHaveBeenCalled();
+  });
+  it('month-only retries retain the original full month cutoff without rereading week',async()=>{
+    const week={startDate:'2026-10-12',endDate:'2026-10-18'},month={...week,startDate:'2026-10-01'};
+    const summary=vi.fn().mockResolvedValue({values:{gmv:42}}),summaries=vi.fn();
+    expect(await readWeeklySections({summary,summaries},week,month,'month')).toEqual({monthData:{values:{gmv:42}}});
+    expect(summary).toHaveBeenCalledExactlyOnceWith(month,8);expect(summaries).not.toHaveBeenCalled();
+  });
+  it('retains the original combined response for clients omitting the section',async()=>{
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');const summary=vi.fn(),summaries=vi.fn().mockResolvedValue([{values:{gmv:7}},{values:{gmv:18}}]);
+    expect(await readWeeklySections({summary,summaries},{date:'2026-10-18'},{month:'2026-10'},'all')).toEqual({week:{values:{gmv:7}},monthData:{values:{gmv:18}}});
+    expect(summaries).toHaveBeenCalledTimes(1);expect(summary).not.toHaveBeenCalled();
   });
 });

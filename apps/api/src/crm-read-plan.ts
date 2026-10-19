@@ -7,6 +7,14 @@ export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewaySc
   return Promise.all(items.map(item=>reader.summary(item.scope,item.seed,cacheMs)));
 }
 
+/** Optional workbench sections: a fast week never waits for a slow month. */
+export async function readWeeklySections(reader:Reader,week:GatewayScope,month:GatewayScope,section:'all'|'week'|'month'){
+  if(section==='week')return {week:await reader.summary(week,8)};
+  if(section==='month')return {monthData:await reader.summary(month,8)};
+  const [weekData,monthData]=await readSummaryPlan(reader,[{scope:week,seed:8},{scope:month,seed:8}]);
+  return {week:weekData,monthData};
+}
+
 export function needsBrandCrm(rules:Array<{enabled:boolean;dimension:string;benchmarkType:string}>){
   return rules.some(rule=>rule.enabled&&rule.dimension==='SPEECH_QUALITY'&&rule.benchmarkType==='BRAND_AVERAGE');
 }

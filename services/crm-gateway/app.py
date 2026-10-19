@@ -423,7 +423,7 @@ class Metrics:
             result["warning"] = warning
         return result
 
-    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
@@ -451,7 +451,8 @@ class Metrics:
         linked_dispatch_ids = {str(row.get("dispatch_id")) for row in valid_deals if row.get("dispatch_id") is not None}
         dispatch_by_id = {str(row.get("dispatch_id")): row for row in candidate_dispatches}
         missing_dispatch_ids = linked_dispatch_ids - dispatch_by_id.keys()
-        dispatch_by_id.update(self.source.records_by_ids("dispatches", missing_dispatch_ids))
+        if not dispatch_only:
+            dispatch_by_id.update(self.source.records_by_ids("dispatches", missing_dispatch_ids))
         deals_by_customer: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for deal in valid_deals:
             deals_by_customer[str(deal.get("customer_id"))].append(deal)
@@ -472,6 +473,10 @@ class Metrics:
         total_dispatch = len(by_customer)
         dispatch_projects = [{"name": row["name"], "dispatch_customers": row["dispatch_customers"], "share": round(row["dispatch_customers"] / total_dispatch * 100, 2) if total_dispatch else 0, "deal_customers": len(row["deal_customers"]), "deal_orders": len(row["deal_orders"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in project_summary.values()]
         dispatch_projects.sort(key=lambda row: (-row["dispatch_customers"], row["name"]))
+        if dispatch_only:
+            # The weekly project card does not consume deal-item distribution,
+            # organization classification, or linked historical dispatch cycles.
+            return {"deal_orders": len(valid_deal_ids), "gmv": round(sum(float(row.get("amount") or 0) for row in valid_deals), 2), "dispatch_projects": dispatch_projects}
         items_by_deal: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in self.source.records_by_parent_ids("deal_items", valid_deal_ids):
             items_by_deal[str(item.get("deal_id"))].append(item)
@@ -772,6 +777,20 @@ def historical_summary(body: HistoricalSummaryQuery, authorization: Optional[str
         source = mirror()
         source.require_history_ready(start, end)
         return {"rows": [Metrics(source).historical_summary(start, end, body.brand, body.crm_employee_ids)]}
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post("/v1/dispatch-projects")
+def dispatch_projects(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    authorize(authorization)
+    if any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
+    try:
+        if direct_queries_enabled():
+            return direct_queries().dispatch_projects(start, end, body.brand, body.crm_employee_ids)
+        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, dispatch_only=True)
     except Exception as error:
         raise to_http(error)
 

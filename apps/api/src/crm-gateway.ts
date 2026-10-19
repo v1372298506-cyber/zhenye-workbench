@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 import { crmPriority } from './crm-priority';
+import { InFlightScopeReads } from './crm-summary-flight';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
@@ -33,6 +34,7 @@ export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_
 export type DeepDiveProject = CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number;focus?:'MAJOR'|'REGENERATIVE';children?:DeepDiveProject[]};
 export type OrganizationTypeBreakdown = {id:string;name:string;path:string;dispatch_organizations:number;dispatch_customers:number;deal_organizations:number;deal_customers:number;gmv:number};
 export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; deal_organizations:number; dispatch_organizations:number; gmv:number; average_order_value:number; new_customer_dispatch_customers:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; organization_types:OrganizationTypeBreakdown[]; warning?:string; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
+type DispatchProjectSummary=Pick<DeepDive,'deal_orders'|'gmv'|'dispatch_projects'|'warning'|'syncedAt'|'cacheValidUntil'|'cacheTtlSeconds'>;
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
@@ -139,6 +141,10 @@ export class CrmGatewayClient {
   private lastGood = new Map<string, MetricSummary>();
   private cache = new Map<string,{expiresAt:number;cachedAt:string;value:unknown}>();
   private inFlight = new Map<string,Promise<unknown>>();
+  private summaryFlights=new InFlightScopeReads<GatewayScope,MetricSummary>(promise=>{
+    const started=performance.now();recordCrmTiming('summary-scope','coalesced');
+    return promise.finally(()=>recordCrmCoalescedWait('summary-scope',performance.now()-started));
+  });
   private readonly metricCacheMs = Math.max(30_000,Number(process.env.CRM_GATEWAY_CACHE_TTL_MS??300_000));
   private readonly employeeCacheMs = Math.max(60_000,Number(process.env.CRM_EMPLOYEE_CACHE_TTL_MS??86_400_000));
 
@@ -160,6 +166,18 @@ export class CrmGatewayClient {
   }
 
   async summary(scope: GatewayScope, mockSeed = 1, requestedCacheMs = this.metricCacheMs): Promise<MetricSummary> {
+    if(!this.shareDirectSummary(scope))return this.readSummary(scope,mockSeed,requestedCacheMs);
+    const values=await this.summaryFlights.read([{key:this.summaryFlightKey(scope),scope}],
+      owned=>Promise.all(owned.map(item=>this.readSummary(item,mockSeed,requestedCacheMs))));
+    return values[0];
+  }
+
+  private shareDirectSummary(scope?:GatewayScope){
+    return directCrmQueries()&&process.env.CRM_GATEWAY_MODE==='gateway'&&!!process.env.CRM_GATEWAY_URL&&!!process.env.CRM_GATEWAY_TOKEN&&!(scope?.bindingRequired&&!scope.crmEmployeeIds?.length);
+  }
+  private summaryFlightKey(scope:GatewayScope){return `${crmPriority()}:${scopeKey(scope)}`;}
+
+  private async readSummary(scope: GatewayScope, mockSeed: number, requestedCacheMs: number): Promise<MetricSummary> {
     const period=scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
     const cacheMs=directCrmQueries()?0:Math.max(this.metricCacheMs,requestedCacheMs);
     const mode = process.env.CRM_GATEWAY_MODE ?? 'mock';
@@ -174,7 +192,7 @@ export class CrmGatewayClient {
     if (!url || !token) return this.staleOrMock(key, period, mockSeed, '数据网关尚未配置');
 
     try {
-      return await this.cached(`summary:${key}`,cacheMs,async()=>{
+      return await this.cached(`summary:${directCrmQueries()?`${crmPriority()}:`:''}${key}`,cacheMs,async()=>{
       const response = await retryGatewayRead(()=>fetch(`${url.replace(/\/$/, '')}/v1/query`, {
         method: 'POST',
         headers: gatewayHeaders(token),
@@ -225,6 +243,8 @@ export class CrmGatewayClient {
 
   /** One provider query for member/date scopes; direct mode retains no result. */
   async summaries(scopes:GatewayScope[],mockSeed=1,requestedCacheMs=this.metricCacheMs):Promise<MetricSummary[]> {
+    if(this.shareDirectSummary())return this.summaryFlights.read(scopes.map(scope=>({key:this.summaryFlightKey(scope),scope})),
+      owned=>this.batchSummaries(owned,mockSeed,requestedCacheMs,false));
     return this.batchSummaries(scopes,mockSeed,requestedCacheMs,false);
   }
   async historicalSummaries(scopes:Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):Promise<MetricSummary[]> {
@@ -245,7 +265,7 @@ export class CrmGatewayClient {
     }
     const entries=[...missing.entries()].sort(([a],[b])=>a.localeCompare(b));
     for(let offset=0;offset<entries.length;offset+=100){
-      const batch=entries.slice(offset,offset+100),key=`${historical?'historical-summary-batch':'summary-batch'}:${batch.map(([key])=>key).join('|')}`;
+      const batch=entries.slice(offset,offset+100),key=`${historical?'historical-summary-batch':'summary-batch'}:${directCrmQueries()?`${crmPriority()}:`:''}${batch.map(([key])=>key).join('|')}`;
       try{
         const loaded=await this.cached(key,0,async()=>{
           const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/${historical?'historical-summary-batch':'query-batch'}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({queries:batch.map(([,scope])=>buildGatewayQuery(scope))}),signal:AbortSignal.timeout(gatewayReadTimeout())}).then(async response=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
@@ -291,12 +311,32 @@ export class CrmGatewayClient {
   }
 
   async deepDive(scope: GatewayScope): Promise<DeepDive> {
+    return this.readDeepDive(scope);
+  }
+
+  async dispatchProjects(scope:GatewayScope):Promise<DispatchProjectSummary> {
+    return this.readDeepDive(scope,true);
+  }
+
+  private readDeepDive(scope:GatewayScope):Promise<DeepDive>;
+  private readDeepDive(scope:GatewayScope,dispatchOnly:true):Promise<DispatchProjectSummary>;
+  private async readDeepDive(scope:GatewayScope,dispatchOnly=false):Promise<DeepDive|DispatchProjectSummary> {
     const empty={deal_orders:0,deal_customers:0,deal_organizations:0,dispatch_organizations:0,gmv:0,average_order_value:0,new_customer_dispatch_customers:0,dispatch_projects:[],deal_projects:[],organization_types:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     // 项目归因与历史派单价值需要扫描较长周期；不要被首页摘要的短超时提前中断。
-    const key=`deep-dive:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
-    try{const value=await this.cached(key,ttl,async()=>{const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/deep-dive`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));return response.json() as Promise<DeepDive>;});const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:ttl/1000};}
+    const operation=dispatchOnly?'dispatch-projects':'deep-dive',key=`${operation}:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
+    try{
+      const value=await this.cached(key,ttl,async()=>{
+        const response=await retryGatewayRead(()=>fetch(`${url.replace(/\/$/,'')}/v1/${operation}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
+        const payload=await response.json() as DeepDive;
+        if(!dispatchOnly)return payload;
+        const number=(value:unknown,integer=false)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&(!integer||Number.isInteger(value));
+        if(!number(payload.gmv)||!number(payload.deal_orders,true)||!Array.isArray(payload.dispatch_projects)||!payload.dispatch_projects.every(row=>row&&typeof row.name==='string'&&number(row.dispatch_customers,true)&&number(row.share)&&number(row.deal_customers,true)&&number(row.deal_orders,true)&&number(row.gmv)))throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+        return {gmv:payload.gmv,deal_orders:payload.deal_orders,dispatch_projects:payload.dispatch_projects,warning:payload.warning};
+      });
+      const cached=this.cache.get(key);return {...value,syncedAt:cached?.cachedAt??new Date().toISOString(),cacheValidUntil:cached?new Date(cached.expiresAt).toISOString():undefined,cacheTtlSeconds:ttl/1000};
+    }
     catch(error){throw new Error(syncWarning(error instanceof Error?error.message:'unknown error'));}
   }
 
