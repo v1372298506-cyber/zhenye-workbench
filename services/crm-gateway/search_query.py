@@ -21,6 +21,7 @@ from query_scheduler import QueryScheduler, query_priority, query_request_id
 from query_observation import observe_source, record_source_wait, source_timings
 from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, search_payload
 from statistics_query import StatisticsQueries, count_query
+from monthly_pipeline import prefetch_summary
 
 _logger = logging.getLogger("uvicorn.error")
 REQUIRED_FIELDS = {
@@ -91,10 +92,25 @@ class SearchSource:
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
         self.statistics_counts: dict[tuple, Any] = {}
+        self._cancelled: threading.Event | None = None
+        self._page_reservation = None
 
     def check_budget(self) -> None:
+        if self._cancelled is not None and self._cancelled.is_set():
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_CANCELLED")
         if time.monotonic() >= self.deadline or self.pages >= self.page_limit:
             raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
+
+    def _read_page(self, path, payload):
+        self.check_budget()
+        if self._page_reservation is not None:
+            self._page_reservation()
+        if isinstance(self.client, (SearchQueries, OpenPlatformClient)):
+            response = self.client.request("POST", path, payload, deadline=self.deadline)
+        else:
+            response = self.client.request("POST", path, payload)
+        self.pages += 1
+        return response
 
     @staticmethod
     def _merge(target: dict[str, dict[str, Any]], kind: str, rows: list[dict[str, Any]]) -> None:
@@ -129,8 +145,7 @@ class SearchSource:
             conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1]}]
             payload = search_payload(conditions, after)
             direct = kind in {"dispatches", "deals"}
-            response = self.client.request("POST", f"/api/open/crm/v1/{OBJECTS[kind][2]}/search", payload)
-            self.pages += 1
+            response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/search", payload)
             rows = response.get("results")
             if not isinstance(rows, list) or any(not isinstance(row, dict) or not REQUIRED_FIELDS.get(kind, set()).issubset(row) for row in rows):
                 raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
@@ -238,8 +253,7 @@ class SearchSource:
             rows = [row for batch in chunks(channels) for row in self.search(kind, [id_filter("channel_id", batch)])]
         elif kind in {"channel_types", "organization_types", "project_types"}:
             self.check_budget()
-            response = self.client.request("POST", f"/api/open/crm/v1/{OBJECTS[kind][2]}/tree", {})
-            self.pages += 1
+            response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/tree", {})
             rows = []
             def flatten(nodes: Any, depth: int = 0):
                 if depth > 32 or not isinstance(nodes, list):
@@ -463,15 +477,27 @@ class SearchQueries(DirectQueries):
                 continue
             if operation == "historical_summary":
                 self._prepare_historical_counts(source, metrics, group)
+            prefetch_attempted, prefetch_error = False, None
+            broad_summary = (operation == "summary" and all(not scope["crm_employee_ids"] for _, scope in group)
+                             and (date.fromisoformat(source.end) - date.fromisoformat(source.start)).days >= 7)
             for index,scope in group:
                 try:
                     source.check_budget()
+                    if prefetch_error is not None:
+                        raise prefetch_error
                     args = (scope["date_from"],scope["date_to"],scope["brand"],scope["crm_employee_ids"])
                     if any(identity not in metrics.employees for identity in scope["crm_employee_ids"]):
                         raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
                     channels,warning = metrics.channel_scope(scope["brand"],scope["crm_employee_ids"])
                     if warning or not channels:
                         raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
+                    if broad_summary and not prefetch_attempted:
+                        prefetch_attempted = True
+                        try:
+                            self._prefetch_monthly(source)
+                        except OpenPlatformError as error:
+                            prefetch_error = error
+                            raise
                     if operation == "deep_dive":
                         value = metrics.deep_dive(*args)
                     elif operation == "recent_deals":
@@ -486,6 +512,24 @@ class SearchQueries(DirectQueries):
             pages += source.pages
         _logger.info(json.dumps({"event":"crm_gateway_search_query_timing","requestId":query_request_id.get(),"operation":operation,"queries":len(scopes),"pages":pages,"durationMs":round((time.monotonic()-started)*1000,1),"sourceTimings":source_timings(),"successfulItems":sum("rows" in result for result in results),"errorCodes":sorted({result["error"]["detail"] for result in results if "error" in result})},separators=(",",":")))
         return results
+
+    def _prefetch_monthly(self, source):
+        started = time.monotonic()
+        mode, outcome = "serial_no_idle_slot", "ok"
+        try:
+            # The outer query already owns a lane. Borrow one more from the
+            # SAME four-slot scheduler; no independent concurrency allowance.
+            with self.scheduler.try_admit(query_priority.get()) as borrowed:
+                if borrowed:
+                    mode = "two_object_lanes"
+                    prefetch_summary(source)
+        except OpenPlatformError as error:
+            outcome = error.detail
+            raise
+        finally:
+            _logger.info(json.dumps({"event": "crm_gateway_summary_pipeline", "requestId": query_request_id.get(),
+                "mode": mode, "outcome": outcome, "durationMs": round((time.monotonic() - started) * 1000, 1),
+                "pages": source.pages}, separators=(",", ":")))
 
     def _prepare_historical_counts(self, source, metrics, group):
         """Only use v17 when its enabled channel union equals our exact scope.

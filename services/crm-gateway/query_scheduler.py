@@ -36,6 +36,33 @@ class QueryScheduler:
         return bool(eligible) and ticket == min(eligible)
 
     @contextmanager
+    def try_admit(self, priority='interactive'):
+        """Borrow an idle lane, never queue ahead of existing user reads."""
+        rank = PRIORITIES.get(priority, 0)
+        admitted = False
+        with self.condition:
+            if len(self.waiters) < self.max_pending:
+                self.sequence += 1
+                ticket = (rank, self.sequence)
+                self.waiters.append(ticket)
+                admitted = self._eligible(ticket)
+                self.waiters.remove(ticket)
+                if admitted:
+                    self.active += 1
+                    self.references += int(rank > 0)
+                    self.background += int(rank == 2)
+                self.condition.notify_all()
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self.condition:
+                    self.active -= 1
+                    self.references -= int(rank > 0)
+                    self.background -= int(rank == 2)
+                    self.condition.notify_all()
+
+    @contextmanager
     def admit(self, priority='interactive', timeout=8):
         rank = PRIORITIES.get(priority, 0)
         deadline = time.monotonic() + timeout

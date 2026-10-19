@@ -1,10 +1,23 @@
 import json
 import threading
 import unittest
+from contextvars import copy_context
+from concurrent.futures import ThreadPoolExecutor
 from open_platform import OpenPlatformClient, OpenPlatformError, OpenPlatformSettings
 from query_observation import observe_source, record_source, record_source_wait, source_timings
 
 class QueryObservationTest(unittest.TestCase):
+    def test_copied_request_context_accumulates_child_timings_safely(self):
+        def read():
+            for _ in range(1000):
+                record_source('/api/open/crm/v1/customers/search', 1, 2, 200)
+        with observe_source():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(copy_context().run, read) for _ in range(2)]
+                for future in futures: future.result()
+            self.assertEqual(source_timings()['customers/search']['calls'], 2000)
+            self.assertEqual(source_timings()['customers/search']['transportMs'], 4000)
+        self.assertEqual(source_timings(), {})
     def test_records_numeric_stage_totals_without_payload_or_credentials(self):
         settings=OpenPlatformSettings('https://example.test','fake-app-key','fake-secret','test','2024-01-01',request_interval_seconds=0,retry_max_attempts=0)
         client=OpenPlatformClient(settings,lambda request,timeout:(200,b'{"results":[],"customer_name":"do-not-log"}','application/json'))

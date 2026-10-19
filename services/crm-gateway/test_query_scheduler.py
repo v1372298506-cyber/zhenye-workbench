@@ -7,6 +7,40 @@ from query_scheduler import QueryScheduler
 
 
 class SchedulerTest(unittest.TestCase):
+    def test_try_admit_borrows_only_real_idle_capacity_and_does_not_wait(self):
+        scheduler = QueryScheduler(capacity=2)
+        with scheduler.admit():
+            with scheduler.try_admit() as borrowed:
+                self.assertTrue(borrowed); self.assertEqual(scheduler.active, 2)
+                with scheduler.try_admit() as another: self.assertFalse(another)
+            self.assertEqual(scheduler.active, 1)
+        self.assertEqual((scheduler.active, scheduler.waiters), (0, []))
+
+    def test_try_admit_respects_background_limits_and_releases_on_error(self):
+        scheduler = QueryScheduler()
+        with scheduler.admit('background'):
+            with scheduler.try_admit('background') as borrowed: self.assertFalse(borrowed)
+            with self.assertRaises(ValueError):
+                with scheduler.try_admit('reference') as borrowed:
+                    self.assertTrue(borrowed); raise ValueError('offline')
+            self.assertEqual((scheduler.active, scheduler.references, scheduler.background), (1, 1, 1))
+        self.assertEqual((scheduler.active, scheduler.references, scheduler.background), (0, 0, 0))
+
+    def test_optional_lane_does_not_overtake_queued_foreground_reads(self):
+        scheduler = QueryScheduler()
+        with scheduler.admit():
+            # A foreground reader already waiting must get the free lane first.
+            ticket = (0, scheduler.sequence + 1)
+            scheduler.sequence += 1
+            scheduler.waiters.append(ticket)
+            try:
+                with scheduler.try_admit() as borrowed:
+                    self.assertFalse(borrowed)
+                self.assertEqual(scheduler.waiters, [ticket])
+                self.assertEqual(scheduler.active, 1)
+            finally:
+                scheduler.waiters.remove(ticket)
+
     def test_reference_reserves_two_foreground_slots_and_releases_after_error(self):
         scheduler = QueryScheduler()
         with ExitStack() as stack:
