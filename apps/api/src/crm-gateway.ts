@@ -52,6 +52,16 @@ export function buildGatewayQuery(scope: GatewayScope) {
 const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
 export const syncWarning = (detail: string) => {
   const [code, object] = detail.split(':', 2);
+  const statisticsReasons:Record<string,string>={
+    CLASSIFICATION_UNKNOWN:'来源或分类无法判定',SOURCE_CONFLICT:'数据源存在冲突版本',
+    SOURCE_NOT_READY:'统计来源尚未就绪',SOURCE_UNAVAILABLE:'统计数据源暂时不可用',
+    CONTRACT_NOT_VERIFIED:'当前统计口径或来源组合尚未核定',DEPENDENCY_UNAVAILABLE:'依赖指标暂不可用',
+    ZERO_DENOMINATOR:'统计分母为零，无法计算',ATTRIBUTION_INCOMPLETE:'渠道归属资料不完整',
+    INVALID_RESPONSE:'统计结果缺字段、时间范围或格式不符合约定',CONFLICT:'统计人数与明细核对不一致',
+    SCOPE_CHANGED:'查询期间员工或品牌渠道关联发生变化，请刷新后重试',SCOPE_UNVERIFIED:'统计返回后未能再次确认员工与品牌渠道范围',
+  };
+  if(code==='OPEN_PLATFORM_QUERY_STATS_BUSY')return '开放平台统计查询繁忙，请稍后重试；不会将此次繁忙当作全站五分钟限流，当前数值待确认。';
+  if(code.startsWith('OPEN_PLATFORM_QUERY_STATS_'))return `开放平台${statisticsReasons[code.slice('OPEN_PLATFORM_QUERY_STATS_'.length)]??'统计暂不可用'}；当前数值待确认，不用 0 代替。`;
   const priorityReason: Record<string,string> = {
     preparing: 'CRM 正在准备近期数据映射，当前暂不展示 CRM 指标。',
     customers: 'CRM 正在同步近期客户数据，客资、派单与成交指标暂不展示。',

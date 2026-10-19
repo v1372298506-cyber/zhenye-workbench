@@ -20,6 +20,7 @@ from direct_query import DirectQueries
 from query_scheduler import QueryScheduler, query_priority, query_request_id
 from query_observation import observe_source, record_source_wait, source_timings
 from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, search_payload
+from statistics_query import StatisticsQueries, count_query
 
 _logger = logging.getLogger("uvicorn.error")
 REQUIRED_FIELDS = {
@@ -89,6 +90,7 @@ class SearchSource:
         self._events: dict[str, list[dict[str, Any]]] = {}
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
+        self.statistics_counts: dict[tuple, Any] = {}
 
     def check_budget(self) -> None:
         if time.monotonic() >= self.deadline or self.pages >= self.page_limit:
@@ -352,7 +354,42 @@ class SearchSource:
         return {"total_customers": len(customers), "valid_customers": sum(row.get("customer_type") is None or int(row["customer_type"]) != 6 for row in customers.values()), "dispatch_customers": len(dispatched), "new_customer_dispatch_customers": len(dispatched & customers.keys()), "dispatch_organizations": len({str(row["org_id"]) for row in dispatches if row.get("org_id") is not None}), "deal_customers": len(dealt), "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}), "deal_orders": len(deals), "dispatch_deal_customers": len(dispatched & dealt), "deal_amount": amount, "metric_source": "OPEN_PLATFORM_QUERY"}
 
     def historical_summary(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
+        count = self.statistics_counts.get((start, end, tuple(sorted(channels))))
+        if count is not None:
+            if isinstance(count, dict):
+                error = count["error"]
+                raise OpenPlatformError(error["status"], error["detail"])
+            return self._historical_with_count(channels, start, end, count)
         return self.metric_summary(channels, start, end, history_only=True)
+
+    def _historical_with_count(self, channels, start, end, dispatched_count):
+        from app import Metrics
+        # The new GMV basis is incompatible. Keep current-customer-channel
+        # attribution and the original validity rule for every deal.
+        deals = [row for row in self.records_in_range_for_channels("deals", start, end, channels) if Metrics._valid_deal(row)]
+        dealt = {str(row["customer_id"]) for row in deals}
+        dispatched_dealt = set()
+        if dispatched_count and dealt:
+            for customers in chunks(dealt):
+                for channel_batch in chunks(channels):
+                    rows = self.period("dispatches", start, end, [id_filter("channel_id", channel_batch), id_filter("customer_id", customers)])
+                    dispatched_dealt.update(str(row["customer_id"]) for row in rows if live(row))
+        if len(dispatched_dealt) > dispatched_count:
+            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_CONFLICT")
+        try:
+            amounts = [Decimal(str(row["amount"])) for row in deals]
+            if any(not value.is_finite() or value < 0 for value in amounts):
+                raise InvalidOperation()
+            amount = float(sum(amounts, Decimal(0)).quantize(Decimal(".01")))
+        except (KeyError, InvalidOperation, ValueError):
+            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
+        # Historical APIs consume these facts, not dispatch organization counts.
+        # Omit uncomputed metrics rather than making up zero values.
+        return {"dispatch_customers": dispatched_count, "deal_customers": len(dealt),
+                "deal_orders": len(deals), "deal_amount": amount,
+                "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}),
+                "dispatch_deal_customers": len(dispatched_dealt),
+                "metric_source": "OPEN_PLATFORM_QUERY", "dispatch_count_source": "OPEN_PLATFORM_STATISTICS"}
 
     def recent_deal_ledger_rows(self, channels: set[str], start: str, end: str, limit: int) -> list[dict[str, Any]]:
         from app import Metrics
@@ -368,6 +405,7 @@ class SearchQueries(DirectQueries):
         self._flight_lock = threading.Lock()
         self._flights: dict[str, dict[str, Any]] = {}
         self.scheduler = QueryScheduler()
+        self.statistics = StatisticsQueries(self.request, threading.BoundedSemaphore(2))
 
     @classmethod
     def configured(cls):
@@ -379,7 +417,7 @@ class SearchQueries(DirectQueries):
         settings = replace(OpenPlatformSettings.from_env(), retry_max_attempts=0, request_interval_seconds=interval, request_timeout_seconds=5, request_deadline_seconds=6)
         return cls(OpenPlatformClient(settings))
 
-    def request(self, method: str, path: str, payload: dict[str, Any]):
+    def request(self, method: str, path: str, payload: dict[str, Any], deadline: float | None = None):
         # Share identical dictionary/event pages only while they are pending.
         # Distinct consumers still apply their own authorized scope afterwards.
         owned = False
@@ -387,9 +425,12 @@ class SearchQueries(DirectQueries):
         def read():
             nonlocal owned
             owned = True
+            if deadline is not None and isinstance(self.client, OpenPlatformClient):
+                return self.client.request(method,path,payload,deadline=deadline)
             return self.client.request(method,path,payload)
         try:
-            return self._coalesce(json.dumps(["search_page", method, path, payload], sort_keys=True), read)
+            return self._coalesce(json.dumps(["search_page", method, path, payload], sort_keys=True), read,
+                                  wait_timeout=max(0, deadline - time.monotonic()) if deadline is not None else None)
         finally:
             if not owned:
                 record_source_wait(path,(time.monotonic()-started)*1000)
@@ -420,6 +461,8 @@ class SearchQueries(DirectQueries):
                     results[index] = {"error":{"status":error.status,"detail":error.detail}}
                 pages += source.pages
                 continue
+            if operation == "historical_summary":
+                self._prepare_historical_counts(source, metrics, group)
             for index,scope in group:
                 try:
                     source.check_budget()
@@ -443,6 +486,75 @@ class SearchQueries(DirectQueries):
             pages += source.pages
         _logger.info(json.dumps({"event":"crm_gateway_search_query_timing","requestId":query_request_id.get(),"operation":operation,"queries":len(scopes),"pages":pages,"durationMs":round((time.monotonic()-started)*1000,1),"sourceTimings":source_timings(),"successfulItems":sum("rows" in result for result in results),"errorCodes":sorted({result["error"]["detail"] for result in results if "error" in result})},separators=(",",":")))
         return results
+
+    def _prepare_historical_counts(self, source, metrics, group):
+        """Only use v17 when its enabled channel union equals our exact scope.
+
+        Never send an empty scope, trim an employee's cross-brand channels, or
+        add per-person counts to derive a team total. Each scope is independent.
+        """
+        from app import Metrics
+        try:
+            channels_by_id = {str(row["channel_id"]): row for row in metrics.channels}
+            employees = metrics.employees
+        except OpenPlatformError:
+            return  # Existing per-item path reports the dictionary error.
+        queries, keys, planned = [], [], {}
+        for _, scope in group:
+            ids = scope["crm_employee_ids"]
+            if not ids or len(ids) > 1000 or any(identity not in employees for identity in ids):
+                continue
+            channels, warning = metrics.channel_scope(scope["brand"], ids)
+            if warning or not channels or scope["date_to"] >= source.today or scope["date_from"] < "2000-01-01":
+                continue
+            managed = {str(item["channel_id"]) for identity in ids for item in employees[identity].get("managed_channels", [])}
+            if managed != channels or any(type(channels_by_id.get(identity, {}).get("enable_flag")) is not int or channels_by_id[identity]["enable_flag"] != 1 for identity in channels):
+                continue
+            key = (scope["date_from"], scope["date_to"], tuple(sorted(channels)))
+            if key in keys:
+                continue
+            try:
+                query = count_query(scope["date_from"], scope["date_to"], ids, ["dispatch_customer_count"])
+            except OpenPlatformError:
+                continue
+            queries.append(query)
+            keys.append(key)
+            planned[key] = scope
+        for key, result in zip(keys, self.statistics.counts(queries, source.deadline)):
+            error = result.get("error")
+            # New read permission is independent. Compatibility for an app
+            # not yet enabled must not cause an outage or a broader query.
+            if error and error["status"] in {403, 404, 501}:
+                continue
+            source.statistics_counts[key] = result if error else result["dispatch_customer_count"]
+        successful = {key: scope for key, scope in planned.items() if type(source.statistics_counts.get(key)) is int}
+        if successful:
+            # Stats resolve employee channels inside the platform. Re-read
+            # their mapping after the call (without reusing preflight maps)
+            # so an in-flight reassignment cannot silently widen the brand.
+            fresh = SearchSource(self, list(successful.values()), max(0, source.deadline - time.monotonic()),
+                                 max(0, source.page_limit - source.pages), history_only=True, include_details=False)
+            try:
+                current = Metrics(fresh)
+                channel_rows = {str(row["channel_id"]): row for row in current.channels}
+                for key, scope in successful.items():
+                    channels, warning = current.channel_scope(scope["brand"], scope["crm_employee_ids"])
+                    managed = {str(item["channel_id"]) for identity in scope["crm_employee_ids"]
+                               for item in current.employees.get(identity, {}).get("managed_channels", [])}
+                    if (warning or channels != set(key[2]) or managed != channels
+                            or any(identity not in current.employees for identity in scope["crm_employee_ids"])
+                            or any(type(channel_rows.get(identity, {}).get("enable_flag")) is not int or channel_rows[identity]["enable_flag"] != 1 for identity in channels)):
+                        source.statistics_counts[key] = {"error": {"status": 503, "detail": "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED"}}
+            except OpenPlatformError:
+                for key in successful:
+                    source.statistics_counts[key] = {"error": {"status": 503, "detail": "OPEN_PLATFORM_QUERY_STATS_SCOPE_UNVERIFIED"}}
+            finally:
+                source.pages += fresh.pages
+        _logger.info(json.dumps({"event": "crm_gateway_statistics_plan", "requestId": query_request_id.get(),
+            "operation": "historical_summary", "items": len(group), "eligibleScopes": len(keys),
+            "optimizedScopes": sum(type(value) is int for value in source.statistics_counts.values()),
+            "unavailableScopes": sum(isinstance(value, dict) for value in source.statistics_counts.values()),
+            "compatibilityScopes": len(keys) - len(source.statistics_counts)}, separators=(",", ":")))
 
     def _operation(self, operation: str, scopes: list[dict[str, Any]], limit: int = 8):
         # A foreground read must not inherit a reference owner's queued slot.

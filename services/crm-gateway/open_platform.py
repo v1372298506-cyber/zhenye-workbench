@@ -29,6 +29,9 @@ from query_observation import record_source
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
+STATISTICS_PATHS = frozenset("/api/open/crm/v1/" + path for path in (
+    "aggregates/performance", "aggregates/performance/batch", "aggregates/performance/search",
+    "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel"))
 
 
 class OpenPlatformError(RuntimeError):
@@ -226,6 +229,7 @@ class OpenPlatformClient:
         self.transport = transport or self._urlopen
         self._last_request_at = 0.0
         self._rate_limited_until = 0.0
+        self._statistics_limited_until = 0.0
         self._rate_lock = threading.Lock()
         self.last_server_time: str | None = None
 
@@ -233,13 +237,13 @@ class OpenPlatformClient:
     def _urlopen(request: Request, timeout: float) -> tuple[int, bytes, str, dict]:
         try:
             with urlopen(request, timeout=timeout) as response:
-                return response.status, response.read(), response.headers.get("Content-Type", ""), {'retry-after':response.headers.get('Retry-After')}
+                return response.status, response.read(), response.headers.get("Content-Type", ""), {key: response.headers.get(key) for key in ('retry-after', 'x-ratelimit-dimension', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset')}
         except HTTPError as error:
-            return error.code, error.read(), error.headers.get("Content-Type", ""), {'retry-after':error.headers.get('Retry-After')}
+            return error.code, error.read(), error.headers.get("Content-Type", ""), {key: error.headers.get(key) for key in ('retry-after', 'x-ratelimit-dimension', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset')}
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
-    def _throttle(self, deadline: float | None = None) -> None:
+    def _throttle(self, deadline: float | None = None, statistics: bool = False) -> None:
         # Serialise paging and stay below the provider's shared application
         # limit. Parallel page reads would also trip the IP burst limit.
         if deadline is None:
@@ -251,6 +255,8 @@ class OpenPlatformClient:
         try:
             if time.monotonic() < self._rate_limited_until:
                 raise OpenPlatformError(429,'OPEN_PLATFORM_RATE_LIMITED')
+            if statistics and time.monotonic() < self._statistics_limited_until:
+                raise OpenPlatformError(429, 'OPEN_PLATFORM_QUERY_STATS_BUSY')
             remaining = self.settings.request_interval_seconds - (time.monotonic() - self._last_request_at)
             if deadline is not None and remaining > deadline - time.monotonic():
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
@@ -260,16 +266,21 @@ class OpenPlatformClient:
         finally:
             self._rate_lock.release()
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None, raw_query: str = "") -> dict[str, Any]:
+    def request(self, method: str, path: str, payload: dict[str, Any] | None = None, raw_query: str = "", deadline: float | None = None) -> dict[str, Any]:
         if not path.startswith("/api/open/") or path.endswith("/"):
             raise ValueError("invalid open platform path")
         body = b"" if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         last_error: OpenPlatformError | None = None
-        deadline = time.monotonic() + self.settings.request_deadline_seconds if self.settings.request_deadline_seconds is not None else None
+        statistics = path in STATISTICS_PATHS
+        timeout_seconds = 10 if statistics else self.settings.request_timeout_seconds
+        request_budget = 10 if statistics else self.settings.request_deadline_seconds
+        own_deadline = time.monotonic() + request_budget if request_budget is not None else None
+        if own_deadline is not None:
+            deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
         for attempt in range(self.settings.retry_max_attempts + 1):
             throttling = time.monotonic()
             try:
-                self._throttle(deadline)
+                self._throttle(deadline, statistics)
             except OpenPlatformError as error:
                 record_source(path,(time.monotonic()-throttling)*1000,0,error.status,sent=False)
                 raise
@@ -297,7 +308,7 @@ class OpenPlatformClient:
                 method=method.upper(),
                 headers=headers,
             )
-            timeout = self.settings.request_timeout_seconds if deadline is None else min(self.settings.request_timeout_seconds, deadline - time.monotonic())
+            timeout = timeout_seconds if deadline is None else min(timeout_seconds, deadline - time.monotonic())
             if timeout <= 0:
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
             transporting = time.monotonic()
@@ -339,6 +350,11 @@ class OpenPlatformClient:
             )
             last_error = OpenPlatformError(status, detail)
             if status == 429:
+                metadata = {str(key).lower(): value for key, value in metadata.items()}
+                try:
+                    busy = statistics and not any(metadata.get(key) for key in ('x-ratelimit-dimension', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset')) and json.loads(response_body).get('detail') == '统计查询繁忙（排队已满/等待超时）'
+                except (ValueError, AttributeError, UnicodeDecodeError):
+                    busy = False
                 # Metadata only, not a CRM data cache. Do not block a request
                 # thread through the provider's five-minute penalty window.
                 try:
@@ -346,9 +362,14 @@ class OpenPlatformClient:
                     if not math.isfinite(retry_after) or retry_after < 0:
                         raise ValueError()
                 except (ValueError,TypeError):
-                    retry_after = 300.0
+                    retry_after = 1.0 if busy else 300.0
                 with self._rate_lock:
-                    self._rate_limited_until = max(self._rate_limited_until,time.monotonic()+retry_after)
+                    if busy:
+                        self._statistics_limited_until = max(self._statistics_limited_until,time.monotonic()+retry_after)
+                    else:
+                        self._rate_limited_until = max(self._rate_limited_until,time.monotonic()+retry_after)
+                if busy:
+                    raise OpenPlatformError(429, 'OPEN_PLATFORM_QUERY_STATS_BUSY')
                 if retry_after>0:
                     raise last_error
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:

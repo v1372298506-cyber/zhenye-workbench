@@ -11,6 +11,15 @@ it.each([
 });
 import {withCrmPriority} from './crm-priority';
 
+it.each([
+  ['BUSY','统计查询繁忙'],['SOURCE_CONFLICT','冲突版本'],['SOURCE_UNAVAILABLE','统计数据源'],
+  ['INVALID_RESPONSE','不符合约定'],['CONFLICT','核对不一致'],['ZERO_DENOMINATOR','分母为零'],
+  ['SCOPE_CHANGED','关联发生变化'],['SCOPE_UNVERIFIED','未能再次确认'],
+])('explains v17 statistics failure without treating unknown as zero: %s',(reason,text)=>{
+  expect(syncWarning(`OPEN_PLATFORM_QUERY_STATS_${reason}`)).toContain(text);
+  expect(syncWarning(`OPEN_PLATFORM_QUERY_STATS_${reason}`)).toContain('待确认');
+});
+
 describe('CRM gateway adapter', () => {
   it('explains provider rate-limit cooldown without implying empty CRM data',()=>{
     expect(syncWarning('OPEN_PLATFORM_RATE_LIMITED')).toContain('冷却时间');

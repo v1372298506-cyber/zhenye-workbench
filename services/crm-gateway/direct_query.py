@@ -96,7 +96,7 @@ class DirectQueries:
         key = json.dumps(query, sort_keys=True, separators=(",", ":"))
         return self._coalesce(key, lambda: self._read(query))
 
-    def _coalesce(self, key: str, read: Any) -> Any:
+    def _coalesce(self, key: str, read: Any, wait_timeout: float | None = None) -> Any:
         with self._flight_lock:
             flight = self._flights.get(key)
             owner = flight is None
@@ -106,6 +106,8 @@ class DirectQueries:
         assert flight is not None
         if not owner:
             timeout = getattr(self, "max_wait_seconds", None) or getattr(getattr(self.client, "settings", None), "request_deadline_seconds", 5) or 5
+            if wait_timeout is not None:
+                timeout = max(0, min(timeout, wait_timeout))
             if not flight["event"].wait(timeout):
                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
             if flight["error"] is not None:

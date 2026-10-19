@@ -7,6 +7,9 @@ _current = ContextVar('source_query_observation', default=None)
 _objects = frozenset({'customers','dispatches','dispatch-items','deals','deal-items','employees','channels','projects','project-types','organizations','channel-types','organization-types','departments'})
 
 def _key(path):
+    statistics = {'aggregates/performance','aggregates/performance/batch','aggregates/performance/search','aggregates/performance-series','analytics/people/search','analytics/details','aggregates/acquisition-funnel'}
+    if path in {'/api/open/crm/v1/' + item for item in statistics}:
+        return path.removeprefix('/api/open/crm/v1/')
     match = re.fullmatch(r'/api/open/crm/v1/([a-z-]+)/(search|tree)', path)
     return f'{match[1]}/{match[2]}' if match and match[1] in _objects else 'other'
 
