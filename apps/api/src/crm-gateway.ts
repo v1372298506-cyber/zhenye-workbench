@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 import { crmPriority } from './crm-priority';
 import { InFlightScopeReads } from './crm-summary-flight';
+import { summaryScopeKey } from './crm-scope-key';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
@@ -100,9 +101,9 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_SEARCH_FILTER_NOT_APPLIED') return '开放平台返回了筛选范围外的记录，本次未使用这些数据，请由接口方核查筛选条件。';
   if (detail === 'The operation was aborted due to timeout' || detail === 'TIMEOUT') return '开放平台查询超时，请稍后重试；本次数据未确认。';
   if (code === 'CRM_PRIORITY_SYNC_REQUIRED') return 'CRM 近期数据尚未完成首次同步，当前暂不展示 CRM 指标。';
-  if (code === 'OPEN_PLATFORM_DATA_UNAVAILABLE' || detail === 'gateway status 503') return 'CRM 数据源暂时不可用，系统会自动重试；请稍后刷新查看。';
+  if (code === 'OPEN_PLATFORM_DATA_UNAVAILABLE' || detail === 'gateway status 503') return directCrmQueries()?'CRM 数据源暂时不可用；请稍后刷新当前模块重试。本次数值待确认，不用 0 代替。':'CRM 数据源暂时不可用，系统会自动重试；请稍后刷新查看。';
   if (code === 'OPEN_PLATFORM_ACCESS_DENIED') return 'CRM 开放平台尚未完成数据授权；请核对对象权限、服务器出口 IP 与数据范围。';
-  if (code === 'OPEN_PLATFORM_UNREACHABLE' || code === 'OPEN_PLATFORM_SYNC_FAILED' || code === 'OPEN_PLATFORM_REFRESH_FAILED') return 'CRM 数据同步暂时不可用，系统会自动重试；请稍后刷新查看。';
+  if (code === 'OPEN_PLATFORM_UNREACHABLE' || code === 'OPEN_PLATFORM_SYNC_FAILED' || code === 'OPEN_PLATFORM_REFRESH_FAILED') return directCrmQueries()?'暂时无法读取 CRM 开放平台；请稍后刷新当前模块重试。本次数值待确认，不用 0 代替。':'CRM 数据同步暂时不可用，系统会自动重试；请稍后刷新查看。';
   return `数据网关暂不可用：${detail}`;
 };
 class GatewayReadError extends Error {
@@ -118,12 +119,11 @@ const gatewayFailure = async (response: Response) => {
 };
 
 /**
- * Retry temporary transport/status failures in a bounded manner. Direct-query
- * capability, permission and coverage errors are not transient. Retrying only covers
- * recoverable transport/status failures; an unavailable source still returns
- * the existing explicit stale state rather than invented numbers.
+ * One interactive direct read must not silently repeat an expensive source scan.
+ * Localized UI retry is explicit; legacy recovery keeps its bounded retries.
+ * An unavailable source still returns stale/unknown, never invented numbers.
  */
-const retryGatewayRead = async <T>(read:()=>Promise<T>, attempts=3):Promise<T> => {
+const retryGatewayRead = async <T>(read:()=>Promise<T>, attempts=directCrmQueries()?1:3):Promise<T> => {
   let lastError: unknown;
   for(let attempt=0;attempt<attempts;attempt++){
     try{return await read();}
@@ -169,13 +169,19 @@ export class CrmGatewayClient {
     if(!this.shareDirectSummary(scope))return this.readSummary(scope,mockSeed,requestedCacheMs);
     const values=await this.summaryFlights.read([{key:this.summaryFlightKey(scope),scope}],
       owned=>Promise.all(owned.map(item=>this.readSummary(item,mockSeed,requestedCacheMs))));
-    return values[0];
+    return this.summaryForScope(values[0],scope);
   }
 
   private shareDirectSummary(scope?:GatewayScope){
     return directCrmQueries()&&process.env.CRM_GATEWAY_MODE==='gateway'&&!!process.env.CRM_GATEWAY_URL&&!!process.env.CRM_GATEWAY_TOKEN&&!(scope?.bindingRequired&&!scope.crmEmployeeIds?.length);
   }
-  private summaryFlightKey(scope:GatewayScope){return `${crmPriority()}:${scopeKey(scope)}`;}
+  private summaryFlightKey(scope:GatewayScope){return `${crmPriority()}:${summaryScopeKey(scope)}`;}
+  private summaryForScope(value:MetricSummary,scope:GatewayScope):MetricSummary{
+    // Equal wire windows can have different presentation labels. Do not leak
+    // the owner's month/day label into another consumer's range metadata.
+    const month=periodFor(scope);
+    return value.month===month?value:{...value,month,values:{...value.values}};
+  }
 
   private async readSummary(scope: GatewayScope, mockSeed: number, requestedCacheMs: number): Promise<MetricSummary> {
     const period=scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
@@ -243,8 +249,11 @@ export class CrmGatewayClient {
 
   /** One provider query for member/date scopes; direct mode retains no result. */
   async summaries(scopes:GatewayScope[],mockSeed=1,requestedCacheMs=this.metricCacheMs):Promise<MetricSummary[]> {
-    if(this.shareDirectSummary())return this.summaryFlights.read(scopes.map(scope=>({key:this.summaryFlightKey(scope),scope})),
-      owned=>this.batchSummaries(owned,mockSeed,requestedCacheMs,false));
+    if(this.shareDirectSummary()){
+      const values=await this.summaryFlights.read(scopes.map(scope=>({key:this.summaryFlightKey(scope),scope})),
+        owned=>this.batchSummaries(owned,mockSeed,requestedCacheMs,false));
+      return values.map((value,index)=>this.summaryForScope(value,scopes[index]));
+    }
     return this.batchSummaries(scopes,mockSeed,requestedCacheMs,false);
   }
   async historicalSummaries(scopes:Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):Promise<MetricSummary[]> {

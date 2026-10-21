@@ -424,12 +424,12 @@ class SearchQueries(DirectQueries):
 
     @classmethod
     def configured(cls):
-        # This app was verified to have a 50-request/10-second path window and
-        # 300 requests/minute. A single shared client at >=0.3s stays below
-        # both even during the isolated check alongside the legacy worker.
-        # Never multiply this allowance by users or query scopes.
+        # Verified contract: 50 starts/10 seconds per path and 300/minute per
+        # app. Known paths keep >=0.3s spacing; one shared rolling app budget
+        # stays <=200/minute (slower configured intervals reduce it further).
+        # Cross-path starts may overlap, never multiply the app quota by users.
         interval = max(.3, float(os.environ.get("OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS", ".3")))
-        settings = replace(OpenPlatformSettings.from_env(), retry_max_attempts=0, request_interval_seconds=interval, request_timeout_seconds=5, request_deadline_seconds=6)
+        settings = replace(OpenPlatformSettings.from_env(), retry_max_attempts=0, request_interval_seconds=interval, request_timeout_seconds=5, request_deadline_seconds=6, per_path_pacing=True)
         return cls(OpenPlatformClient(settings))
 
     def request(self, method: str, path: str, payload: dict[str, Any], deadline: float | None = None):

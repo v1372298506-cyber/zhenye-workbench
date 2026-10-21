@@ -26,12 +26,20 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from query_observation import record_source
+from source_pacing import PacingStopped, SourcePacer
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
 STATISTICS_PATHS = frozenset("/api/open/crm/v1/" + path for path in (
     "aggregates/performance", "aggregates/performance/batch", "aggregates/performance/search",
     "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel"))
+INDEPENDENT_PACING_PATHS = STATISTICS_PATHS | frozenset(
+    "/api/open/crm/v1/" + name + "/search" for name in (
+        "customers", "dispatches", "deals", "employees", "departments", "channels",
+        "projects", "project-types", "organizations", "channel-types", "organization-types",
+        "deal-collaborators", "invitations")) | frozenset(
+    "/api/open/crm/v1/" + name + "/tree" for name in (
+        "departments", "project-types", "channel-types", "organization-types"))
 
 
 class OpenPlatformError(RuntimeError):
@@ -165,6 +173,9 @@ class OpenPlatformSettings:
     oa_summary_cache_seconds: int = 300
     request_timeout_seconds: float = 25
     request_deadline_seconds: float | None = None
+    # Explicitly enabled only by verified direct SearchQueries. Legacy and
+    # unknown integrations keep their original application-wide spacing.
+    per_path_pacing: bool = False
 
     @classmethod
     def from_env(cls) -> "OpenPlatformSettings":
@@ -231,6 +242,11 @@ class OpenPlatformClient:
         self._rate_limited_until = 0.0
         self._statistics_limited_until = 0.0
         self._rate_lock = threading.Lock()
+        self._rate_condition = threading.Condition(self._rate_lock)
+        self._source_pacer = SourcePacer(
+            self.settings.request_interval_seconds, condition=self._rate_condition,
+            clock=lambda: time.monotonic(),
+            cooldowns=lambda: (self._rate_limited_until, self._statistics_limited_until))
         self.last_server_time: str | None = None
 
     @staticmethod
@@ -243,7 +259,19 @@ class OpenPlatformClient:
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
-    def _throttle(self, deadline: float | None = None, statistics: bool = False) -> None:
+    def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "") -> None:
+        if self.settings.per_path_pacing:
+            try:
+                self._last_request_at = self._source_pacer.acquire(
+                    path, independent=path in INDEPENDENT_PACING_PATHS,
+                    statistics=statistics, deadline=deadline)
+                return
+            except PacingStopped as error:
+                if str(error) == "GLOBAL_COOLDOWN":
+                    raise OpenPlatformError(429, "OPEN_PLATFORM_RATE_LIMITED") from None
+                if str(error) == "STATISTICS_COOLDOWN":
+                    raise OpenPlatformError(429, "OPEN_PLATFORM_QUERY_STATS_BUSY") from None
+                raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY") from None
         # Serialise paging and stay below the provider's shared application
         # limit. Parallel page reads would also trip the IP burst limit.
         if deadline is None:
@@ -280,7 +308,7 @@ class OpenPlatformClient:
         for attempt in range(self.settings.retry_max_attempts + 1):
             throttling = time.monotonic()
             try:
-                self._throttle(deadline, statistics)
+                self._throttle(deadline, statistics, path)
             except OpenPlatformError as error:
                 record_source(path,(time.monotonic()-throttling)*1000,0,error.status,sent=False)
                 raise
@@ -363,11 +391,12 @@ class OpenPlatformClient:
                         raise ValueError()
                 except (ValueError,TypeError):
                     retry_after = 1.0 if busy else 300.0
-                with self._rate_lock:
+                with self._rate_condition:
                     if busy:
                         self._statistics_limited_until = max(self._statistics_limited_until,time.monotonic()+retry_after)
                     else:
                         self._rate_limited_until = max(self._rate_limited_until,time.monotonic()+retry_after)
+                    self._rate_condition.notify_all()
                 if busy:
                     raise OpenPlatformError(429, 'OPEN_PLATFORM_QUERY_STATS_BUSY')
                 if retry_after>0:
