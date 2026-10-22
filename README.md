@@ -6,13 +6,15 @@
 
 - 线上地址：`http://47.100.82.52/`
 - 日常分支：`workbench-dev`
-- 当前版本：`#32 CRM入职时间与成长时间轴`
+- 应用发布版本：`#225`（2026-10-21发布；文档/推送提交不等于重新部署应用）
 - 认证：管理员开户的本地账号体系；Casdoor 暂停
 - 数据：PostgreSQL 保存工作台数据，真实 CRM 网关提供经营数据
 - 部署：Docker Compose + Nginx，网页支持 PWA
 - 发布规则：每次变更使用 `#序号` 提交；没有用户明确指令不得 push
 
 完整产品框架、完成度和下一步以 [项目总蓝图](docs/project-blueprint.md) 为准。
+
+当前每个页面板块的取数接口、字段、公式和已知差异，以 [全模块数据字典](docs/workbench-module-data-dictionary-20261022.md) 为准；它说明现状，不将旧镜像或未接入接口当成当前链路。
 
 ## 项目结构
 
@@ -45,6 +47,8 @@ docker compose up -d --build
 
 ## 文档索引
 
+- [全模块数据字典](docs/workbench-module-data-dictionary-20261022.md)：全部角色、页面、具体指标、数据来源、统计口径、日期/去重/权限/异常与已知差异
+- [当前API完整索引](docs/workbench-api-route-index-20261022.md)：当前实际注册的130条工作台接口、查询参数和源码定位
 - [项目总蓝图](docs/project-blueprint.md)：产品框架、角色、功能完成度、问题和优先级
 - [后续路线](docs/roadmap.md)：产品北极星、实施记录和阶段计划
 - [CRM 网关契约](docs/crm-gateway-contract.md)：真实数据请求、口径和安全边界

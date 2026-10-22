@@ -28,18 +28,18 @@
 
 首页、周报、目标、昨日客资和品牌概览共同需要以下字段：
 
-| 字段 | 业务定义 |
-| --- | --- |
-| `total_customers` | 区间内建档的去重客户数 |
-| `valid_customers` | 同一建档范围内的有效客户数；当前口径排除 `customer_type=6`，空类型按当前约定处理 |
-| `dispatch_customers` | 区间内实际发生派单的去重客户数，包含之前建档的客户 |
-| `new_customer_dispatch_customers` | 建档时间和派单时间均在区间内的去重客户数 |
-| `dispatch_organizations` | 区间内派单机构 ID 去重数 |
-| `deal_customers` | 区间内有效成交客户 ID 去重数 |
-| `deal_orders` | 同范围有效成交单 ID 去重数 |
-| `deal_amount` | 同范围有效成交主记录金额合计；不叠加项目明细金额 |
-| `deal_organizations` | 同范围有效成交机构 ID 去重数 |
-| `dispatch_deal_customers` | 区间内派单客户集合与有效成交客户集合的交集人数 |
+| 字段                                | 业务定义                                              |
+| --------------------------------- | ------------------------------------------------- |
+| `total_customers`                 | 区间内建档的去重客户数                                       |
+| `valid_customers`                 | 同一建档范围内的有效客户数；当前口径排除 `customer_type=6`，空类型按当前约定处理 |
+| `dispatch_customers`              | 区间内实际发生派单的去重客户数，包含之前建档的客户                         |
+| `new_customer_dispatch_customers` | 建档时间和派单时间均在区间内的去重客户数                              |
+| `dispatch_organizations`          | 区间内派单机构 ID 去重数                                    |
+| `deal_customers`                  | 区间内有效成交客户 ID 去重数                                  |
+| `deal_orders`                     | 同范围有效成交单 ID 去重数                                   |
+| `deal_amount`                     | 同范围有效成交主记录金额合计；不叠加项目明细金额                          |
+| `deal_organizations`              | 同范围有效成交机构 ID 去重数                                  |
+| `dispatch_deal_customers`         | 区间内派单客户集合与有效成交客户集合的交集人数                           |
 
 约束：派单按记录创建时间，成交沿用当前成交记录创建时间；客户归属按当前渠道，不换成 `create_by` 或 `deal_channel_id`。删除行排除，当前有效成交排除 `deal_status=2` 与 `transaction_type=0`。退款、撤回等特殊场景如影响 OA 统计，应明确现有表达与口径，双方样例核对后执行，不能接入方猜测。
 
@@ -78,13 +78,13 @@
 
 请运维用真实业务条件查执行计划和每页扫描量，而不是只测无条件第一页：
 
-| 现有入口 | 重点排查 |
-| --- | --- |
-| `POST /api/open/crm/v1/dispatches/search` | 租户 + 客户当前渠道集合 + `create_time` + `after`；跨期客户关联；项目内嵌是否逐行 N+1 |
-| `POST /api/open/crm/v1/deals/search` | 同类筛选；有效状态、主/项目金额；大渠道集合与历史截止日；内嵌关联 |
-| `POST /api/open/crm/v1/customers/search` | 渠道/建档时间组合，批量 ID 关联，长 ID、变更/删除记录与分页性能 |
-| `POST /api/open/crm/v1/employees/search`、`channels/search` | 员工精确 ID 与所管渠道，渠道集合和权限条件叠加后是否仍走索引 |
-| 分类 `/tree` 与机构/项目查询 | 是否有无关全表扫描、递归放大、重复翻译或 N+1；实际节点规模与响应体大小 |
+| 现有入口                                                       | 重点排查                                                        |
+| ---------------------------------------------------------- | ----------------------------------------------------------- |
+| `POST /api/open/crm/v1/dispatches/search`                  | 租户 + 客户当前渠道集合 + `create_time` + `after`；跨期客户关联；项目内嵌是否逐行 N+1 |
+| `POST /api/open/crm/v1/deals/search`                       | 同类筛选；有效状态、主/项目金额；大渠道集合与历史截止日；内嵌关联                           |
+| `POST /api/open/crm/v1/customers/search`                   | 渠道/建档时间组合，批量 ID 关联，长 ID、变更/删除记录与分页性能                        |
+| `POST /api/open/crm/v1/employees/search`、`channels/search` | 员工精确 ID 与所管渠道，渠道集合和权限条件叠加后是否仍走索引                            |
+| 分类 `/tree` 与机构/项目查询                                        | 是否有无关全表扫描、递归放大、重复翻译或 N+1；实际节点规模与响应体大小                       |
 
 索引顺序与实现由对方根据实际库表、过滤选择性和执行计划决定，不要求盲目新增某个复合索引。请给出优化前后扫描行数、返回行数、数据库耗时与接口总耗时，复测个人、12 人团队、品牌和全部品牌。
 
