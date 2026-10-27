@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { recordCrmCoalescedWait, recordCrmTiming, requestTimingMiddleware } from './request-timing';
+import { queryDataStatus, recordCrmCoalescedWait, recordCrmTiming, recordQueryStage, requestTimingMiddleware } from './request-timing';
 
 describe('request timing middleware',()=>{
   afterEach(()=>vi.restoreAllMocks());
@@ -32,5 +32,22 @@ describe('request timing middleware',()=>{
     requestTimingMiddleware({path:'/api/auth/login',method:'POST',headers:{}} as never,{} as never,next);
     expect(next).toHaveBeenCalledOnce();
     expect(output).not.toHaveBeenCalled();
+  });
+  it('observes own-data queries and database timing without retaining response values',()=>{
+    const output=vi.spyOn(console,'info').mockImplementation(()=>undefined);
+    const response=Object.assign(new EventEmitter(),{statusCode:200,setHeader:vi.fn(),json:vi.fn()});
+    requestTimingMiddleware({path:'/api/learning-library/resources/private-title',method:'GET',headers:{}} as never,response as never,()=>{
+      recordQueryStage('database',12.34);response.json({body:'private-content'});
+    });response.emit('finish');
+    const event=JSON.parse(String(output.mock.calls[0][0]));
+    expect(event).toMatchObject({route:'/learning-library/resources/:id',queryKind:'json',dataStatus:'complete',stages:{database:{calls:1,totalMs:12.3,failures:0}}});
+    expect(JSON.stringify(event)).not.toContain('private-title');expect(JSON.stringify(event)).not.toContain('private-content');
+  });
+  it('does not count an HTTP 200 with missing CRM data as complete success',()=>{
+    expect(queryDataStatus({summary:{syncStatus:'SUCCESS'},rows:[{syncStatus:'STALE',warning:'private-error'}]},true)).toBe('partial');
+    expect(queryDataStatus({error:'FORBIDDEN'},false)).toBe('unavailable');
+    expect(queryDataStatus({syncStatus:'MOCK',values:{gmv:1}},true)).toBe('demo');
+    expect(queryDataStatus({syncStatus:'SUCCESS',values:{gmv:0}},true)).toBe('complete');
+    expect(queryDataStatus({title:'Private',body:{error:'User training text'}},false)).toBe('complete');
   });
 });

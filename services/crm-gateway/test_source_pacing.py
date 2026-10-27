@@ -249,10 +249,11 @@ class SourcePacingClientTest(unittest.TestCase):
                 self.assertEqual(reader.client._source_pacer.application_limit, total)
                 self.assertEqual(reader.scheduler.capacity, 4)
                 self.assertEqual(reader.budget_seconds, 40)
-                self.assertTrue(reader.statistics.slots.acquire(blocking=False))
-                self.assertTrue(reader.statistics.slots.acquire(blocking=False))
-                self.assertFalse(reader.statistics.slots.acquire(blocking=False))
-                reader.statistics.slots.release(); reader.statistics.slots.release()
+                self.assertEqual(reader.statistics.slots.capacity, 2)
+                with reader.statistics.slots.admit(), reader.statistics.slots.admit():
+                    with reader.statistics.slots.try_admit() as extra:
+                        self.assertFalse(extra)
+                self.assertEqual(reader.statistics.slots.active, 0)
                 mirror.assert_not_called(); transport.assert_not_called()
 
     def test_known_paths_start_without_unrelated_spacing_and_failures_stay_private(self):

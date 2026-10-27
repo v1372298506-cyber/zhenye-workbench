@@ -4,7 +4,12 @@ export type DataSection='summary'|'rows'|'week'|'month'|'projects';
 export class SectionReads {
   private epoch=0;
   private pending=new Map<DataSection,{controller:AbortController;promise:Promise<void>}>();
-  reset(){this.epoch++;for(const item of this.pending.values())item.controller.abort();this.pending.clear();}
+  reset(sections?:readonly DataSection[]){
+    if(!sections)this.epoch++;
+    for(const section of sections??[...this.pending.keys()]){
+      this.pending.get(section)?.controller.abort();this.pending.delete(section);
+    }
+  }
 
   run<T>(section:DataSection,read:(signal:AbortSignal)=>Promise<T>,callbacks:{start:()=>void;apply:(value:T)=>void;failed:(error:unknown)=>void;settled:()=>void}):Promise<void>{
     const ongoing=this.pending.get(section);if(ongoing)return ongoing.promise;

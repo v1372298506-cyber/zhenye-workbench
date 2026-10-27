@@ -32,4 +32,12 @@ describe('independent data-center modules',()=>{
     const reads=new SectionReads(),read=vi.fn(),callback=callbacks();const pending=reads.run('rows',read,callback);reads.reset();await pending;
     expect(read).not.toHaveBeenCalled();expect(callback.apply).not.toHaveBeenCalled();expect(callback.failed).not.toHaveBeenCalled();
   });
+  it('invalidates only member-scoped reads while a team section remains in flight',async()=>{
+    const reads=new SectionReads(),member=deferred<number>(),week=deferred<number>(),old=callbacks(),team=callbacks(),next=callbacks();let memberSignal!:AbortSignal,weekSignal!:AbortSignal;
+    const a=reads.run('summary',signal=>{memberSignal=signal;return member.promise;},old),b=reads.run('week',signal=>{weekSignal=signal;return week.promise;},team);
+    await Promise.resolve();reads.reset(['summary','rows']);
+    expect(memberSignal.aborted).toBe(true);expect(weekSignal.aborted).toBe(false);
+    await reads.run('summary',async()=>9,next);member.resolve(1);week.resolve(7);await Promise.all([a,b]);
+    expect(old.apply).not.toHaveBeenCalled();expect(old.settled).not.toHaveBeenCalled();expect(next.apply).toHaveBeenCalledExactlyOnceWith(9);expect(team.apply).toHaveBeenCalledExactlyOnceWith(7);
+  });
 });

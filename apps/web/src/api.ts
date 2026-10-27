@@ -30,7 +30,7 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
     if(response.status===401&&token===accessToken)expireSession();
     if (!response.ok) throw new Error(`请求失败 ${response.status}`);
     const payload=await response.json();
-    if(payload?.error) throw new Error(payload.error);
+    if(payload?.error) throw new Error(payload.error==='CRM_DATA_UNAVAILABLE'?'部分 CRM 数据待确认，请稍后重试或检查员工关联。':payload.error==='QUERY_BUDGET_EXCEEDED'?'查询超出总等待时间，请刷新当前模块重试。':payload.error);
     return payload;
   } finally {
     if(route.includes('/metrics/')) console.info('[workbench:request-timing]',{requestId,route,status,durationMs:Math.round((performance.now()-startedAt)*10)/10});

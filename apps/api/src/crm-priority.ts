@@ -7,4 +7,5 @@ export const withCrmPriority = <T>(value:CrmPriority, read:()=>T):T => priority.
 export const crmRoutePriority = (path:string):CrmPriority => new Set([
   '/metrics/effectiveness','/metrics/team-performance','/metrics/recent-deals',
   '/metrics/brand-summary','/metrics/team-overview','/metrics/personal-benchmarks','/metrics/manager-dashboard/benchmark',
+  '/metrics/intervention-effects',
 ]).has(path.replace(/^\/api(?=\/)/,''))?'reference':'interactive';

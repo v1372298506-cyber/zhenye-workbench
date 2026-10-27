@@ -1,0 +1,37 @@
+import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest';
+const state=vi.hoisted(()=>({store:{} as any}));
+vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}}));
+vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
+import {ApiController} from './main';
+const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
+beforeEach(()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
+ Object.assign(state.store,{members:[{id:'admin',role:'SUPER_ADMIN',active:true},{id:'manager',role:'MANAGER',active:true,teamId:'team',joinedAt:'2026-01-01T00:00:00+08:00'},{id:'operator',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'team',crmEmployeeId:'123',joinedAt:'2026-01-01T00:00:00+08:00',joinedAtSource:'CRM'}],teams:[{id:'team',brand:'ZHENYAN',name:'Team'}],dailyReports:[{id:'report',userId:'operator',date:'2026-10-26',privateMessages:20,updatedAt:'2026-10-27T08:00:00+08:00',accountDetails:[{account:'fixture',platform:'抖音',status:'NORMAL'}]}],dailyGoals:[],goals:[],tasks:[],learningModules:[],learningProgress:[]});
+ const followUp={id:'follow',teamId:'team',memberId:'operator',dimension:'ACCOUNT_COUNT',baselineValue:0,targetValue:1,status:'YELLOW',submissionStatus:'PENDING',dueAt:new Date('2026-10-25T18:00:00+08:00')};
+ Object.assign(state.store,{operatingAccounts:vi.fn(async()=>[{id:'account',userId:'operator',platform:'抖音',status:'NORMAL'}]),saveOperatingAccounts:vi.fn(),memberVacations:vi.fn(async()=>[]),managementAlertRules:vi.fn(async()=>[{dimension:'ACCOUNT_COUNT',scopeType:'TEAM',scopeId:'team',benchmarkType:'FIXED',fixedValue:2,yellowRatio:.9,redRatio:.4,minimumSample:0,enabled:true,version:1}]),managementFollowUps:vi.fn(async()=>structuredClone([followUp])),managementAlertStates:vi.fn(async()=>[]),updateManagementFollowUp:vi.fn(async()=>({})),upsertManagementAlertState:vi.fn(async(value:any)=>value),upsertManagementAlertEvent:vi.fn(async()=>({})),effectivenessHistory:vi.fn(async()=>[]),upsertEffectivenessSnapshots:vi.fn(async()=>({})),save:vi.fn(async()=>({}))});
+});
+afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
+const controller=()=>{const value=new ApiController();(value as any).crm={facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])};return value;};
+describe('production GET write separation',()=>{
+ it('restores a legacy account preview without inserting accounts or exposing evidence fields',async()=>{
+  state.store.operatingAccounts.mockResolvedValue([]);const result=await controller().listOperatingAccounts('operator') as any[];
+  expect(result).toEqual([{userId:'operator',account:'fixture',profileUrl:undefined,platform:'抖音',status:'NORMAL',privateMessages:0,contentCount:null}]);expect(state.store.saveOperatingAccounts).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
+ });
+ it('reads effectiveness without syncing employee profiles or writing snapshots; the existing internal POST still writes them',async()=>{
+  const api=controller(),result=await api.effectiveness('manager','2026-10','2026-10-27') as any;
+  expect(result.snapshotSaved).toBe(false);expect(result.teams).toHaveLength(1);expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
+  const snapshot=await api.effectivenessSnapshot('test-internal-only') as any;expect(snapshot.snapshotSaved).toBe(true);expect(state.store.upsertEffectivenessSnapshots).toHaveBeenCalledTimes(1);
+ });
+ it('computes a manager preview without writes, while explicit refresh preserves automatic approval and alert recording',async()=>{
+  const api=controller(),result=await api.managerDashboard('manager','2026-10-26') as any;
+  expect(result.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertState).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).not.toHaveBeenCalled();
+  const refreshed=await api.refreshManagerDashboard('manager','2026-10-26') as any;expect(refreshed.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).toHaveBeenCalled();expect(state.store.upsertManagementAlertState).toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).toHaveBeenCalled();
+ });
+ it('does not turn incomplete facts into a ranking, snapshot or trend; real zero facts remain valid',async()=>{
+  const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,syncStatus:'STALE',values:{}})));
+  expect(await api.teamRanking('manager','2026-10-26')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});
+  expect(await api.effectiveness('manager','2026-10','2026-10-27')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,values:{total_customers:0,valid_leads:0,dispatch_customers:0,deal_customers:0,gmv:0}})));
+  const ranking=await api.teamRanking('manager','2026-10-26') as any;expect(ranking.rows[0].validLeads).toBe(0);
+ });
+});

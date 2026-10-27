@@ -2,6 +2,8 @@ import { GoalScope, LeaveRequestStatus, OpenMode, PrismaClient } from '@prisma/c
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { recordQueryStage } from './request-timing';
 import type { Role } from './data';
 import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
@@ -29,7 +31,10 @@ const clone = <T>(value:T):T => structuredClone(value);
 
 export class WorkbenchStore {
   private readonly file=process.env.DATA_FILE??resolve(process.cwd(),'../../data/workbench.json');
-  private readonly prisma=new PrismaClient();
+  private readonly prisma=new PrismaClient().$extends({query:{$allModels:{$allOperations:async({args,query})=>{
+    const started=performance.now();let failed=false;
+    try{return await query(args);}catch(error){failed=true;throw error;}finally{recordQueryStage('database',performance.now()-started,failed);}
+  }}}});
   private data:StoreData;
   // 配置类数据仍保留内存镜像，但写入必须按调用顺序串行化；否则多人同时
   // 操作时，较早取得的全量快照可能在较晚请求之后落库并覆盖新数据。
@@ -134,6 +139,10 @@ export class WorkbenchStore {
   async libraryCollections(where:any,options?:{take?:number;orderBy?:any}){return this.prisma.learningCollection.findMany({where,...options});}
   async libraryCollection(id:string){return this.prisma.learningCollection.findUnique({where:{id}});}
   async libraryCollectionItems(collectionId:string){return this.prisma.learningCollectionItem.findMany({where:{collectionId},orderBy:{position:'asc'}});}
+  async libraryCollectionItemsForCollections(collectionIds:string[]){
+    const ids=[...new Set(collectionIds)];
+    return ids.length?this.prisma.learningCollectionItem.findMany({where:{collectionId:{in:ids}},orderBy:{position:'asc'}}):[];
+  }
   async createLibraryCollection(input:{id:string;brandScope:string;title:string;description:string;coverKey?:string|null;createdBy:string;sort:number;resourceIds:string[]}){
     return this.prisma.$transaction(async(tx)=>{
       const collection=await tx.learningCollection.create({data:{id:input.id,brandScope:input.brandScope as any,title:input.title,description:input.description,coverKey:input.coverKey??null,createdBy:input.createdBy,sort:input.sort}});
@@ -200,6 +209,15 @@ export class WorkbenchStore {
   async createMemberVacation(input:{memberId:string;teamId:string;startDate:string;endDate:string;note?:string|null;createdBy:string}){return this.prisma.memberVacation.create({data:{id:randomUUID(),...input,note:input.note??null}});}
   async deleteMemberVacation(id:string){return this.prisma.memberVacation.delete({where:{id}});}
   async managementFollowUps(input:{teamId?:string;memberId?:string;managerId?:string}){return this.prisma.managementFollowUp.findMany({where:{teamId:input.teamId,memberId:input.memberId,managerId:input.managerId},orderBy:[{status:'asc'},{dueAt:'asc'},{createdAt:'desc'}]});}
+  async managementFollowUpsForTeams(teamIds:string[]){
+    if(!teamIds.length)return [];
+    const rows=await this.prisma.managementFollowUp.findMany({where:{teamId:{in:[...new Set(teamIds)]}},orderBy:[{status:'asc'},{dueAt:'asc'},{createdAt:'desc'}]});
+    const groups=new Map<string,typeof rows>();for(const row of rows){const group=groups.get(row.teamId)??[];group.push(row);groups.set(row.teamId,group);}
+    return teamIds.flatMap(teamId=>groups.get(teamId)??[]);
+  }
+  async managementAlertStatesForTeams(teamIds:string[]){
+    return teamIds.length?this.prisma.managementAlertState.findMany({where:{teamId:{in:[...new Set(teamIds)]}}}):[];
+  }
   async managementAlertRules(){return this.prisma.managementAlertRule.findMany({orderBy:[{scopeType:'asc'},{scopeId:'asc'},{dimension:'asc'}]});}
   async upsertManagementAlertRule(input:{id:string;dimension:string;scopeType:string;scopeId:string;benchmarkType:string;fixedValue:number|null;yellowRatio:number;redRatio:number;minimumSample:number;enabled:boolean;updatedBy:string}){const existing=await this.prisma.managementAlertRule.findUnique({where:{scopeId_dimension:{scopeId:input.scopeId,dimension:input.dimension}}});return this.prisma.managementAlertRule.upsert({where:{scopeId_dimension:{scopeId:input.scopeId,dimension:input.dimension}},create:input,update:{scopeType:input.scopeType,benchmarkType:input.benchmarkType,fixedValue:input.fixedValue,yellowRatio:input.yellowRatio,redRatio:input.redRatio,minimumSample:input.minimumSample,enabled:input.enabled,updatedBy:input.updatedBy,version:(existing?.version??0)+1}});}
   async managementAlertStates(teamId:string){return this.prisma.managementAlertState.findMany({where:{teamId}});}

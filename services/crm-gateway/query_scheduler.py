@@ -64,6 +64,8 @@ class QueryScheduler:
 
     @contextmanager
     def admit(self, priority='interactive', timeout=8):
+        from query_lifecycle import check_cancelled,current_work
+        check_cancelled()
         rank = PRIORITIES.get(priority, 0)
         deadline = time.monotonic() + timeout
         with self.condition:
@@ -76,10 +78,12 @@ class QueryScheduler:
             self.condition.notify_all()
             try:
                 while not self._eligible(ticket):
+                    check_cancelled()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_QUEUE_TIMEOUT')
-                    self.condition.wait(remaining)
+                    self.condition.wait(min(.05,remaining) if current_work.get() is not None else remaining)
+                check_cancelled()
                 self.active += 1
                 self.references += int(rank > 0)
                 self.background += int(rank == 2)

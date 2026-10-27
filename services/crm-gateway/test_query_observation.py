@@ -4,9 +4,17 @@ import unittest
 from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from open_platform import OpenPlatformClient, OpenPlatformError, OpenPlatformSettings
-from query_observation import observe_source, record_source, record_source_wait, source_timings
+from query_observation import observe_source, record_source, record_source_wait, source_timings, record_stage, stage_timings
 
 class QueryObservationTest(unittest.TestCase):
+    def test_fixed_stage_names_retain_only_request_local_numeric_totals(self):
+        with observe_source():
+            record_stage('statisticsSlotWaitMs',4);record_stage('statisticsSlotWaitMs',7)
+            record_stage('private-id-or-token',9)
+            self.assertEqual(stage_timings(),{'statisticsSlotWaitMs':{'calls':2,'totalMs':11,'maxMs':7}})
+            with observe_source():self.assertEqual(stage_timings(),{})
+            self.assertEqual(stage_timings()['statisticsSlotWaitMs']['calls'],2)
+        self.assertEqual(stage_timings(),{})
     def test_copied_request_context_accumulates_child_timings_safely(self):
         def read():
             for _ in range(1000):

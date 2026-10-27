@@ -1,0 +1,32 @@
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import {readFileSync} from 'node:fs';
+import {CrmGatewayClient} from './crm-gateway';
+
+beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');});
+afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+const scope={date:'2026-10-13',brand:'YEMEI' as const,crmEmployeeIds:['9007199254740993123'],bindingRequired:true};
+const value={dispatch_customers:3,new_customer_dispatch_customers:1,dispatch_projects:[{name:'未标记项目',dispatch_customers:1,share:33.33},{name:'微整注射',dispatch_customers:2,share:66.67}]};
+
+it('uses the count-only route with exact scope and never retains completed CRM results',async()=>{
+  const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>value});vi.stubGlobal('fetch',fetch);
+  const client=new CrmGatewayClient();expect(await client.dispatchDistribution(scope)).toMatchObject(value);await client.dispatchDistribution(scope);
+  expect(fetch).toHaveBeenCalledTimes(2);expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/dispatch-distribution');
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({date:scope.date,brand:'YEMEI',crm_employee_ids:scope.crmEmployeeIds});
+  expect((client as any).cache.size).toBe(0);
+});
+it('rejects unbound scope before network and inconsistent denominators without clamping',async()=>{
+  const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({...value,new_customer_dispatch_customers:9})});vi.stubGlobal('fetch',fetch);
+  await expect(new CrmGatewayClient().dispatchDistribution({...scope,crmEmployeeIds:[]})).rejects.toThrow('待绑定');expect(fetch).not.toHaveBeenCalled();
+  await expect(new CrmGatewayClient().dispatchDistribution(scope)).rejects.toThrow('缺少必需字段');expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('does not retry source failure or turn a warning into zero projects',async()=>{
+  const fetch=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_QUERY_STATS_SOURCE_CONFLICT'})});vi.stubGlobal('fetch',fetch);
+  await expect(new CrmGatewayClient().dispatchDistribution(scope)).rejects.toThrow('冲突');expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('wires direction to count-only reads and project outcomes to explicit opt-in',()=>{
+  const code=readFileSync('src/main.ts','utf8');
+  const direction=code.split("@Get('metrics/acquisition-direction')")[1].split("@Get('metrics/effectiveness')")[0];
+  expect(direction).not.toContain('this.crm.deepDive');expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(2);
+  const projects=code.split("@Get('metrics/weekly-report/projects')")[1].split("@Get('admin/brand-goals')")[0];
+  expect(projects).toContain("includeOutcomes!=='true'");expect(projects).toContain('dealCustomers:null');expect(projects).toContain('outcomesPending:true');
+});

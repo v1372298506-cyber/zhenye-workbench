@@ -74,4 +74,21 @@ describe('workspace first-screen loading',()=>{
     expect(latest.summary?.values.total_customers).toBe(1);expect(latest.referenceLoading).toBe(true);
     slow.resolve({teams:[]});await act(async()=>{await reference;});expect(latest.referenceLoading).toBe(false);
   });
+  it('withdraws pending live and optional queries on scope change',async()=>{
+    const slow=pending<unknown>();let initial=true;
+    vi.mocked(api).mockImplementation(path=>initial&&(path.startsWith('/metrics/summary')||path.includes('effectiveness'))?slow.promise:Promise.resolve(path.startsWith('/metrics/summary')?okSummary(9):fallback(path)) as any);
+    await act(async()=>root.render(<MemoryRouter><Probe/></MemoryRouter>));await flush();
+    await act(async()=>{void latest.loadReferences();});await flush();
+    const signals=vi.mocked(api).mock.calls.filter(([path])=>path.startsWith('/metrics/summary')||path.includes('effectiveness')).map(([,init])=>init?.signal);
+    expect(signals).toHaveLength(2);expect(signals.every(signal=>signal&&!signal.aborted)).toBe(true);
+    initial=false;await act(async()=>latest.setSelectedMonth('2026-09'));await flush();
+    expect(signals.every(signal=>signal?.aborted)).toBe(true);slow.resolve(okSummary(1));await flush();expect(latest.summary?.values.total_customers).toBe(9);
+  });
+  it('clears obsolete analysis after a refresh failure while preserving own records',async()=>{
+    let failing=false;vi.mocked(api).mockImplementation(path=>failing&&path.includes('effectiveness')?Promise.reject(Error('unavailable')):Promise.resolve(path.startsWith('/metrics/summary')?okSummary(7):fallback(path)) as any);
+    await act(async()=>root.render(<MemoryRouter><Probe/></MemoryRouter>));await flush();
+    await act(async()=>{await latest.loadReferences();});expect(latest.effectiveness).toEqual({teams:[]});
+    failing=true;await act(async()=>{await latest.loadReferences();});
+    expect(latest.effectiveness).toBeUndefined();expect(latest.liveErrors['经营分析']).toContain('请重试');expect(latest.tasks).toHaveLength(1);expect(latest.summary?.values.total_customers).toBe(7);
+  });
 });

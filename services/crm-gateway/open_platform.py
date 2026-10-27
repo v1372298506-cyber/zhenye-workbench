@@ -32,7 +32,9 @@ from source_pacing import PacingStopped, SourcePacer
 _timing_logger = logging.getLogger("uvicorn.error")
 STATISTICS_PATHS = frozenset("/api/open/crm/v1/" + path for path in (
     "aggregates/performance", "aggregates/performance/batch", "aggregates/performance/search",
-    "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel"))
+    "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel",
+    "analytics/catalog", "analytics/query", "analytics/query/batch",
+    "aggregates/channel-performance", "aggregates/channel-performance/series", "aggregates/channel-performance/search"))
 INDEPENDENT_PACING_PATHS = STATISTICS_PATHS | frozenset(
     "/api/open/crm/v1/" + name + "/search" for name in (
         "customers", "dispatches", "deals", "employees", "departments", "channels",
@@ -260,11 +262,13 @@ class OpenPlatformClient:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
     def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "") -> None:
+        from query_lifecycle import check_cancelled,current_work
+        check_cancelled()
         if self.settings.per_path_pacing:
             try:
                 self._last_request_at = self._source_pacer.acquire(
                     path, independent=path in INDEPENDENT_PACING_PATHS,
-                    statistics=statistics, deadline=deadline)
+                    statistics=statistics, deadline=deadline,cancel_check=check_cancelled if current_work.get() is not None else None)
                 return
             except PacingStopped as error:
                 if str(error) == "GLOBAL_COOLDOWN":
@@ -309,6 +313,8 @@ class OpenPlatformClient:
             throttling = time.monotonic()
             try:
                 self._throttle(deadline, statistics, path)
+                from query_lifecycle import check_cancelled
+                check_cancelled()
             except OpenPlatformError as error:
                 record_source(path,(time.monotonic()-throttling)*1000,0,error.status,sent=False)
                 raise

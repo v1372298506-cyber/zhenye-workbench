@@ -58,4 +58,14 @@ describe('scoped CRM read plans',()=>{
     expect(await readWeeklySections({summary,summaries},{date:'2026-10-18'},{month:'2026-10'},'all')).toEqual({week:{values:{gmv:7}},monthData:{values:{gmv:18}}});
     expect(summaries).toHaveBeenCalledTimes(1);expect(summary).not.toHaveBeenCalled();
   });
+  it('plans cross-team comparisons and intervention reads once while preserving independent scope results',()=>{
+    const source=readFileSync('src/main.ts','utf8');
+    for(const name of ['team-overview','intervention-effects']){
+      const route=source.split(`@Get('metrics/${name}')`)[1].split(/\n  @(?:Get|Post|Patch)\(/)[0];
+      expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('await this.crm.summary(');
+    }
+    const effect=source.split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
+    expect(effect.match(/this\.crm\.facts\('performance'/g)).toHaveLength(1);
+    expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(plannedTeams'));
+  });
 });

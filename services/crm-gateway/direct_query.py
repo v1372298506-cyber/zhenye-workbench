@@ -10,6 +10,7 @@ import math
 import os
 import json
 import threading
+import time
 from datetime import datetime
 from dataclasses import replace
 from typing import Any
@@ -97,25 +98,33 @@ class DirectQueries:
         return self._coalesce(key, lambda: self._read(query))
 
     def _coalesce(self, key: str, read: Any, wait_timeout: float | None = None) -> Any:
+        from query_lifecycle import current_work,SharedSignal,check_cancelled
+        check_cancelled();parent=current_work.get()
         with self._flight_lock:
             flight = self._flights.get(key)
+            if flight is not None and flight['signal'].is_set():flight=None
             owner = flight is None
             if owner:
-                flight = {"event": threading.Event(), "value": None, "error": None}
+                flight = {"event": threading.Event(), "value": None, "error": None,"signal":SharedSignal(parent)}
                 self._flights[key] = flight
+            else:flight['signal'].add(parent)
         assert flight is not None
         if not owner:
             timeout = getattr(self, "max_wait_seconds", None) or getattr(getattr(self.client, "settings", None), "request_deadline_seconds", 5) or 5
             if wait_timeout is not None:
                 timeout = max(0, min(timeout, wait_timeout))
-            if not flight["event"].wait(timeout):
-                raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+            until=time.monotonic()+timeout
+            while not flight['event'].wait(min(.05,max(0,until-time.monotonic())) if parent is not None else max(0,until-time.monotonic())):
+                check_cancelled()
+                if time.monotonic()>=until:raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_BUSY")
+            check_cancelled()
             if flight["error"] is not None:
                 raise flight["error"]
             return flight["value"]
+        context=current_work.set(flight['signal'])
         try:
             flight["value"] = read()
-            return flight["value"]
+            check_cancelled()
         except OpenPlatformError as error:
             flight["error"] = error
             raise
@@ -123,9 +132,14 @@ class DirectQueries:
             flight["error"] = OpenPlatformError(503, "OPEN_PLATFORM_QUERY_ITEM_UNAVAILABLE")
             raise flight["error"] from error
         finally:
+            current_work.reset(context)
             with self._flight_lock:
-                self._flights.pop(key, None)
+                if self._flights.get(key) is flight:self._flights.pop(key, None)
                 flight["event"].set()
+        # Publish the shared value before applying this owner's private
+        # cancellation. A still-interested follower must keep its result.
+        check_cancelled()
+        return flight['value']
 
     def _read(self, query: dict[str, Any]) -> tuple[dict[str, Any], str]:
         response = self.client.request("POST", self.path, query)

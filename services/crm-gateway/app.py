@@ -22,12 +22,15 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
 from search_query import SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
+from query_lifecycle import registry
+from analytics_query import FACTS,FACT_PROFILES
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -40,7 +43,7 @@ _request_id_context: ContextVar[str | None] = ContextVar("workbench_request_id",
 @app.middleware("http")
 async def request_timing_middleware(request, call_next):
     route = request.url.path
-    if not route.startswith("/v1/"):
+    if not route.startswith("/v1/") or route == '/v1/cancel':
         return await call_next(request)
     supplied_id = request.headers.get("x-request-id", "")
     request_id = supplied_id if re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}", supplied_id) else str(uuid.uuid4())
@@ -51,16 +54,24 @@ async def request_timing_middleware(request, call_next):
     started_at = time.perf_counter()
     status = 500
     try:
-        response = await call_next(request)
+        work_id=request.headers.get('x-workbench-work-id','')
+        if not re.fullmatch(r'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}',work_id):work_id=str(uuid.uuid4())
+        raw_budget=request.headers.get('x-workbench-budget-ms','40000')
+        budget=min(40,max(.001,int(raw_budget)/1000)) if re.fullmatch(r'[0-9]{1,6}',raw_budget) else 40
+        with registry.register(work_id,budget):
+            response = await call_next(request)
         status = response.status_code
         response.headers["X-Request-ID"] = request_id
         return response
+    except OpenPlatformError as error:
+        status=error.status
+        return JSONResponse(status_code=status,content={'detail':safe_sync_error_code(error)},headers={'X-Request-ID':request_id})
     finally:
         _timing_logger.info(json.dumps({
             "event": "crm_gateway_request_timing",
             "requestId": request_id,
             "method": request.method,
-            "route": route,
+            "route": '/v1/facts-batch/{profile}' if route.startswith('/v1/facts-batch/') else route,
             "status": status,
             "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
         }, separators=(",", ":")))
@@ -113,6 +124,10 @@ class EmployeeQuery(BaseModel):
     crm_employee_ids: list[str]
 
 
+class CancelQuery(BaseModel):
+    work_id: str
+
+
 class HistoricalSummaryQuery(BaseModel):
     date_from: str
     date_to: str
@@ -125,6 +140,14 @@ def authorize(value: str | None) -> None:
     actual = (value or "").removeprefix("Bearer ")
     if not expected or not hmac.compare_digest(expected, actual):
         raise HTTPException(401, "unauthorized")
+
+
+@app.post('/v1/cancel')
+async def cancel_work(body:CancelQuery,authorization:Optional[str]=Header(default=None)):
+    authorize(authorization)
+    if not re.fullmatch(r'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}',body.work_id):raise HTTPException(400,'invalid work id')
+    registry.cancel(body.work_id)
+    return {'accepted':True}
 
 
 def to_http(error: Exception) -> HTTPException:
@@ -423,6 +446,30 @@ class Metrics:
             result["warning"] = warning
         return result
 
+    def dispatch_distribution(self, start: str, end: str, brand: str, employee_ids: list[str]) -> dict[str, Any]:
+        """Count-only compatibility, exactly the deep_dive first-dispatch rule."""
+        channels, warning = self.channel_scope(brand, employee_ids)
+        if warning or not channels:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if employee_ids else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
+        candidates = self.source.records_in_range_for_channels("dispatches", start, end, channels)
+        scoped_ids, customers = self._scoped_customer_ids(channels, {str(row["customer_id"]) for row in candidates})
+        selected = {}
+        for row in sorted(candidates, key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("dispatch_id")))):
+            if str(row["customer_id"]) in scoped_ids:
+                selected.setdefault(str(row["customer_id"]), row)
+        items = defaultdict(list)
+        for row in self.source.records_by_parent_ids("dispatch_items", {str(row["dispatch_id"]) for row in selected.values()}):
+            items[str(row["dispatch_id"])].append(row)
+        counts = {}
+        for customer_id, dispatch in selected.items():
+            first = sorted(items.get(str(dispatch["dispatch_id"]), []), key=lambda item: (str(item.get("create_time") or ""), stable_id(item.get("item_id"))))
+            name = self._project_name(first[0]) if first else "未标记项目"
+            counts[name] = counts.get(name, 0) + 1
+        total = len(selected)
+        return {"dispatch_customers": total,
+                "new_customer_dispatch_customers": sum(in_range(customers[identity].get("create_time"), start, end) for identity in selected),
+                "dispatch_projects": [{"name": name, "dispatch_customers": count, "share": round(count / total * 100, 2) if total else 0} for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]}
+
     def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
@@ -713,13 +760,14 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
         raise to_http(error)
 
 
-def _query_batch(body: BatchQuery, authorization: str | None, historical: bool = False) -> dict[str, Any]:
+def _query_batch(body: BatchQuery, authorization: str | None, historical: bool = False, leads_only: bool = False, profile: str | None = None) -> dict[str, Any]:
     authorize(authorization)
     if not 1 <= len(body.queries) <= 100:
         raise HTTPException(400, "invalid batch size")
     scopes = []
     for item in body.queries:
-        if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != ALLOWED_MEASURES:
+        allowed_measures = {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
+        if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != allowed_measures:
             raise HTTPException(400, "unsupported query shape")
         if any(value.op != "eq" or value.field not in ALLOWED_FILTERS for value in item.filters):
             raise HTTPException(400, "unsupported filters")
@@ -734,7 +782,19 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
             raise to_http(error)
     try:
         if direct_queries_enabled():
-            return {"results": direct_queries().summaries(scopes, historical)}
+            reader = direct_queries()
+            if profile and isinstance(reader, SearchQueries):
+                return {"results": reader.projected_summaries(scopes, profile)}
+            if leads_only and isinstance(reader, SearchQueries):
+                return {"results": reader.lead_summaries(scopes)}
+            results = reader.summaries(scopes, historical)
+            if leads_only or profile:
+                # Existing explicit aggregate contract, not a guessed new
+                # external operation. This compatibility path still reads all.
+                results = [{"rows": [{key: value for key, value in item["rows"][0].items()
+                           if key in allowed_measures | {"metric_source", "data_as_of", "warning"}}]}
+                           if "rows" in item else item for item in results]
+            return {"results": results}
         # Explicit rollback mode only. No new mirror source is introduced.
         metrics = Metrics(mirror())
         results = []
@@ -746,6 +806,9 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
                 else:
                     metrics.source.require_ready(scope["date_from"])
                     value = metrics.summary(scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"], _request_id_context.get())
+                if leads_only or profile:
+                    value = {key: entry for key, entry in value.items()
+                             if key in allowed_measures | {"metric_source", "data_as_of", "warning"}}
                 results.append({"rows": [value]})
             except Exception as error:
                 failure = to_http(error)
@@ -760,9 +823,36 @@ def query_batch(body: BatchQuery, authorization: Optional[str] = Header(default=
     return _query_batch(body, authorization)
 
 
+@app.post("/v1/lead-summary-batch")
+def lead_summary_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization, leads_only=True)
+
+
 @app.post("/v1/historical-summary-batch")
 def historical_summary_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     return _query_batch(body, authorization, True)
+
+
+@app.post("/v1/member-progress-batch")
+def member_progress_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization, profile="member_progress")
+
+
+@app.post("/v1/customer-count-batch")
+def customer_count_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization, profile="customer_count")
+
+
+@app.post('/v1/facts-batch/{profile}')
+def facts_batch(profile:str,body:BatchQuery,authorization:Optional[str]=Header(default=None)):
+    authorize(authorization)
+    if profile not in FACT_PROFILES:raise HTTPException(400,'unsupported facts profile')
+    return _query_batch(body,authorization,profile=profile)
+
+
+@app.post("/v1/historical-value-batch")
+def historical_value_batch(body: BatchQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    return _query_batch(body, authorization, historical=True, profile="historical_value")
 
 
 @app.post("/v1/historical-summary")
@@ -791,6 +881,27 @@ def dispatch_projects(body: DeepDiveQuery, authorization: Optional[str] = Header
         if direct_queries_enabled():
             return direct_queries().dispatch_projects(start, end, body.brand, body.crm_employee_ids)
         return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, dispatch_only=True)
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post("/v1/dispatch-distribution")
+def dispatch_distribution(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    authorize(authorization)
+    if any(not str(value).isdigit() for value in body.crm_employee_ids):
+        raise HTTPException(400, "invalid crm employee ids")
+    start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
+    try:
+        if direct_queries_enabled():
+            reader = direct_queries()
+            if isinstance(reader, SearchQueries):
+                return reader.dispatch_distribution(start, end, body.brand, body.crm_employee_ids)
+            full = reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
+        else:
+            full = data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
+        projects = [{key: row[key] for key in ("name", "dispatch_customers", "share")} for row in full["dispatch_projects"]]
+        return {"dispatch_projects": projects, "dispatch_customers": sum(row["dispatch_customers"] for row in projects),
+                "new_customer_dispatch_customers": full["new_customer_dispatch_customers"], **({"warning": full["warning"]} if full.get("warning") else {})}
     except Exception as error:
         raise to_http(error)
 

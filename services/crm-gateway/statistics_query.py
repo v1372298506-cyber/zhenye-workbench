@@ -8,8 +8,11 @@ from datetime import date, datetime, timedelta
 import json
 import re
 import time
+from contextlib import contextmanager
 
 from open_platform import BEIJING, OpenPlatformError
+from query_scheduler import query_priority
+from query_observation import record_stage
 
 PREFIX = "/api/open/crm/v1"
 CONTRACT = "workbench-performance-v1"
@@ -98,18 +101,41 @@ class StatisticsQueries:
     def __init__(self, request, slots):
         self.request, self.slots = request, slots
 
+    @contextmanager
+    def _admitted(self, deadline):
+        started = time.monotonic()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_BUSY")
+        if hasattr(self.slots, 'admit'):
+            entered = False
+            try:
+                with self.slots.admit(query_priority.get(), timeout=min(8,remaining)):
+                    entered = True
+                    record_stage('statisticsSlotWaitMs',(time.monotonic()-started)*1000)
+                    yield
+            except OpenPlatformError as error:
+                if not entered:
+                    record_stage('statisticsSlotWaitMs',(time.monotonic()-started)*1000)
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_BUSY") from None
+                raise
+            return
+        acquired = self.slots.acquire(timeout=max(0,min(8,remaining)))
+        record_stage('statisticsSlotWaitMs',(time.monotonic()-started)*1000)
+        if not acquired:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_BUSY")
+        try:
+            yield
+        finally:
+            self.slots.release()
+
     def _request(self, path, payload, deadline):
         if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_BODY_BYTES:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not self.slots.acquire(timeout=max(0, min(8, remaining))):
-            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_BUSY")
-        try:
+        with self._admitted(deadline):
             if time.monotonic() >= deadline:
                 raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
             return self.request("POST", PREFIX + path, payload, deadline=deadline)
-        finally:
-            self.slots.release()
 
     def counts(self, queries, deadline):
         """Split safely at provider's 20-item cap; never sum distinct counts.

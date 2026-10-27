@@ -1,0 +1,42 @@
+import {describe,expect,it} from 'vitest';
+import {GET_QUERY_ROUTES} from './query-inventory';
+import {METRIC_QUERY_CONTRACTS} from './metric-query-contracts';
+import {queryDataStatus} from './request-timing';
+import {factsReady} from './metric-readiness';
+const values={total_customers:0,valid_leads:0,dispatch_customers:0,gmv:0,deal_orders:0,dispatch_deal_customers:0};
+const summary={syncStatus:'SUCCESS',values};
+const history={syncStatus:'SUCCESS',dispatchCustomerValue:null};
+const fixtures:Record<string,unknown>={
+ 'daily-guidance':{syncStatus:'SUCCESS',todayActual:0,requiredToday:4},'summary':summary,
+ 'historical-dispatch-value':history,'historical-dispatch-values':{values:[history],teamAverage:history},
+ 'brand-summary':{month:summary,today:summary},'sales-board':{syncStatus:'SUCCESS',current:{gmv:0},previous:{gmv:0}},
+ 'member-progress':{rows:[summary]},'personal-dashboard':{syncStatus:'SUCCESS'},'personal-benchmarks':{syncStatus:'SUCCESS',benchmark:{customerAverage:0}},
+ 'data-center':{summary,rows:[]},'weekly-report':{syncStatus:'SUCCESS',week:{totalCustomers:0,validLeads:0,dispatchCustomers:0,gmv:0}},
+ 'weekly-report/projects':{projectSyncStatus:'SUCCESS',projects:[]},'deep-dive':{syncStatus:'SUCCESS',gmv:0,deal_orders:0,dispatch_projects:[]},
+ 'acquisition-direction':{syncStatus:'SUCCESS',directions:[]},'effectiveness':{teams:[]},'recent-deals':{syncStatus:'SUCCESS',deals:[]},
+ 'today':{personal:summary,team:summary},'team-ranking':{rows:[{syncStatus:'SUCCESS',totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
+ 'manager-dashboard/records':{rows:[]},'manager-dashboard/benchmark':{syncStatus:'SUCCESS',benchmark:{}},'manager-dashboard':{rows:[{crmReadable:true}]},
+ 'yesterday-lead-completion':{syncStatus:'SUCCESS',rows:[],summary:{unavailable:0}},'admin-yesterday-briefing':{syncStatus:'SUCCESS'},
+ 'team-overview':{rows:[{totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
+ 'team-performance':{syncStatus:'SUCCESS',trend:Array.from({length:6},()=>({validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}))},
+ 'intervention-effects':[{current:0,change:-1}],
+};
+describe('all metric response completeness contracts',()=>{
+ it('covers every registered metric route and each known valid zero shape',()=>{
+  expect(Object.keys(METRIC_QUERY_CONTRACTS).sort()).toEqual(GET_QUERY_ROUTES.filter(route=>route.startsWith('metrics/')).map(route=>'/'+route).sort());
+  for(const [name,body] of Object.entries(fixtures)){const route='/metrics/'+name;expect(METRIC_QUERY_CONTRACTS[route](body),route).toBe(true);expect(queryDataStatus(body,true,route),route).toBe('complete');expect(queryDataStatus({},true,route),route).toBe('partial');}
+ });
+ it('does not misclassify a month-only or rows-only projection as a missing week or summary',()=>{
+  expect(queryDataStatus({monthData:{syncStatus:'SUCCESS',gmv:0,validLeads:0}},true,'/metrics/weekly-report')).toBe('complete');
+  expect(queryDataStatus({rows:[]},true,'/metrics/data-center')).toBe('complete');
+  expect(queryDataStatus({syncStatus:'SUCCESS',memberCount:0,sampleCount:0,dispatchCustomerValue:null,warning:'zero denominator'},true,'/metrics/historical-dispatch-value')).toBe('complete');
+ });
+ it('rejects unavailable rows and missing requested facts even under HTTP 200',()=>{
+  expect(queryDataStatus({syncStatus:'UNAVAILABLE',deals:[]},true,'/metrics/recent-deals')).toBe('partial');
+  expect(queryDataStatus({members:[{status:'UNBOUND',current:null}]},true,'/metrics/sales-board')).toBe('partial');
+  expect(queryDataStatus({rows:[{syncStatus:'SUCCESS',values:{total_customers:0}}]},true,'/metrics/member-progress')).toBe('partial');
+  expect(factsReady([{...summary,source:'CRM_GATEWAY',month:'x',syncedAt:''} as any],['gmv'])).toBe(true);
+  expect(factsReady([{...summary,syncStatus:'STALE'} as any],['gmv'])).toBe(false);
+  expect(factsReady([{...summary,values:{}} as any],['gmv'])).toBe(false);
+ });
+});

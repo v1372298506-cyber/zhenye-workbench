@@ -1,0 +1,34 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {CrmGatewayClient} from './crm-gateway';
+import {runQueryRequest} from './query-lifecycle';
+beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');});
+afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();vi.unstubAllGlobals();});
+const source={total_customers:10,valid_customers:8,dispatch_customers:7,deal_customers:3,deal_amount:120,dispatch_deal_customers:2};
+const scope={date:'2026-10-26',brand:'ZHENYAN' as const,crmEmployeeIds:['123'],bindingRequired:true};
+describe('consumer-specific necessary facts',()=>{
+ it.each([
+  ['customer_count',['total_customers'],['total_customers']],
+  ['management',['total_customers','valid_customers','dispatch_customers'],['total_customers','valid_leads','dispatch_customers']],
+  ['performance',['valid_customers','dispatch_customers','deal_amount'],['valid_leads','dispatch_customers','gmv']],
+  ['ranking',['total_customers','valid_customers','dispatch_customers','deal_customers','deal_amount'],['total_customers','valid_leads','dispatch_customers','deal_customers','gmv']],
+  ['trend',['total_customers','valid_customers','dispatch_customers','deal_customers','deal_amount','dispatch_deal_customers'],['total_customers','valid_leads','dispatch_customers','deal_customers','gmv','dispatch_deal_customers']],
+ ] as const)('%s requests only its contracted fields without invented zeros',async(profile,fields,output)=>{
+  const fetch=vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})}));vi.stubGlobal('fetch',fetch);
+  const [result]=await new CrmGatewayClient().facts(profile,[scope]);
+  expect(JSON.parse(String((fetch.mock.calls[0] as any)[1].body)).queries[0].measures.sort()).toEqual([...fields].sort());
+  expect(Object.keys(result.values).sort()).toEqual([...output].sort());expect(result.syncStatus).toBe('SUCCESS');
+ });
+ it('a missing requested customer count is unknown rather than zero',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[{valid_customers:0}]}]})})));
+  const [result]=await new CrmGatewayClient().customerSummaries([scope]);expect(result.syncStatus).toBe('STALE');expect(result.values).toEqual({});
+ });
+ it('coalesces 200 simultaneous individual requests into bounded transports without leaking sibling results',async()=>{
+  vi.useFakeTimers();const fetch=vi.fn(async(_url:any,init:any)=>{
+   const body=JSON.parse(init.body);return {ok:true,json:async()=>({results:body.queries.map((query:any)=>({rows:[{total_customers:Number(query.filters.find((value:any)=>value.field==='crm_employee_ids').value)}]}))})};
+  });vi.stubGlobal('fetch',fetch);const client=new CrmGatewayClient();
+  const pending=Array.from({length:200},(_,index)=>runQueryRequest({signal:new AbortController().signal,deadline:Date.now()+50000},()=>client.customerSummaries([{...scope,crmEmployeeIds:[String(index+1)]}])));
+  await vi.advanceTimersByTimeAsync(20);const results=await Promise.all(pending);
+  expect(fetch).toHaveBeenCalledTimes(2);expect(results.map(rows=>rows[0].values.total_customers)).toEqual(Array.from({length:200},(_,index)=>index+1));
+  expect(fetch.mock.calls.map(([,init])=>JSON.parse(init.body).queries.length)).toEqual([100,100]);
+ });
+});

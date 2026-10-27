@@ -1,0 +1,35 @@
+/** Fixed response contracts, never log values or apply decisions to tutorial text. */
+const record=(value:unknown):value is Record<string,any>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const fields=(value:unknown,names:string[])=>record(value)&&names.every(name=>typeof value[name]==='number'&&Number.isFinite(value[name])&&value[name]>=0);
+const core=['total_customers','valid_leads','dispatch_customers','gmv'];
+const summary=(value:unknown)=>record(value)&&fields(value.values,core);
+const array=(value:unknown,predicate:(value:any)=>boolean)=>Array.isArray(value)&&value.every(predicate);
+const history=(value:unknown)=>record(value)&&'dispatchCustomerValue' in value&&(value.dispatchCustomerValue===null||fields(value,['dispatchCustomerValue']));
+export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
+ '/metrics/daily-guidance':body=>fields(body,['todayActual','requiredToday']),
+ '/metrics/summary':summary,
+ '/metrics/historical-dispatch-value':history,
+ '/metrics/historical-dispatch-values':body=>record(body)&&array(body.values,history)&&(!body.teamAverage||history(body.teamAverage)),
+ '/metrics/brand-summary':body=>record(body)&&summary(body.month)&&summary(body.today),
+ '/metrics/sales-board':body=>record(body)&&(Array.isArray(body.members)?array(body.members,row=>record(row)&&row.status==='SUCCESS'&&row.previousStatus==='SUCCESS'&&record(row.current)&&record(row.previous)):record(body.current)&&record(body.previous)),
+ '/metrics/member-progress':body=>record(body)&&array(body.rows,row=>record(row)&&fields(row.values,['total_customers','valid_leads','dispatch_customers','gmv','deal_orders','dispatch_deal_customers'])),
+ '/metrics/personal-dashboard':body=>record(body)&&typeof body.syncStatus==='string',
+ '/metrics/personal-benchmarks':body=>record(body)&&record(body.benchmark)&&'customerAverage' in body.benchmark,
+ '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary):Array.isArray(body.rows)),
+ '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv']):fields(body.monthData,['gmv','validLeads'])),
+ '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
+ '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),
+ '/metrics/acquisition-direction':body=>record(body)&&Array.isArray(body.directions),
+ '/metrics/effectiveness':body=>record(body)&&Array.isArray(body.teams),
+ '/metrics/recent-deals':body=>record(body)&&Array.isArray(body.deals)&&typeof body.syncStatus==='string',
+ '/metrics/today':body=>record(body)&&summary(body.personal)&&(body.team===undefined||summary(body.team)),
+ '/metrics/team-ranking':body=>record(body)&&array(body.rows,row=>fields(row,['validLeads','totalCustomers','dispatchCustomers','dealCustomers','gmv'])),
+ '/metrics/manager-dashboard/records':body=>record(body)&&Array.isArray(body.rows),
+ '/metrics/manager-dashboard/benchmark':body=>record(body)&&record(body.benchmark)&&typeof body.syncStatus==='string',
+ '/metrics/manager-dashboard':body=>record(body)&&Array.isArray(body.rows)&&body.rows.every((row:any)=>row.onLeave||row.crmReadable===true),
+ '/metrics/yesterday-lead-completion':body=>record(body)&&Array.isArray(body.rows)&&record(body.summary)&&body.summary.unavailable===0,
+ '/metrics/admin-yesterday-briefing':body=>record(body)&&typeof body.syncStatus==='string',
+ '/metrics/team-overview':body=>record(body)&&array(body.rows,row=>fields(row,['totalCustomers','validLeads','dispatchCustomers','dealCustomers','gmv'])),
+ '/metrics/team-performance':body=>record(body)&&Array.isArray(body.trend)&&body.trend.length===6&&array(body.trend,row=>fields(row,['validLeads','dispatchCustomers','dealCustomers','gmv'])),
+ '/metrics/intervention-effects':body=>array(body,row=>fields(row,['current'])&&Number.isFinite(row.change)),
+};

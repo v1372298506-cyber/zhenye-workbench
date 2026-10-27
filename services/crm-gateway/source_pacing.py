@@ -51,7 +51,7 @@ class SourcePacer:
     def _eligible(self, ticket, now):
         return self._head(ticket) and not self._legacy_before(ticket) and self._ready_at(ticket) <= now
 
-    def acquire(self, path, *, independent, statistics=False, deadline=None):
+    def acquire(self, path, *, independent, statistics=False, deadline=None,cancel_check=None):
         # A one-per-minute budget alone is not conservative when the original
         # interval exceeds a minute (e.g. 90s). Preserve that full global gap,
         # even between different documented paths, rather than rounding it down.
@@ -63,6 +63,7 @@ class SourcePacer:
             self.condition.notify_all()
             try:
                 while True:
+                    if cancel_check is not None:cancel_check()
                     now = self.clock()
                     global_until, statistics_until = self.cooldowns()
                     if now < global_until:
@@ -100,7 +101,7 @@ class SourcePacer:
                         if timeout is not None and timeout > remaining:
                             raise PacingStopped("DEADLINE")
                         timeout = min(timeout, remaining) if timeout is not None else remaining
-                    self.condition.wait(timeout=timeout)
+                    self.condition.wait(timeout=min(.05,timeout) if cancel_check is not None and timeout is not None else .05 if cancel_check is not None else timeout)
             finally:
                 self._tickets.pop(ticket, None)
                 self.condition.notify_all()
