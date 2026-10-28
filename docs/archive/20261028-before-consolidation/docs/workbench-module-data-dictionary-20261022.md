@@ -667,15 +667,15 @@ CSV：浏览器导出已加载明细行，字段为对象、成员数、总/有�
 
 | 说明范围 | 核对来源 |
 | --- | --- |
-| 角色、路由与全部板块挂载 | [App.tsx](../apps/web/src/App.tsx)、[可见模块](../apps/web/src/app/access.ts)、[后端控制器](../apps/api/src/main.ts) |
-| 昨日完成度/阶段最低值 | [完成度纯逻辑](../apps/api/src/yesterday-lead-completion.ts)、[阶段要求](../apps/api/src/onboarding-lead-target.ts)、[展示卡](../apps/web/src/features/manager/ManagerYesterdayLeadCompletion.tsx) |
-| 管理灯、趋势、基准 | [alert-status](../apps/api/src/alert-status.ts)、[dashboard-status](../apps/api/src/dashboard-status.ts)、[读取/规则](../apps/api/src/crm-read-plan.ts)、[参考](../apps/api/src/personal-benchmark.ts)、[快速名单](../apps/api/src/manager-records.ts) |
-| 团队/成员目标与历史价值 | [TeamGoalsBoard](../apps/web/src/features/goals/TeamGoalsBoard.tsx)、[MemberProgressPanel](../apps/web/src/features/goals/MemberProgressPanel.tsx)、[进度公式](../apps/web/src/goal-progress.ts)、[历史价值](../apps/api/src/historical-dispatch-value.ts) |
-| 成交与周期 | [SalesBoard](../apps/web/src/features/sales/SalesBoard.tsx)、[对比日期](../apps/api/src/sales-period.ts)、[Metrics.deep_dive/_cycle](../services/crm-gateway/app.py) |
-| 周报/归并/方向 | [weekly-report](../apps/api/src/weekly-report.ts)、[分段读取](../apps/web/src/features/data-center/section-reads.ts)、[简报](../apps/web/src/features/daily-briefing/MobileDailyBriefing.tsx) |
-| 日报日期/提交/存储 | [日期限制](../apps/api/src/report-date-policy.ts)、[存储](../apps/api/src/store.ts)、[数据模型](../apps/api/prisma/schema.prisma) |
-| 学习库 | [状态/可见性](../apps/api/src/learning-library/visibility.ts)、[上传策略](../apps/api/src/learning-library/upload-policy.ts)、[前端](../apps/web/src/features/learning-library/LearningLibraryPage.tsx) |
-| 固定模型 | [当前读取控制器](../apps/api/src/dispatch-reference/api.ts)、[模型校验](../apps/api/src/dispatch-reference/model.ts)、[前端公式/可信度](../apps/web/src/features/dispatch-reference/reference-model.ts) |
-| CRM真实查询 | [字段映射](../apps/api/src/crm-gateway.ts)、[SearchSource](../services/crm-gateway/search_query.py)、[统计等价条件](../services/crm-gateway/statistics_query.py)、[渠道/业务聚合](../services/crm-gateway/app.py) |
+| 角色、路由与全部板块挂载 | [App.tsx](../../../../apps/web/src/App.tsx)、[可见模块](../../../../apps/web/src/app/access.ts)、[后端控制器](../../../../apps/api/src/main.ts) |
+| 昨日完成度/阶段最低值 | [完成度纯逻辑](../../../../apps/api/src/yesterday-lead-completion.ts)、[阶段要求](../../../../apps/api/src/onboarding-lead-target.ts)、[展示卡](../../../../apps/web/src/features/manager/ManagerYesterdayLeadCompletion.tsx) |
+| 管理灯、趋势、基准 | [alert-status](../../../../apps/api/src/alert-status.ts)、[dashboard-status](../../../../apps/api/src/dashboard-status.ts)、[读取/规则](../../../../apps/api/src/crm-read-plan.ts)、[参考](../../../../apps/api/src/personal-benchmark.ts)、[快速名单](../../../../apps/api/src/manager-records.ts) |
+| 团队/成员目标与历史价值 | [TeamGoalsBoard](../../../../apps/web/src/features/goals/TeamGoalsBoard.tsx)、[MemberProgressPanel](../../../../apps/web/src/features/goals/MemberProgressPanel.tsx)、[进度公式](../../../../apps/web/src/goal-progress.ts)、[历史价值](../../../../apps/api/src/historical-dispatch-value.ts) |
+| 成交与周期 | [SalesBoard](../../../../apps/web/src/features/sales/SalesBoard.tsx)、[对比日期](../../../../apps/api/src/sales-period.ts)、[Metrics.deep_dive/_cycle](../../../../services/crm-gateway/app.py) |
+| 周报/归并/方向 | [weekly-report](../../../../apps/api/src/weekly-report.ts)、[分段读取](../../../../apps/web/src/features/data-center/section-reads.ts)、[简报](../../../../apps/web/src/features/daily-briefing/MobileDailyBriefing.tsx) |
+| 日报日期/提交/存储 | [日期限制](../../../../apps/api/src/report-date-policy.ts)、[存储](../../../../apps/api/src/store.ts)、[数据模型](../../../../apps/api/prisma/schema.prisma) |
+| 学习库 | [状态/可见性](../../../../apps/api/src/learning-library/visibility.ts)、[上传策略](../../../../apps/api/src/learning-library/upload-policy.ts)、[前端](../../../../apps/web/src/features/learning-library/LearningLibraryPage.tsx) |
+| 固定模型 | [当前读取控制器](../../../../apps/api/src/dispatch-reference/api.ts)、[模型校验](../../../../apps/api/src/dispatch-reference/model.ts)、[前端公式/可信度](../../../../apps/web/src/features/dispatch-reference/reference-model.ts) |
+| CRM真实查询 | [字段映射](../../../../apps/api/src/crm-gateway.ts)、[SearchSource](../../../../services/crm-gateway/search_query.py)、[统计等价条件](../../../../services/crm-gateway/statistics_query.py)、[渠道/业务聚合](../../../../services/crm-gateway/app.py) |
 
 本轮不修改上述业务实现。新平台接口需求与这里的“现状字典”用途不同：需求单用于对方交付，本文用于你逐块核对现有产品。

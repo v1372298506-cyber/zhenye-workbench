@@ -39,4 +39,4 @@
 
 本协议不改变产品需求确认方式，也不替代代码审查。它只解决协作期间的修改归属与冲突预防。每项变更仍必须遵守：CRM 仅走网关、不可泄露凭证、提交使用递增 `#序号`、没有明确授权不推送或部署。
 
-详细执行规则见仓库根目录 [AGENTS.md](../AGENTS.md)。本协议参考了 [spec-flow 的认领与防撞车设计](https://github.com/Strelizialeomon/spec-flow)，并按本项目的 `workbench-dev` 分支、递增提交和部署授权规则做了适配。
+详细执行规则见仓库根目录 [AGENTS.md](../agent-rules.md)。本协议参考了 [spec-flow 的认领与防撞车设计](https://github.com/Strelizialeomon/spec-flow)，并按本项目的 `workbench-dev` 分支、递增提交和部署授权规则做了适配。
