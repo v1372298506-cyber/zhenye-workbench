@@ -1,0 +1,55 @@
+@tailwind utilities;
+
+/* All tokens and custom presentation are isolated to this page. No Tailwind reset. */
+.signin-screen {
+  --auth-ink:#100a0b;--auth-ink-soft:#1d1516;--auth-paper:#fff8f9;--auth-text:#1e1819;
+  --auth-muted:#73696a;--auth-line:#e3d1d3;--auth-line-strong:#2d1f21;--auth-accent:#e2683f;
+  --auth-ease:cubic-bezier(.16,1,.3,1);
+  display:flex;min-height:100vh;min-height:100svh;width:100%;background:#fcf6f7;color:var(--auth-text);
+  font-family:"Helvetica Neue",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,"PingFang SC",sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;line-height:normal;
+}
+.signin-screen *,.signin-screen *::before,.signin-screen *::after{box-sizing:border-box}
+.signin-screen p{margin:0}
+.signin-brand{flex:0 0 60%;min-width:0;background:var(--auth-ink);display:flex;flex-direction:column;justify-content:space-between;padding:48px clamp(28px,4.5vw,64px) clamp(40px,5vw,72px);isolation:isolate}
+.signin-brand::after{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;background:radial-gradient(58% 44% at 50% 40%,rgba(226,104,63,.13),rgba(226,104,63,0) 68%),radial-gradient(120% 90% at 50% 100%,rgba(0,0,0,.55),rgba(0,0,0,0) 60%)}
+.signin-brand>*:not(.signin-stars){z-index:1}
+.signin-wordmark{color:#fcf6f7}
+.signin-wordmark svg{flex:none;transition:transform .4s var(--auth-ease)}
+.signin-wordmark:hover svg{transform:translateY(-2px) rotate(-4deg)}
+.signin-wordmark span{font-size:34px;font-weight:700;letter-spacing:-.028em;line-height:1}
+.signin-stage{padding:32px 0;min-height:0}
+.signin-stage>svg{width:min(560px,88%);height:auto;display:block}
+.signin-claim{max-width:21ch;font-size:clamp(30px,3.4vw,50px);line-height:1.08;letter-spacing:-.033em;color:#f1e7e8;text-wrap:balance}
+.signin-form-panel{flex:1 1 40%;min-width:0;padding:48px clamp(24px,3vw,48px)}
+.signin-screen input,.signin-screen button{font-family:inherit}
+.signin-input{border-color:var(--auth-line);transition:border-color .22s var(--auth-ease),box-shadow .22s var(--auth-ease)}
+.signin-input::placeholder{color:#a7999b;opacity:1}
+.signin-input:hover{border-color:#cbb5b8}
+.signin-input:focus-visible{border-color:var(--auth-line-strong);box-shadow:0 0 0 3px rgba(30,24,25,.09),0 6px 18px -14px rgba(30,24,25,.5)}
+.signin-input[aria-invalid="true"]{border-color:#bc4f42}
+.signin-input[aria-invalid="true"]:focus-visible{box-shadow:0 0 0 3px #bc4f4219}
+.signin-password-toggle{cursor:pointer;transition:color .2s var(--auth-ease)}
+.signin-password-toggle:hover{color:var(--auth-text)}
+.signin-screen button:focus-visible,.signin-checkbox:focus-visible{outline:2px solid var(--auth-accent);outline-offset:3px}
+.signin-checkbox{width:14px;height:14px;accent-color:var(--auth-ink-soft);margin:0;cursor:pointer}
+.signin-remember{padding-top:2px}
+.signin-submit{color:#fcf6f7;background:var(--auth-ink-soft);letter-spacing:-.005em;box-shadow:0 10px 24px -14px rgba(16,10,11,.65);transition:transform .25s var(--auth-ease),background-color .25s var(--auth-ease),box-shadow .25s var(--auth-ease)}
+.signin-submit:hover:enabled{background:#302325;transform:translateY(-1px);box-shadow:0 16px 30px -16px rgba(16,10,11,.7)}
+.signin-submit:active:enabled{transform:translateY(0);box-shadow:0 6px 16px -12px rgba(16,10,11,.6)}
+.signin-submit:disabled{cursor:wait;opacity:.7}
+.signin-text-link{font:inherit;line-height:inherit;color:var(--auth-text);text-decoration:none;padding:0 0 2px;border:0;border-bottom:1.5px solid var(--auth-accent);background:transparent;cursor:pointer;transition:color .2s var(--auth-ease),border-color .2s var(--auth-ease)}
+.signin-text-link:hover{color:var(--auth-accent)}
+.signin-assurance{right:clamp(16px,2vw,32px);bottom:clamp(16px,2vw,28px);color:#9e8b8d}
+.signin-error{color:#aa4037}
+.signin-error>span{display:flex;align-items:center;justify-content:center;flex:0 0 15px;width:15px;height:15px;background:#aa4037;color:#fff;border-radius:50%;font-size:10px;margin-top:2px}
+.signin-spinner{width:14px;height:14px;border:1.5px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:signin-spin .7s linear infinite}
+.signin-info-dialog{width:min(400px,calc(100vw - 40px));max-height:calc(100svh - 40px);overflow:auto;margin:auto;box-shadow:0 24px 80px #100a0b45}
+.signin-info-dialog::backdrop{background:#100a0b88;backdrop-filter:blur(3px)}
+@keyframes signin-spin{to{transform:rotate(360deg)}}
+@media(max-width:900px){.signin-screen{flex-direction:column}.signin-brand{flex:0 0 auto;padding:32px 24px 48px}.signin-stage{padding:32px 0 24px}.signin-stage>svg{width:min(420px,86%)}.signin-claim{font-size:clamp(26px,6vw,34px);max-width:18ch}.signin-form-panel{flex:1 1 auto;padding:64px 24px 88px}.signin-assurance{left:0;right:0;justify-content:center}}
+@media(prefers-reduced-motion:reduce){.signin-screen *,.signin-screen *::before,.signin-screen *::after{transition:none!important;animation:none!important}}
+
+.signin-links{line-height:16px}
+/* Existing workbench mobile navigation reserves bottom space; sign-in has no navigation. */
+body:has(#signin-screen){padding-bottom:0}
