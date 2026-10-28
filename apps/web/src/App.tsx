@@ -7,6 +7,7 @@ import {loadManagerView} from './features/manager/load-manager-view';
 import type {ManagerDashboardRecords} from './types';
 import { normalizeAccountUsername } from './account-username';
 import { ManagerYesterdayLeadCompletion } from './features/manager/ManagerYesterdayLeadCompletion';
+import './features/manager/manager-priority-panels.css';
 import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
 import { SectionReads,type DataSection } from './features/data-center/section-reads';
@@ -520,8 +521,10 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
       {compactWelcome}
       {loadingNotice}
+      <div className="manager-priority-panels">
       <ManagerTodayChecklist date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
       <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>
+      </div>
       {showLearning&&<Card className="compact-core-card manager-learning-home" title={<Space><ReadOutlined/><span>学习中心</span></Space>} extra={<Button type="primary" size="small" onClick={()=>nav('/learning')}>进入学习验收</Button>}><Typography.Paragraph type="secondary" style={{margin:0}}>查看组员实操提交、完成验收，把学习地图真正闭环到业务动作。</Typography.Paragraph></Card>}
       <Suspense fallback={<Skeleton active paragraph={{rows:4}}/>}><ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} records={managerRecords} error={managerDashboardError} onRetry={()=>void data.refreshLive()} allowFollowUps={canViewFeature(data.user,'FOLLOW_UPS')} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary} monthlyByMember={data.monthlyMembers??Object.fromEntries((effectivenessTeam?.members??[]).map(member=>[member.memberId,member.values]))} monthlyMonth={data.selectedMonth}/></Suspense>
       {managerBoardView!=='MEMBERS'&&<div className="section-title compact-section-title"><div><ManagerBoardTabs labels="full" value={managerBoardView} onChange={setManagerBoardView}/><Typography.Text type="secondary">{managerBoardView==='SALES'?'成交表现 · 项目分析 · 成交周期':`${monthStart.format('YYYY年M月')} · 时间进度 ${timeProgress}%`}</Typography.Text></div>{managerBoardView==='TEAM'?<DatePicker picker="month" allowClear={false} value={monthStart} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>:null}</div>}

@@ -1,0 +1,58 @@
+/* Localized desktop layout. Data, status rules and original mobile cards are unchanged. */
+@media (min-width:1024px) {
+  .manager-priority-panels {display:grid;grid-template-columns:1fr;gap:18px;margin:16px 0 22px;min-width:0}
+  .manager-priority-panels>.manager-today-checklist,.manager-priority-panels>.manager-yesterday-lead-card {margin:0;min-width:0;border:1px solid #eae7f1!important;border-radius:18px;box-shadow:0 8px 28px #30274f0a}
+  .manager-priority-panels>.manager-today-checklist {padding:18px 20px;display:flex;flex-direction:column}
+  .manager-priority-panels .manager-today-checklist>header {padding-bottom:14px;gap:12px;align-items:flex-start}
+  .manager-priority-panels .manager-checklist-eyebrow {font-size:10px;padding:3px 7px}
+  .manager-priority-panels .manager-today-checklist h2 {font-size:18px;margin:5px 0}
+  .manager-priority-panels .manager-today-checklist header p {font-size:11px;line-height:1.5;max-width:240px}
+  .manager-priority-panels .manager-checklist-progress {flex-direction:column;gap:3px;flex-shrink:0;font-size:10px}
+  .manager-priority-panels .manager-checklist-progress .ant-progress {width:46px!important;height:46px!important}
+  .manager-priority-panels .manager-checklist-progress .ant-progress-text {font-size:19px!important}
+  .manager-priority-panels .manager-next-action {grid-template-columns:32px minmax(0,1fr);gap:9px;padding:12px;margin-bottom:6px;background:#f5f2ff;color:#403660;border:1px solid #e9e2fc;border-radius:12px}
+  .manager-priority-panels .manager-next-icon {width:30px;height:30px;font-size:15px;background:#e9e1ff;color:#7b62d4;border-radius:9px;grid-row:1/3}
+  .manager-priority-panels .manager-next-action span {color:#9a8bb6;font-size:10px}
+  .manager-priority-panels .manager-next-action strong {font-size:14px;line-height:1.4}
+  .manager-priority-panels .manager-next-action p {color:#8a809b;font-size:11px;line-height:1.5}
+  .manager-priority-panels .manager-next-action .ant-btn {grid-column:2;justify-self:start;height:28px;font-size:11px;padding:0 10px;color:#fff}
+  .manager-priority-panels .manager-checklist-list {overflow-y:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable}
+  .manager-priority-panels .manager-checklist-row {grid-template-columns:22px minmax(0,1fr) auto;gap:7px;padding:9px 2px}
+  .manager-priority-panels .manager-checklist-index {height:21px;width:21px;font-size:10px}
+  .manager-priority-panels .manager-checklist-title {gap:4px;flex-wrap:wrap;font-size:12px}
+  .manager-priority-panels .manager-checklist-title .ant-tag {font-size:10px;line-height:16px;padding-inline:4px}
+  .manager-priority-panels .manager-checklist-row p {font-size:10px;line-height:1.5;overflow-wrap:anywhere}
+  .manager-priority-panels .manager-checklist-row>.ant-btn {height:27px;font-size:11px;padding-inline:8px}
+  .manager-priority-panels .manager-today-checklist footer {padding-top:9px;font-size:10px;flex-shrink:0}
+  .manager-priority-panels .manager-yesterday-lead-card {display:flex;flex-direction:column}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-head {padding:0 20px;min-height:62px;border-bottom-color:#f1edf7;flex-shrink:0}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-head-wrapper {gap:10px}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-head-title {overflow:visible;white-space:normal;min-width:0}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-head-title b {font-size:17px}
+  .manager-priority-panels .manager-lead-eyebrow {font-size:9px}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-extra>.ant-space {flex-wrap:wrap;justify-content:flex-end;gap:4px!important}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-extra .ant-tag {font-size:10px;line-height:19px;margin:0}
+  .manager-priority-panels .manager-yesterday-lead-card .ant-card-body {padding:16px 20px;display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+  .manager-priority-panels .manager-lead-description {font-size:11px;gap:6px;margin-bottom:13px;line-height:1.6}
+  .manager-priority-panels .manager-lead-description .ant-tag {font-size:10px;line-height:19px;margin:0}
+  .manager-priority-panels .manager-lead-summary {grid-template-columns:repeat(3,minmax(0,1fr));border:0;background:none;gap:9px;margin:0 0 12px;border-radius:0;flex-shrink:0}
+  .manager-priority-panels .manager-lead-summary>div {padding:12px 13px;border:1px solid #ece8f6;border-radius:11px;background:#faf9fe;gap:6px;min-width:0}
+  .manager-priority-panels .manager-lead-summary>div:first-child {grid-column:span 2;background:#f4f0ff;border-color:#e7ddfc}
+  .manager-priority-panels .manager-lead-summary>div:last-child {border-right:1px solid #ece8f6}
+  .manager-priority-panels .manager-lead-summary span {font-size:11px}
+  .manager-priority-panels .manager-lead-summary b {font-size:25px;line-height:1.2}
+  .manager-priority-panels .manager-lead-summary small {font-size:11px}
+  .manager-lead-detail-entry {display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #efecf6;padding-top:12px;margin-top:auto}
+  .manager-lead-detail-entry>span {color:#a29aaf;font-size:11px}
+  .manager-lead-detail-entry .ant-btn {font-size:12px;height:30px;flex-shrink:0}
+  .manager-priority-panels .manager-lead-disclaimer {margin-top:8px;font-size:10px;line-height:1.5}
+  .manager-lead-detail-drawer .manager-lead-member-list {display:grid;grid-template-columns:1fr;max-height:none;overflow:visible;padding-right:0}
+  .manager-lead-detail-drawer .ant-drawer-body {overscroll-behavior:contain}
+  .manager-lead-detail-drawer .manager-lead-member-foot {flex-direction:column;align-items:flex-start;gap:6px}
+  .manager-lead-detail-drawer .manager-lead-member-foot em {white-space:normal;text-align:left}
+}
+@media (min-width:1280px) {
+  .manager-priority-panels {grid-template-columns:minmax(335px,2fr) minmax(0,3fr);align-items:stretch}
+  .manager-priority-panels>.manager-today-checklist,.manager-priority-panels>.manager-yesterday-lead-card {height:405px}
+}
+@media(min-width:1024px){.manager-priority-panels .manager-next-action .ant-btn span{color:#fff}.manager-priority-panels .manager-next-action.is-complete{background:#eff8f3;color:#326f51;border-color:#dceee3}}

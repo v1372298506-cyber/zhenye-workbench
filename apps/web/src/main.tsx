@@ -12,6 +12,13 @@ import './mobile.css';
 
 dayjs.locale('zh-cn');
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><ConfigProvider locale={zhCN} theme={{ token:{ colorPrimary:'#6d5dfc', borderRadius:14, fontFamily:'Inter, "PingFang SC", sans-serif' } }}><AuthGate><BrowserRouter><App/></BrowserRouter></AuthGate></ConfigProvider></React.StrictMode>
-);
+async function start(){
+  // This entry is eliminated from production builds and is restricted to loopback.
+  const preview=import.meta.env.DEV&&['127.0.0.1','localhost','[::1]'].includes(location.hostname)&&new URLSearchParams(location.search).get('preview')==='desktop';
+  const PreviewBanner=preview?(await import('./dev/desktop-preview')).installDesktopPreview():null;
+  const app=<BrowserRouter><App/></BrowserRouter>;
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode><ConfigProvider locale={zhCN} theme={{ token:{ colorPrimary:'#6d5dfc', borderRadius:14, fontFamily:'Inter, "PingFang SC", sans-serif' } }}>{PreviewBanner?<><PreviewBanner/>{app}</>:<AuthGate>{app}</AuthGate>}</ConfigProvider></React.StrictMode>
+  );
+}
+void start();
