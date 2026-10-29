@@ -355,3 +355,39 @@ class AnalyticsContractTest(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+class MemberProgressCoreSpeedTest(unittest.TestCase):
+    def test_core_projection_preserves_numbers_without_scanning_first_dispatch_details(self):
+        provider=AnalyticsProvider()
+        reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        row=reader.projected_summaries([scope],'member_progress_core')[0]['rows'][0]
+        self.assertEqual((row['total_customers'],row['valid_customers'],row['dispatch_customers'],row['deal_amount']),(2,1,2,.3))
+        self.assertNotIn('first_dispatch_customers',row)
+        self.assertFalse(any(path.endswith('/dispatches/search') for _,path,_ in provider.calls))
+
+class SalesCoreSpeedTest(unittest.TestCase):
+    def test_sales_totals_use_aggregate_without_dispatch_or_deal_detail_scans(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        result=reader.projected_summaries([scope],'sales_core')[0]['rows'][0]
+        self.assertEqual((result['deal_customers'],result['deal_orders'],result['deal_amount']),(1,2,.3))
+        self.assertFalse(any(path.endswith('/dispatches/search') or path.endswith('/deals/search') for _,path,_ in provider.calls))
+
+class SalesCoreReconciliationTest(unittest.TestCase):
+    def test_sales_core_matches_deep_dive_for_same_scope(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        core=reader.projected_summaries([scope],'sales_core')[0]['rows'][0]
+        details=reader.deep_dive('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual((core['deal_customers'],core['deal_orders'],core['deal_amount']),
+                         (details['deal_customers'],details['deal_orders'],details['gmv']))
+
+class SummaryCoreSpeedTest(unittest.TestCase):
+    def test_manager_month_summary_uses_aggregate_without_first_dispatch_scan(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        result=reader.projected_summaries([scope],'summary_core')[0]['rows'][0]
+        self.assertEqual((result['total_customers'],result['valid_customers'],result['dispatch_customers'],result['deal_amount']),(2,1,2,.3))
+        self.assertNotIn('first_dispatch_customers',result)
+        self.assertFalse(any(path.endswith('/dispatches/search') or path.endswith('/deals/search') for _,path,_ in provider.calls))

@@ -40,3 +40,11 @@ describe('all metric response completeness contracts',()=>{
   expect(factsReady([{...summary,values:{}} as any],['gmv'])).toBe(false);
  });
 });
+
+it('classifies individually complete sales sections without treating a missing required fact as complete',()=>{
+  const route='/metrics/sales-board',current={gmv:100,deal_orders:1,deal_customers:1,dispatch_projects:[],deal_projects:[]};
+  expect(queryDataStatus({section:'summary',summary:{gmv:100,deal_orders:1,deal_customers:1}},true,route)).toBe('complete');
+  expect(queryDataStatus({section:'current',current},true,route)).toBe('complete');
+  expect(queryDataStatus({section:'previous',previous:current},true,route)).toBe('complete');
+  expect(queryDataStatus({section:'current',current:{gmv:100}},true,route)).toBe('partial');
+});

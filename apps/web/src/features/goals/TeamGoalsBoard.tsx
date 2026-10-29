@@ -40,10 +40,9 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
     return { ...metric, progress, memberTarget: memberTargets.reduce((sum, goal) => sum + goal.target, 0), configured: memberTargets.filter((goal) => goal.target > 0).length };
   });
 
-  if (loading && !periodSummary) return <section className="team-goals-board"><FeedbackState kind="loading" title="正在读取团队目标" detail="正在同步 CRM 实际值与成员进度"/></section>;
-  if (!loading && !periodSummary) return <section className="team-goals-board"><FeedbackState kind="empty" title="所选月份暂无团队数据" detail="可切换月份，或在目标管理中先配置团队目标"/></section>;
-
   return <section className="team-goals-board">
+    {!periodSummary && <FeedbackState kind={loading?'loading':'empty'} title={loading?'正在读取团队目标':'团队汇总暂不可用'} detail={loading?'成员进度会独立加载':'成员进度仍可独立查看，团队汇总可稍后重试'}/>}
+    {periodSummary && <>
     <div className="goal-month-strip">
       <div><span className="goal-section-kicker">目标进度</span><h3>{teamName} · 月度目标</h3><p>仅统计当前在职且启用成员；当月入职成员的个人目标不纳入团队目标合计。</p></div>
       <div className="goal-calendar-pace"><span>本月时间进度 <b>{percent(pace.percent)}</b></span><div className="goal-calendar-track"><span style={{ width: `${pace.percent}%` }} /></div><small>已过 {pace.elapsed} / {pace.days} 天 · 剩余 {pace.remaining} 天（北京时间）</small></div>
@@ -60,6 +59,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
     </div>
     <div className="goal-board-note">虚线标记时间进度，领先/落后按完成率与时间进度相差超过 5 个百分点判断；月底按实际值验收。未设置目标或数据异常不判落后。团队目标与成员目标合计独立展示，不相加。</div>
     <CrmDataStatus data={periodSummary}/>
+    </>}
     <MemberProgressPanel month={month} teamId={teamId} members={members} goals={goals} editable={editable} onSaved={onSaved}/>
   </section>;
 }

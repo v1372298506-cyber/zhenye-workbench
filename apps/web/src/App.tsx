@@ -213,11 +213,11 @@ export function useWorkspace() {
       if(pathname==='/'&&role==='MANAGER')records.push(item('昨日填报',`/daily-reports?date=${dayjs().subtract(1,'day').format('YYYY-MM-DD')}`,setDailyReports));
       const metrics:IndependentRead[]=[];
       if(pathname==='/'){
-        if(!isAdminRole(role))metrics.push(item('月度汇总',`/metrics/summary?month=${selectedMonth}`,setSummary));
+        if(!isAdminRole(role))metrics.push(item('月度汇总',`/metrics/summary?month=${selectedMonth}${role==='MANAGER'?'&includeRate=false':''}`,setSummary));
         if(role==='MANAGER')metrics.push(item('今日团队',`/metrics/today?date=${dayjs().format('YYYY-MM-DD')}`,setToday));
         if(role==='MANAGER'&&user?.teamId){
           const end=[dayjs(`${selectedMonth}-01`).endOf('month').format('YYYY-MM-DD'),dayjs().subtract(1,'day').format('YYYY-MM-DD')].sort()[0];
-          if(end>=`${selectedMonth}-01`)metrics.push(item('组员本月',`/metrics/member-progress?teamId=${encodeURIComponent(user.teamId)}&startDate=${selectedMonth}-01&endDate=${end}`,result=>setMonthlyMembers(Object.fromEntries(result.rows.filter((row:any)=>row.syncStatus==='SUCCESS'&&!row.warning&&['valid_leads','dispatch_customers','gmv'].every(field=>Number.isFinite(row.values[field]))).map((row:any)=>[row.memberId,{validLeads:row.values.valid_leads,dispatchCustomers:row.values.dispatch_customers,gmv:row.values.gmv}])))));
+          if(end>=`${selectedMonth}-01`)metrics.push(item('组员本月',`/metrics/member-progress?teamId=${encodeURIComponent(user.teamId)}&startDate=${selectedMonth}-01&endDate=${end}&includeRate=false`,result=>setMonthlyMembers(Object.fromEntries(result.rows.filter((row:any)=>row.syncStatus==='SUCCESS'&&!row.warning&&['valid_leads','dispatch_customers','gmv'].every(field=>Number.isFinite(row.values[field]))).map((row:any)=>[row.memberId,{validLeads:row.values.valid_leads,dispatchCustomers:row.values.dispatch_customers,gmv:row.values.gmv}])))));
         }
       }
       await Promise.all([loadIndependent(records,active,3),loadIndependent(metrics,active,2)]);

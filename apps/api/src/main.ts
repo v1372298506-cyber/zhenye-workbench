@@ -940,7 +940,7 @@ export class ApiController {
     const todayActual=Math.max(0,Number(todayResult.values.valid_leads??0));
     return {date,month,todayActual,suggestedToday:requiredToday,remainingToday:Math.max(0,requiredToday-todayActual),requiredToday,onboarding,manualDailyTarget,basis:'MANAGER_SET_TARGET',syncStatus:todayResult.syncStatus==='SUCCESS'&& !todayResult.warning?'SUCCESS':'UNAVAILABLE'};
   }
-  @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string) {
+  @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string, @Query('includeRate') includeRate='true') {
     const user = currentUser(id);
     const seed = user.role === 'OPERATOR' ? 1 : user.role === 'MANAGER' ? 4 : 8;
     const periodStart=`${month}-01`,periodEnd=monthEnd(month);
@@ -951,7 +951,9 @@ export class ApiController {
       selected = selected.filter((member) => member.role !== 'SUPER_ADMIN' && canAccessMemberScope(user, member) && memberInPeriod(member, periodStart, periodEnd));
     }
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
-    return this.crm.summary({ month, brand:brandForMembers(store.teams,selected), crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId }, seed);
+    const scope={ month, brand:brandForMembers(store.teams,selected), crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId };
+    if(includeRate==='false')return (await this.crm.facts('summary_core',[scope],seed))[0];
+    return this.crm.summary(scope,seed);
   }
   @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('reference') reference?:string,@Query('teamId') requestedTeamId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
@@ -1009,6 +1011,19 @@ export class ApiController {
     if(!ids.length)return {error:'CRM_BINDING_REQUIRED'};
     const scope={brand:(isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brand) as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
     try {
+      if(section==='summary'){
+        const [value]=await this.crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:ids}],4);
+        if(!factsReady([value],['deal_customers','gmv','deal_orders']))return {error:'CRM_QUERY_FAILED'};
+        const gmv=value.values.gmv,orders=value.values.deal_orders;
+        return {section:'summary',teamId,brand,...period,summary:{gmv,deal_orders:orders,deal_customers:value.values.deal_customers,average_order_value:consistentAverageOrderValue(gmv,orders)},syncStatus:value.syncStatus,syncedAt:value.syncedAt,warning:value.warning,updatedAt:new Date().toISOString()};
+      }
+      if(section==='current'||section==='previous'){
+        const start=section==='current'?startDate:period.previousStart,end=section==='current'?endDate:period.previousEnd;
+        const raw=await this.crm.deepDive({...scope,startDate:start,endDate:end,crmEmployeeIds:ids});
+        if(raw.warning)return {error:'CRM_QUERY_FAILED'};
+        const value={...raw,dispatch_projects:groupDeepDiveDispatchProjects(raw.dispatch_projects)};
+        return {section,teamId,brand,...period,[section]:value,syncStatus:'SUCCESS',syncedAt:raw.syncedAt,cacheValidUntil:raw.cacheValidUntil,cacheTtlSeconds:raw.cacheTtlSeconds,updatedAt:new Date().toISOString()};
+      }
       if(section!=='members'){
         // The two periods are independent local-mirror reads. Run them
         // together so the sales board waits for the slower query once instead
@@ -1032,7 +1047,7 @@ export class ApiController {
       return {members:contributions};
     }catch{return {error:'CRM_QUERY_FAILED'};}
   }
-  @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string) {
+  @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('includeRate') includeRate='true') {
     const actor=currentUser(id);
     const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
     if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some((team)=>team.id===teamId)))return {error:'INVALID_TEAM'};
@@ -1041,7 +1056,8 @@ export class ApiController {
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
     const members=actor.role==='OPERATOR'?[actor]:store.members.filter((member)=>member.teamId===teamId&&isCurrentTeamMember(member)&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
     const brand=brandForTeam(store.teams,teamId);
-    const summaries=await this.crm.memberProgressSummaries(members.map(member=>({startDate,endDate,brand,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true})),4);
+    const scopes=members.map(member=>({startDate,endDate,brand,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true}));
+    const summaries=includeRate==='false'?await this.crm.facts('member_progress_core',scopes,4):await this.crm.memberProgressSummaries(scopes,4);
     const rows=members.map((member,index)=>{
       const result=summaries[index];
       return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,syncedAt:result.syncedAt,warning:result.warning,bound:!!member.crmEmployeeId};

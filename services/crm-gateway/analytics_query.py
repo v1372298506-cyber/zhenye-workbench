@@ -29,6 +29,9 @@ FACT_PROFILES={
     'ranking':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel'],
     'trend':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel','dispatched_deal_customers'],
     'member_progress':['total_customers','valid_customers','dispatched_customers','deal_gmv_current_channel','deal_orders','dispatched_deal_customers'],
+    'member_progress_core':['total_customers','valid_customers','dispatched_customers','deal_gmv_current_channel','deal_orders','dispatched_deal_customers'],
+    'summary_core':['total_customers','valid_customers','dispatched_customers','filed_dispatched_customers','dispatch_orgs','current_channel_deal_customers','deal_gmv_current_channel','deal_orders','deal_orgs','dispatched_deal_customers'],
+    'sales_core':['current_channel_deal_customers','deal_gmv_current_channel','deal_orders'],
     'historical_value':['dispatched_customers','deal_gmv_current_channel'],
 }
 

@@ -58,3 +58,25 @@ describe('typed consumer projections',()=>{
     expect(fetch).not.toHaveBeenCalled();expect(value.syncStatus).toBe('STALE');expect(value.values).toEqual({});
   });
 });
+
+describe('fast member progress without the first-dispatch-rate scan',()=>{
+  beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-token');});
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it('uses the core projection and does not invent a first-dispatch rate',async()=>{
+    const fetch=vi.fn().mockResolvedValue(response([{total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2}]));vi.stubGlobal('fetch',fetch);
+    const [value]=await new CrmGatewayClient().facts('member_progress_core',[scope]);
+    expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/facts-batch/member_progress_core');
+    expect(value.values).toMatchObject({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56});
+    expect(value.values.first_dispatch_customers).toBeUndefined();
+  });
+});
+describe('fast sales summary',()=>{
+  beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-token');});
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it('reads only customer, order and amount aggregates',async()=>{
+    const fetch=vi.fn().mockResolvedValue(response([{deal_customers:3,deal_amount:1234.56,deal_orders:3}]));vi.stubGlobal('fetch',fetch);
+    const [value]=await new CrmGatewayClient().facts('sales_core',[scope]);
+    expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/facts-batch/sales_core');
+    expect(value.values).toEqual({deal_customers:3,gmv:1234.56,deal_orders:3});
+  });
+});
