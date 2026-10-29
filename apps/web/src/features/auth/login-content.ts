@@ -1,6 +1,6 @@
 /** All copy and placeholder entry data can be replaced without changing authentication. */
 export const loginContent={
-  brand:'Workspace',brandLabel:'工作空间占位品牌',heading:'欢迎回来',subtitle:'登录并进入你的工作空间',
+  brand:'Work ZY',brandLabel:'工作空间占位品牌',heading:'欢迎回来',subtitle:'登录并进入你的工作空间',
   usernameLabel:'登录账号',usernamePlaceholder:'输入你的账号',passwordLabel:'密码',passwordPlaceholder:'输入你的密码',
   remember:'记住账号和密码',rememberHint:'仅限本人设备',submit:'登录工作空间',submitting:'正在验证…',
   divider:'其他入口',newUser:'需要新的账号？',access:'联系管理员',requiredUsername:'请先填写登录账号',requiredPassword:'请先填写密码',
