@@ -997,29 +997,37 @@ export class ApiController {
     const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
     return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
   }
-  @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview') {
+  @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview',@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);
     if(actor.role==='OPERATOR'&&section==='members')return {error:'FORBIDDEN'};
     const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
-    if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some(team=>team.id===teamId)))return {error:'INVALID_TEAM'};
+    if(teamId&&!store.teams.some(team=>team.id===teamId))return {error:'INVALID_TEAM'};
     if(teamId&&!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
-    const members=(actor.role==='OPERATOR'?[actor]:store.members.filter(member=>member.teamId===teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate)));
+    const effectiveBrand=(actor.role==='MANAGER'||actor.role==='OPERATOR')?(store.teams.find(team=>team.id===actor.teamId)?.brand??'ZHENYAN'):isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brand;
+    const scopedTeams=teamsForActor(actor).filter(team=>(!teamId||team.id===teamId)&&(effectiveBrand==='ALL'||(team.brand??'ZHENYAN')===effectiveBrand));
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const teamIds=new Set(scopedTeams.map(team=>team.id));const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;
+    const allowed=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));
+    if(userId&&!allowed.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
+    if(userId&&section==='members')return {error:'FORBIDDEN'};
+    const members=userId?allowed.filter(member=>member.id===userId):allowed;
     const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-    if(!ids.length)return {error:'CRM_BINDING_REQUIRED'};
-    const scope={brand:(isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brand) as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:true};
+    if((teamId||userId)&&!ids.length)return {error:'CRM_BINDING_REQUIRED'};
+    const scope={brand:effectiveBrand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:!!teamId||!!userId};
+    const scopeIds=teamId||userId?ids:[];
     try {
       if(section==='summary'){
-        const [value]=await this.crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:ids}],4);
+        const [value]=await this.crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:scopeIds}],4);
         if(!factsReady([value],['deal_customers','gmv','deal_orders']))return {error:'CRM_QUERY_FAILED'};
         const gmv=value.values.gmv,orders=value.values.deal_orders;
         return {section:'summary',teamId,brand,...period,summary:{gmv,deal_orders:orders,deal_customers:value.values.deal_customers,average_order_value:consistentAverageOrderValue(gmv,orders)},syncStatus:value.syncStatus,syncedAt:value.syncedAt,warning:value.warning,updatedAt:new Date().toISOString()};
       }
       if(section==='current'||section==='previous'){
         const start=section==='current'?startDate:period.previousStart,end=section==='current'?endDate:period.previousEnd;
-        const raw=await this.crm.deepDive({...scope,startDate:start,endDate:end,crmEmployeeIds:ids});
+        const raw=await this.crm.deepDive({...scope,startDate:start,endDate:end,crmEmployeeIds:scopeIds});
         if(raw.warning)return {error:'CRM_QUERY_FAILED'};
         const value={...raw,dispatch_projects:groupDeepDiveDispatchProjects(raw.dispatch_projects)};
         return {section,teamId,brand,...period,[section]:value,syncStatus:'SUCCESS',syncedAt:raw.syncedAt,cacheValidUntil:raw.cacheValidUntil,cacheTtlSeconds:raw.cacheTtlSeconds,updatedAt:new Date().toISOString()};
@@ -1029,8 +1037,8 @@ export class ApiController {
         // together so the sales board waits for the slower query once instead
         // of adding both long query times serially.
         const [currentRaw,previousRaw]=await Promise.all([
-          this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:ids}),
-          this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:ids}),
+          this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:scopeIds}),
+          this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:scopeIds}),
         ]);
         if(currentRaw.warning||previousRaw.warning)return {error:'CRM_QUERY_FAILED'};
         const current={...currentRaw,dispatch_projects:groupDeepDiveDispatchProjects(currentRaw.dispatch_projects)};
@@ -1119,17 +1127,18 @@ export class ApiController {
     const rows=await loadRows();
     return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};
   }
-  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all') {
+  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     if(section!=='all'&&section!=='week'&&section!=='month')return {error:'INVALID_SECTION'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;const actorBrand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'||actor.role==='OPERATOR'||isBrandScopedAdmin(actor)?actorBrand:requested;
     const scopedTeams=teamsForActor(actor).filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length,projectReadSkipped=!!teamId&&crmEmployeeIds.length===0;
+    const teamIds=new Set(scopedTeams.map((team)=>team.id));const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
+    const periodMembers=userId?allowedMembers.filter(member=>member.id===userId):allowedMembers;const operators=userId?periodMembers:periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(teamId||userId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length,projectReadSkipped=!!(teamId||userId)&&crmEmployeeIds.length===0;
     // The weekly summary must not wait for expensive project attribution. The
     // latter is loaded independently by /metrics/weekly-report/projects.
     const {week,monthData}=await readWeeklySections(this.crm,{startDate,endDate,...scope},{startDate:monthStart,endDate:monthEnd,...scope},section);
-    const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||teamId?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>actor.role==='OPERATOR'?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
+    const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||teamId?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>userId?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
     const goals={gmv:target('gmv'),validLeads:target('valid_leads')};
     const monthly=monthData?{gmv:reliableSummaryValue(monthData,'gmv'),validLeads:reliableSummaryValue(monthData,'valid_leads'),syncStatus:monthData.syncStatus,warning:monthData.warning,syncedAt:monthData.syncedAt}:undefined;
     if(section==='month')return {brand,startDate,endDate,month,teamId:teamId??null,goals,monthData:monthly};

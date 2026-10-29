@@ -3,7 +3,7 @@ import type { Role, User } from '../types';
 export const managerFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习中心'},{value:'TASKS',label:'任务中心'},{value:'TEAM',label:'团队成员'},{value:'FOLLOW_UPS',label:'管理跟进'},{value:'METRICS',label:'目标管理'},{value:'DATA_CENTER',label:'数据中心'}];
 export const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队今日进度'},{value:'HOME_ALERTS',label:'异常与待处理'},{value:'HOME_REPORTS',label:'团队填报概览'},{value:'HOME_PERSONAL',label:'组长个人今日数据'},{value:'HOME_LEARNING',label:'学习中心'}];
 export const operatorFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'DATA_CENTER',label:'数据中心（我的周报）'}];
-export const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_PERSONAL_SALES',label:'我的成交看板'},{value:'HOME_LEARNING',label:'学习地图'}];
+export const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_LEARNING',label:'学习地图'}];
 
 managerFeatureOptions.push({value:'DISPATCH_REFERENCE',label:'帧颜派单成交参考'});
 operatorFeatureOptions.push({value:'DISPATCH_REFERENCE',label:'帧颜派单成交参考'});

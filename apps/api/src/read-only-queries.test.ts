@@ -35,3 +35,47 @@ describe('production GET write separation',()=>{
   const ranking=await api.teamRanking('manager','2026-10-26') as any;expect(ranking.rows[0].validLeads).toBe(0);
  });
 });
+
+describe('data center scoped weekly and sales views',()=>{
+ beforeEach(()=>{
+  vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://example.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');
+  state.store.brandGoals=[];
+  state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});
+  state.store.members.push({id:'other-user',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});
+  state.store.goals.push({scope:'TEAM',teamId:'team',month:'2026-10',metricCode:'gmv',target:999},{scope:'USER',userId:'operator',month:'2026-10',metricCode:'gmv',target:100});
+ });
+ it('weekly member filter uses that member CRM ID, report workload and personal target',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  const result=await api.weeklyReport('manager','ALL','2026-10-20','2026-10-26',undefined,'week','operator') as any;
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+  expect(result.goals.gmv).toBe(100);expect(result.week.privateMessages).toBe(20);expect(result.week.memberCount).toBe(1);
+ });
+ it('enforces team and brand boundaries for both views and prevents operator impersonation',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true});
+  expect(await api.weeklyReport('manager','ALL','2026-10-20','2026-10-26',undefined,'week','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','summary','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.weeklyReport('brand-admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'week','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.salesBoard('brand-admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.weeklyReport('operator','ALL','2026-10-20','2026-10-26',undefined,'week','other-user');
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+ });
+ it('sales and monthly scope agree for a selected person and global scope remains brand-wide',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  (api as any).crm.facts=vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>({...structuredClone(summary),values:{deal_customers:1,deal_orders:1,gmv:30}})));
+  await api.weeklyReport('admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'month','operator');
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator');
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+  expect((api as any).crm.facts.mock.calls[0][1][0]).toMatchObject({brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true});
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary');
+  expect((api as any).crm.facts.mock.calls[1][1][0]).toMatchObject({brand:'ZHENYAN',crmEmployeeIds:[],bindingRequired:false});
+ });
+ it('does not broaden an unbound member into team or brand sales data',async()=>{
+  state.store.members.find((member:any)=>member.id==='operator').crmEmployeeId=null;
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>({...summary,syncStatus:'STALE',warning:'待绑定',values:{}}));
+  const week=await api.weeklyReport('admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'week','operator') as any;
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:[],bindingRequired:true});expect(week.syncStatus).toBe('STALE');
+  expect(await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator')).toEqual({error:'CRM_BINDING_REQUIRED'});
+  expect((api as any).crm.facts).not.toHaveBeenCalled();
+ });
+});
