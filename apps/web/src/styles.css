@@ -545,3 +545,8 @@ body {
   .follow-up-metrics .ant-statistic-content{font-size:24px}.follow-up-filter-card .ant-flex{align-items:stretch}.follow-up-filter-card .ant-select{width:100%!important}.follow-up-detail{padding:4px 0}.operations-row .ant-card-body{padding:16px}.service-card .ant-card-body{padding:16px}
   .manager-dimension-summary .ant-statistic-content,.team-progress-card .ant-statistic-content{font-size:25px}.manager-focus-home .section-title{align-items:flex-start;flex-direction:column}.manager-focus-home .section-title>.ant-space{width:100%;overflow:auto}.manager-focus-home .section-title .ant-picker{width:100%}
 }
+
+/* Let the expanded member table own scrolling without a second clipped panel. */
+.manager-focus-home .team-goals-board .member-goals-panel{max-height:none;overflow:visible;scrollbar-gutter:auto}
+
+.manager-focus-home .team-goals-board{grid-template-columns:minmax(0,1fr)}
