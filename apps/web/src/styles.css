@@ -550,3 +550,5 @@ body {
 .manager-focus-home .team-goals-board .member-goals-panel{max-height:none;overflow:visible;scrollbar-gutter:auto}
 
 .manager-focus-home .team-goals-board{grid-template-columns:minmax(0,1fr)}
+
+.weekly-metric-group{margin:20px 0 12px}.weekly-metric-group h3{margin:0 0 4px;color:#292536;font-size:16px}.weekly-metric-group .ant-typography{margin-bottom:12px;font-size:12px}
