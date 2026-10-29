@@ -166,7 +166,7 @@ class AnalyticsContractTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError):
             self.reader(provider).dispatch_distribution("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
 
-    def test_full_facts_equal_old_counts_and_amount_without_business_detail_reads(self):
+    def test_full_facts_stay_aggregated_and_only_rate_reads_scoped_customers(self):
         provider = AnalyticsProvider()
         # Include NULL status and a new nonzero transaction enum: do not use old whitelist GMV.
         provider.datasets["deals"][0].update(deal_status=None, transaction_type=9)
@@ -175,7 +175,11 @@ class AnalyticsContractTest(unittest.TestCase):
         actual = reader.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
         for field in FACTS.values(): self.assertEqual(actual[field], expected[field], field)
         self.assertEqual(actual["deal_amount"], .3)
-        self.assertFalse(any(path.endswith(f"/{kind}/search") for _, path, _ in provider.calls for kind in ("customers", "dispatches", "deals")))
+        self.assertFalse(any(path.endswith(f"/{kind}/search") for _, path, _ in provider.calls for kind in ("dispatches", "deals")))
+        customer_reads = [body for _, path, body in provider.calls if path.endswith("/customers/search")]
+        self.assertEqual(len(customer_reads), 1)
+        self.assertEqual(customer_reads[0]["channel_id"], ["10"])
+        self.assertEqual(customer_reads[0]["create_time"], ["2026-10-13 00:00:00", "2026-10-13 23:59:59"])
         self.assertEqual(reader.scheduler.active, 0)
         self.assertEqual(reader._flights, {})
 

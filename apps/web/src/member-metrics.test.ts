@@ -8,6 +8,13 @@ it('requires leads and GMV, without requiring a dispatch target',()=>{
   expect(memberGoalState([items[0],items[1],goalProgress(0,undefined,20)])).toBe('UNSET');
 });
 it('uses cohort deals for conversion and order count for average order amount',()=>{
-  expect(conversionMetrics({total_customers:20,valid_leads:15,dispatch_customers:10,deal_customers:12,dispatch_deal_customers:4,deal_orders:15,gmv:30000})).toEqual({validRate:75,dispatchRate:50,dealRate:40,orderValue:2000});
+  expect(conversionMetrics({total_customers:20,valid_leads:15,dispatch_customers:10,filed_first_dispatch_customers:8,deal_customers:12,dispatch_deal_customers:4,deal_orders:15,gmv:30000})).toEqual({validRate:75,dispatchRate:40,dealRate:40,orderValue:2000});
   expect(conversionMetrics({total_customers:0,dispatch_customers:0,deal_orders:0}).orderValue).toBeUndefined();
+});
+
+it('keeps cross-period dispatch counts out of the dispatch rate and preserves deal conversion',()=>{
+  const values={total_customers:102,dispatch_customers:108,filed_first_dispatch_customers:90,dispatch_deal_customers:3};
+  expect(conversionMetrics(values).dispatchRate).toBeCloseTo(88.235294);
+  expect(conversionMetrics(values).dealRate).toBeCloseTo(3/108*100);
+  expect(conversionMetrics({total_customers:102,dispatch_customers:108,dispatch_rate:105.88}).dispatchRate).toBeUndefined();
 });

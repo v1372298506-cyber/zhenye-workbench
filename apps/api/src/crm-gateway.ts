@@ -1,3 +1,4 @@
+import { dispatchRateFacts } from './dispatch-rate';
 import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 import { crmPriority } from './crm-priority';
@@ -37,7 +38,7 @@ export type MetricSummary = {
   values: Record<string, number>;
   warning?: string;
 };
-export type MemberProgressMetric='total_customers'|'valid_leads'|'dispatch_customers'|'gmv'|'deal_orders'|'dispatch_deal_customers'|'valid_rate'|'dispatch_rate';
+export type MemberProgressMetric='total_customers'|'valid_leads'|'dispatch_customers'|'gmv'|'deal_orders'|'dispatch_deal_customers'|'valid_rate'|'dispatch_rate'|'filed_first_dispatch_customers';
 export type MemberProgressSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<MemberProgressMetric,number>>};
 export type HistoricalValueSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<'dispatch_customers'|'gmv',number>>};
 type SummaryProfile='member_progress'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend';
@@ -252,7 +253,7 @@ export class CrmGatewayClient {
           new_customer_dispatch_customers: toNumber(row.new_customer_dispatch_customers),
           dispatch_organizations: toNumber(row.dispatch_organizations),
           valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
-          dispatch_rate: total ? Math.round(dispatched / total * 10_000) / 100 : 0,
+          ...dispatchRateFacts(row),
           deal_customers: toNumber(row.deal_customers),
           deal_organizations: toNumber(row.deal_organizations),
           ...(row.deal_orders !== undefined ? {deal_orders:toNumber(row.deal_orders)} : {}),
@@ -309,7 +310,7 @@ export class CrmGatewayClient {
     if(!this.shareDirectSummary()){
       const values=profile==='historical_value'?await this.historicalSummaries(scopes as Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):await this.summaries(scopes,mockSeed);
       const allowed=new Set<string>(Object.values(projectedFields[profile]));
-      if(profile==='member_progress'){allowed.add('valid_rate');allowed.add('dispatch_rate');}
+      if(['member_progress','ranking','trend'].includes(profile)){allowed.add('filed_first_dispatch_customers');allowed.add('valid_rate');allowed.add('dispatch_rate');}
       return values.map(value=>({...value,values:Object.fromEntries(Object.entries(value.values).filter(([field])=>allowed.has(field)))}));
     }
     let flights=profile==='member_progress'?this.memberProgressFlights:profile==='customer_count'?this.customerCountFlights:profile==='historical_value'?this.historicalValueFlights:this.profileFlights.get(profile);
@@ -351,7 +352,7 @@ export class CrmGatewayClient {
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
           }
           const total=toNumber(row.total_customers),valid=toNumber(row.valid_customers),dispatched=toNumber(row.dispatch_customers);
-          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,dispatch_rate:total?Math.round(dispatched/total*10_000)/100:0,deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
+          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
           if(historical)result.values={dispatch_customers:dispatched,deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)};
           if(leadsOnly){
             if(typeof row.valid_customers!=='number'||!Number.isSafeInteger(row.valid_customers)){
@@ -364,7 +365,8 @@ export class CrmGatewayClient {
               values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
             }
             result.values=Object.fromEntries(Object.entries(projectedFields[profile]).map(([field,target])=>[target,Number(row[field])]));
-            if(profile==='member_progress')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0,dispatch_rate:total?Math.round(dispatched/total*10_000)/100:0});
+            if(profile==='member_progress')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0});
+            if(['member_progress','ranking','trend'].includes(profile))Object.assign(result.values,dispatchRateFacts(row));
           }
           values.set(itemKey,result);
           if(ttl>0&&!profile&&!result.warning){this.cache.set(`${historical?'historical-summary':'summary'}:${itemKey}`,{value:result,expiresAt:Date.now()+ttl,cachedAt:result.syncedAt});this.lastGood.set(itemKey,result);}

@@ -516,7 +516,7 @@ LEDGER_DIMENSION_BACKFILL_VERSION = "v1"
 # Local safe projection only: v14 does not accept properties on the wire.
 # Active reads strip personal information before request-local retention.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
-    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag"],
+    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag", "first_dispatch_id", "first_dispatch_time"],
     "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
     "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],

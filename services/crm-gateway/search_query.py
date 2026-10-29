@@ -25,6 +25,7 @@ from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
 from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, query as analytics_query, employee_query
 from query_lifecycle import check_cancelled,remaining_budget
+import dispatch_rate
 
 _logger = logging.getLogger("uvicorn.error")
 REQUIRED_FIELDS = {
@@ -377,7 +378,7 @@ class SearchSource:
             amount = float(sum(amounts, Decimal(0)).quantize(Decimal(".01")))
         except (KeyError, InvalidOperation, ValueError):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
-        return {"total_customers": len(customers), "valid_customers": sum(row.get("customer_type") is None or int(row["customer_type"]) != 6 for row in customers.values()), "dispatch_customers": len(dispatched), "new_customer_dispatch_customers": len(dispatched & customers.keys()), "dispatch_organizations": len({str(row["org_id"]) for row in dispatches if row.get("org_id") is not None}), "deal_customers": len(dealt), "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}), "deal_orders": len(deals), "dispatch_deal_customers": len(dispatched & dealt), "deal_amount": amount, "metric_source": "OPEN_PLATFORM_QUERY"}
+        return {"total_customers": len(customers), "valid_customers": sum(row.get("customer_type") is None or int(row["customer_type"]) != 6 for row in customers.values()), "dispatch_customers": len(dispatched), "new_customer_dispatch_customers": len(dispatched & customers.keys()), "dispatch_organizations": len({str(row["org_id"]) for row in dispatches if row.get("org_id") is not None}), "deal_customers": len(dealt), "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}), "deal_orders": len(deals), "dispatch_deal_customers": len(dispatched & dealt), "deal_amount": amount, "metric_source": "OPEN_PLATFORM_QUERY", **({} if history_only else dispatch_rate.rate_facts(self, channels, start, end))}
 
     def historical_summary(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
         count = self.statistics_counts.get((start, end, tuple(sorted(channels))))
@@ -480,7 +481,7 @@ class SearchQueries(DirectQueries):
             # explicit and never changes the full-summary contract.
             selected = {FACTS[field] for field in FACT_PROFILES[operation]}
             results = self._calculate("historical_summary" if operation == "historical_value" else "summary", scopes, limit, budget_seconds)
-            return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning"}}]} if "rows" in item else item for item in results]
+            return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning", "filed_first_dispatch_customers", "dispatch_rate_warning", "dispatch_rate_basis"}}]} if "rows" in item else item for item in results]
         from app import Metrics
         started = time.monotonic()
         deadline = started + (self.budget_seconds if budget_seconds is None else budget_seconds)
@@ -595,6 +596,11 @@ class SearchQueries(DirectQueries):
                     results[index] = {"error": {"status": error.status, "detail": error.detail}}
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
             queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline)
+            rate_scopes = [scopes[index] for index, planned, _, _ in owners if "error" not in queried[planned]
+                           and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
+            # Share one request-local read across successful member scopes;
+            # neither retry failed facts nor scan six unused trend months.
+            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and operation in {"summary", "member_progress", "ranking", "trend"} else None
             for index, planned, channels, filters in owners:
                 value = queried[planned]
                 if "error" in value:
@@ -612,6 +618,10 @@ class SearchQueries(DirectQueries):
                     except OpenPlatformError as error:
                         results[index] = {"error": {"status": error.status, "detail": error.detail}}
                         continue
+                if operation in {"summary", "member_progress", "ranking", "trend"}:
+                    scope = scopes[index]
+                    if rate_source is not None and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
+                        value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}
                 results[index] = {"rows": [value]}
         except OpenPlatformError as error:
             for index in range(len(results)):
