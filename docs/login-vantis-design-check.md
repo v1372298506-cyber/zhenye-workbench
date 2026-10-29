@@ -1,5 +1,7 @@
 # #249 登录页设计对照
 
+> 此设计已被用户改用的 #250 居中白卡方案替代，见 login-cartwell-design-check.md。
+
 参考：用户指定 Vantis Sign in 源码（/signin/web/18/index.html）和截图。已先读取源码并交付 token，再实现 React + Tailwind 登录组件。
 
 ## 对照结果
