@@ -119,3 +119,22 @@ it('uses same-window core outcomes without waiting for project aggregation',asyn
   const pending=deferred<unknown>();vi.mocked(api).mockImplementation(path=>path.includes('/projects?')?pending.promise:path.includes('section=week')?Promise.resolve({...week,coreOutcomes:{dispatchDealRate:37.5,averageOrderValue:2100}}):Promise.resolve(fallback(path)) as any);
   await render();expect(container.textContent).toContain('37.5');expect(container.textContent).toContain('2,100');expect(container.textContent).toContain('项目占比单独加载中');
 });
+
+
+it('shows the same first-dispatch cohort as the dispatch-rate numerator, keeping other dispatches out of summary',async()=>{
+  const sample={...summary,summary:{...summary.summary,values:{...summary.summary.values,total_customers:102,dispatch_customers:116,new_customer_dispatch_customers:84,first_dispatch_customers:91,dispatch_rate:89.22}}};
+  vi.mocked(api).mockImplementation(path=>path.includes('summaryOnly=true')?Promise.resolve(sample) as any:Promise.resolve(fallback(path)) as any);
+  await render();
+  expect(container.textContent).toContain('本期首次派单:91');
+  expect(container.textContent).toContain('派单率:89.22');
+  expect(container.textContent).not.toContain('本期实际派单:116');
+  expect(container.textContent).not.toContain('本期建档派单:84');
+  expect(container.textContent).toContain('测试派单项目');
+});
+
+it('shows unknown first-dispatch count and rate as unavailable rather than zero',async()=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);
+  await render();
+  expect(container.textContent).toContain('本期首次派单:—');
+  expect(container.textContent).toContain('派单率:—');
+});
