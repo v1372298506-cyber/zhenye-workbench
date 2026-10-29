@@ -3,7 +3,7 @@ import {CrmGatewayClient,type GatewayScope} from './crm-gateway';
 import {withCrmPriority} from './crm-priority';
 
 const scope:GatewayScope={startDate:'2024-01-01',endDate:'2026-09-30',brand:'YEMEI',crmEmployeeIds:['9007199254740993123'],bindingRequired:true};
-const row={filed_first_dispatch_customers:4,dispatch_rate_basis:'filed-and-first-dispatched-v1',total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2,deal_customers:3};
+const row={first_dispatch_customers:4,dispatch_rate_basis:'first-dispatched-v2',total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2,deal_customers:3};
 const response=(rows:any[]=[row])=>({ok:true,json:async()=>({results:rows.map(value=>({rows:[value]}))})});
 const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
 describe('typed consumer projections',()=>{
@@ -18,7 +18,7 @@ describe('typed consumer projections',()=>{
     expect(query.filters).toContainEqual({field:'crm_employee_ids',op:'eq',value:scope.crmEmployeeIds![0]});
     expect(query.filters).toContainEqual({field:'date_from',op:'eq',value:scope.startDate});
     expect(query.filters).toContainEqual({field:'brand',op:'eq',value:'YEMEI'});
-    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,filed_first_dispatch_customers:4,dispatch_rate:50});
+    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,first_dispatch_customers:4,dispatch_rate:50});
     expect(value.values).not.toHaveProperty('deal_customers');
   });
   it('reads history from its own full start through the closed cutoff with only two facts',async()=>{

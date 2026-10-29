@@ -94,7 +94,7 @@ class NativeEmployeeTest(unittest.TestCase):
         self.assertIn('rows',result[0]);self.assertIn('error',result[1])
         self.assertEqual(sum(p.endswith('/query') for _,p,_ in provider.calls),1)
         self.assertFalse(any('/deals/search' in p for _,p,_ in provider.calls))
-        rate_reads=[body for _,path,body in provider.calls if path.endswith('/customers/search')]
+        rate_reads=[body for _,path,body in provider.calls if path.endswith('/dispatches/search')]
         self.assertEqual(len(rate_reads),1)
         self.assertEqual(rate_reads[0]['create_time'],['2026-10-13 00:00:00','2026-10-13 23:59:59'])
 
@@ -157,7 +157,7 @@ class NativeEmployeeTest(unittest.TestCase):
             oracle=SearchQueries(copy.deepcopy(provider),analytics_enabled=False).summaries(scopes,historical=profile=='historical_value')
             for actual_item,expected_item in zip(actual,oracle):
                 row=actual_item['rows'][0]
-                self.assertEqual(set(row)-{'metric_source','analytics_contract','filed_first_dispatch_customers','dispatch_rate_basis','dispatch_rate_warning'},expected)
+                self.assertEqual(set(row)-{'metric_source','analytics_contract','first_dispatch_customers','dispatch_rate_basis','dispatch_rate_warning'},expected)
                 self.assertEqual({key:row[key] for key in expected},{key:expected_item['rows'][0][key] for key in expected})
             self.assertEqual(sum(path.endswith('/query') for _,path,_ in provider.calls),1)
 
@@ -181,7 +181,7 @@ class NativeEmployeeTest(unittest.TestCase):
                 fields={FACTS[field] for field in FACT_PROFILES[profile]}
                 for actual,expected in zip(result,oracle):
                     self.assertEqual({key:value for key,value in actual['rows'][0].items() if key in fields},{key:expected['rows'][0][key] for key in fields})
-                    self.assertEqual(set(actual['rows'][0])-{'metric_source','analytics_contract','filed_first_dispatch_customers','dispatch_rate_basis','dispatch_rate_warning'},fields)
+                    self.assertEqual(set(actual['rows'][0])-{'metric_source','analytics_contract','first_dispatch_customers','dispatch_rate_basis','dispatch_rate_warning'},fields)
                 requests=[body for _,path,body in provider.calls if path.endswith('/query')]
                 self.assertEqual(len(requests),1);self.assertEqual(set(requests[0]['metrics']),set(FACT_PROFILES[profile]))
 

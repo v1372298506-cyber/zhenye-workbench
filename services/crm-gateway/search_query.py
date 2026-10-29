@@ -481,7 +481,7 @@ class SearchQueries(DirectQueries):
             # explicit and never changes the full-summary contract.
             selected = {FACTS[field] for field in FACT_PROFILES[operation]}
             results = self._calculate("historical_summary" if operation == "historical_value" else "summary", scopes, limit, budget_seconds)
-            return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning", "filed_first_dispatch_customers", "dispatch_rate_warning", "dispatch_rate_basis"}}]} if "rows" in item else item for item in results]
+            return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning", "first_dispatch_customers", "dispatch_rate_warning", "dispatch_rate_basis"}}]} if "rows" in item else item for item in results]
         from app import Metrics
         started = time.monotonic()
         deadline = started + (self.budget_seconds if budget_seconds is None else budget_seconds)
