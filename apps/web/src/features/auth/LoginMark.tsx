@@ -1,6 +1,6 @@
-/** Neutral placeholder mark; replace independently of the form. */
+/** Shared workbench mark, also used by the browser and installed app. */
 export function LoginMark(){
-  return <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect width="26" height="26" rx="6.5" fill="var(--auth-accent)"/><rect x="7" y="7" width="5" height="12" rx="1.5" fill="white"/><rect x="14" y="7" width="5" height="5" rx="1.5" fill="white"/><rect x="14" y="14" width="5" height="5" rx="1.5" fill="white" opacity=".6"/></svg>;
+  return <img src="/pwa-icon.svg" width="26" height="26" alt="" aria-hidden="true"/>;
 }
 
 export function PlaceholderEntryIcon({kind}:{kind:'square'|'circle'|'diamond'}){

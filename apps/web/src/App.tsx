@@ -1859,7 +1859,7 @@ export default function App() {
     <><PwaUpdatePrompt/><Layout className="shell">
       <Header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-label="全站运营工作台"><AppstoreOutlined /></div>
+          <div className="brand-mark" aria-label="全站运营工作台"><img src="/pwa-icon.svg" alt="" aria-hidden="true" /></div>
           <div>
             <b>全站运营工作台</b>
             <small>让工具创造结果</small>
