@@ -480,7 +480,7 @@ class SearchQueries(DirectQueries):
             # Older providers keep their verified computation. Projection is
             # explicit and never changes the full-summary contract.
             selected = {FACTS[field] for field in FACT_PROFILES[operation]}
-            results = self._calculate("historical_summary" if operation == "historical_value" else "summary_core" if operation in {"member_progress_core", "summary_core", "sales_core"} else "summary", scopes, limit, budget_seconds)
+            results = self._calculate("historical_summary" if operation == "historical_value" else "summary_core_compat" if operation in {"member_progress_core", "summary_core", "sales_core", "performance"} else "summary", scopes, limit, budget_seconds)
             return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning", "first_dispatch_customers", "dispatch_rate_warning", "dispatch_rate_basis"}}]} if "rows" in item else item for item in results]
         from app import Metrics
         started = time.monotonic()
@@ -489,18 +489,18 @@ class SearchQueries(DirectQueries):
         for index,scope in enumerate(scopes):
             # Equal-length daily/member batches keep their existing union scan.
             # For mixed week/month/today ranges, complete smaller ranges first.
-            span = (date.fromisoformat(scope["date_to"])-date.fromisoformat(scope["date_from"])).days if operation in {"summary", "summary_core", "lead_summary"} else 0
+            span = (date.fromisoformat(scope["date_to"])-date.fromisoformat(scope["date_from"])).days if operation in {"summary", "summary_core_compat", "lead_summary"} else 0
             groups.setdefault(span,[]).append((index,scope))
         results = [None] * len(scopes)
         request_state = {}
         pages = 0
         for _,group in sorted(groups.items()):
             source = SearchSource(self,scopes,max(0,deadline-time.monotonic()),max(0,200-pages),history_only=operation == "historical_summary",include_details=operation in {"deep_dive","recent_deals","distribution_only"},request_state=request_state)
-            source.skip_dispatch_rate = operation == "summary_core"
+            source.skip_dispatch_rate = operation == "summary_core_compat"
             source.dispatch_only = operation in {"dispatch_projects", "distribution_only"}
             if source.dispatch_only:
                 source.include_details = True
-            if operation in {"summary", "summary_core", "lead_summary"}:
+            if operation in {"summary", "summary_core_compat", "lead_summary"}:
                 source.start = min(scope["date_from"] for _,scope in group)
                 source.end = max(scope["date_to"] for _,scope in group)
             try:

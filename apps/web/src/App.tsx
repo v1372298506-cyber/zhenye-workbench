@@ -1704,6 +1704,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const savedStart=dayjs(savedScope.start),savedEnd=dayjs(savedScope.end);const initialRange:[dayjs.Dayjs,dayjs.Dayjs]=savedScope.start&&savedScope.end&&savedStart.isValid()&&savedEnd.isValid()&&!savedStart.isAfter(savedEnd)?[savedStart,savedEnd]:defaultWeekRange();
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
   const [centerView,setCenterView]=useState<'WEEK'|'SALES'>(savedScope.view==='SALES'?'SALES':'WEEK');
+  const [salesVisited,setSalesVisited]=useState(savedScope.view==='SALES');
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
   const [monthly,setMonthly]=useState<WeeklyMonth>();const [monthLoading,setMonthLoading]=useState(false);const [monthError,setMonthError]=useState('');const sectionReads=useRef(new SectionReads());
   const scopedTeams=data.teams.filter((team)=>brand==='ALL'||team.brand===brand);const members=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(!teamId||member.teamId===teamId)&&(!brand||brand==='ALL'||scopedTeams.some((team)=>team.id===member.teamId)));
@@ -1754,7 +1755,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     {monthLoading&&<Typography.Text type="secondary">月度累计单独加载中，周报无需等待。</Typography.Text>}
     <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/><Row gutter={[14,14]} className="data-summary-row">{summaryMetrics.map(([name,code,unit])=><Col xs={12} md={8} xl={4} key={code}><Card><Statistic title={name} value={crmReliable&&typeof values[code]==='number'?values[code]:'—'} suffix={crmReliable&&typeof values[code]==='number'?unit:''}/></Card></Col>)}</Row></Spin>
-    <Segmented className="data-center-tabs" value={centerView} onChange={value=>setCenterView(value as typeof centerView)} options={[{label:'周报',value:'WEEK'},{label:'成交分析',value:'SALES'}]}/>
+    <Segmented className="data-center-tabs" value={centerView} onChange={value=>{if(value==='SALES')setSalesVisited(true);setCenterView(value as typeof centerView);}} options={[{label:'周报',value:'WEEK'},{label:'成交分析',value:'SALES'}]}/>
     <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新周报</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>
       <Typography.Paragraph type="secondary">月目标按所选团队或个人的目标展示；周进度表示所选期间为月目标贡献的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
@@ -1767,7 +1768,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       {weekly?.warning&&<Typography.Text type="warning">{weekly.warning}</Typography.Text>}
 
     </Card></div>
-    <div hidden={centerView!=='SALES'}><Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedFilters/></Suspense></div>
+    <div hidden={centerView!=='SALES'}>{salesVisited&&<Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard active={centerView==='SALES'} key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedFilters/></Suspense>}</div>
   </div>;
 }
 function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {

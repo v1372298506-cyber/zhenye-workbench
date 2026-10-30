@@ -391,3 +391,19 @@ class SummaryCoreSpeedTest(unittest.TestCase):
         self.assertEqual((result['total_customers'],result['valid_customers'],result['dispatch_customers'],result['deal_amount']),(2,1,2,.3))
         self.assertNotIn('first_dispatch_customers',result)
         self.assertFalse(any(path.endswith('/dispatches/search') or path.endswith('/deals/search') for _,path,_ in provider.calls))
+
+class MonthlyPerformanceProjectionTest(unittest.TestCase):
+    def test_analytics_monthly_performance_uses_aggregate_without_dispatch_scan(self):
+        provider = AnalyticsProvider(); reader = SearchQueries(provider, analytics_enabled=True)
+        scope = reader.scope('2026-10-13', '2026-10-13', 'ZHENYAN', ['1'])
+        row = reader.projected_summaries([scope], 'performance')[0]['rows'][0]
+        self.assertEqual((row['valid_customers'], row['dispatch_customers'], row['deal_amount']), (1, 2, .3))
+        self.assertFalse(any(path.endswith('/dispatches/search') for _, path, _ in provider.calls))
+
+    def test_older_provider_keeps_monthly_values_without_first_dispatch_scan(self):
+        provider = Provider(); reader = SearchQueries(provider, analytics_enabled=False)
+        scope = reader.scope('2026-10-13', '2026-10-13', 'ZHENYAN', ['1'])
+        with patch('dispatch_rate.rate_facts', side_effect=AssertionError('unneeded first dispatch scan')):
+            row = reader.projected_summaries([scope], 'performance')[0]['rows'][0]
+        self.assertEqual((row['valid_customers'], row['dispatch_customers'], row['deal_amount']), (1, 2, .3))
+        self.assertNotIn('first_dispatch_customers', row)

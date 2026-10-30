@@ -53,6 +53,23 @@ describe('scoped CRM read plans',()=>{
     expect(await readWeeklySections({summary,summaries},week,month,'month')).toEqual({monthData:{values:{gmv:42}}});
     expect(summary).toHaveBeenCalledExactlyOnceWith(month,8);expect(summaries).not.toHaveBeenCalled();
   });
+  it('uses the existing lightweight performance profile for a different monthly period',async()=>{
+    const week={startDate:'2026-10-12',endDate:'2026-10-18',brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true},month={...week,startDate:'2026-10-01'};
+    const full=vi.fn(),light=vi.fn().mockResolvedValue({syncStatus:'SUCCESS',values:{valid_leads:15,gmv:4200}}),profile=vi.fn().mockReturnValue({summary:light,summaries:vi.fn()});
+    expect(await readWeeklySections({summary:full,summaries:vi.fn(),reader:profile},week,month,'month')).toEqual({monthData:{syncStatus:'SUCCESS',values:{valid_leads:15,gmv:4200}}});
+    expect(profile).toHaveBeenCalledExactlyOnceWith('performance');expect(light).toHaveBeenCalledExactlyOnceWith(month,8);expect(full).not.toHaveBeenCalled();
+  });
+  it('joins the full summary when month and week scopes are identical',async()=>{
+    const same={startDate:'2026-10-01',endDate:'2026-10-07',brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true};
+    const full=vi.fn().mockResolvedValue({syncStatus:'SUCCESS',values:{valid_leads:9,gmv:1200}}),profile=vi.fn();
+    expect(await readWeeklySections({summary:full,summaries:vi.fn(),reader:profile},same,{...same,crmEmployeeIds:['9']},'month')).toEqual({monthData:{syncStatus:'SUCCESS',values:{valid_leads:9,gmv:1200}}});
+    expect(full).toHaveBeenCalledExactlyOnceWith(same,8);expect(profile).not.toHaveBeenCalled();
+  });
+  it('preserves unavailable state when the lightweight monthly source fails',async()=>{
+    const week={startDate:'2026-10-12',endDate:'2026-10-18'},month={...week,startDate:'2026-10-01'};
+    const light=vi.fn().mockResolvedValue({syncStatus:'STALE',values:{},warning:'暂不可用'}),reader=vi.fn().mockReturnValue({summary:light,summaries:vi.fn()});
+    expect(await readWeeklySections({summary:vi.fn(),summaries:vi.fn(),reader},week,month,'month')).toEqual({monthData:{syncStatus:'STALE',values:{},warning:'暂不可用'}});
+  });
   it('retains the original combined response for clients omitting the section',async()=>{
     vi.stubEnv('CRM_GATEWAY_MODE','gateway');const summary=vi.fn(),summaries=vi.fn().mockResolvedValue([{values:{gmv:7}},{values:{gmv:18}}]);
     expect(await readWeeklySections({summary,summaries},{date:'2026-10-18'},{month:'2026-10'},'all')).toEqual({week:{values:{gmv:7}},monthData:{values:{gmv:18}}});

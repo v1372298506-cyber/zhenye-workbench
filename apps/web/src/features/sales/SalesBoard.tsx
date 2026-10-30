@@ -19,7 +19,7 @@ const errors:Record<string,string>={CRM_QUERY_FAILED:'CRM 查询暂时失败，�
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const filterProjects=(projects:Project[],search:string):Project[]=>{if(!search)return projects;return projects.flatMap(project=>{const children=filterProjects(project.children??[],search);return project.name.includes(search)||children.length?[{...project,children:children.length?children:project.children}]:[];});};
 const findProject=(projects:Project[],name:string):Project|undefined=>projects.find(project=>project.name===name)??projects.flatMap(project=>project.children??[]).map(project=>findProject([project],name)).find(Boolean);
-export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='ALL',scopeRange,sharedFilters=false}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean}){
+export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='ALL',scopeRange,sharedFilters=false,active=true}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean;active?:boolean}){
   const [range,setRange]=useState(()=>scopeRange??[`${month}-01`,[dayjs(month).endOf('month').format('YYYY-MM-DD'),today()].sort()[0]]);
   const brand=scopeBrand;const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');const [filtersOpen,setFiltersOpen]=useState(false);
   const query=(section:string)=>new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand,section,...(scopeUserId?{userId:scopeUserId}:{})});
@@ -27,30 +27,30 @@ export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='
   const [memberLoading,setMemberLoading]=useState(false);const [memberError,setMemberError]=useState('');
   const [priorData,setPriorData]=useState<Overview>();const [priorLoading,setPriorLoading]=useState(false);const [priorError,setPriorError]=useState('');const [priorReload,setPriorReload]=useState(0);
   const [quick,setQuick]=useState<QuickSales>();
-  useEffect(()=>{const controller=new AbortController();setQuick(undefined);
+  useEffect(()=>{if(!active)return;const controller=new AbortController();setQuick(undefined);
     api<QuickSales>(`/metrics/sales-board?${query('summary')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted&&value.summary)setQuick(value);}).catch(()=>{});
     return()=>controller.abort();
-  },[teamId,range,brand,reload,scopeUserId]);
-  useEffect(()=>{const controller=new AbortController();setLoading(true);setData(undefined);setError('');
+  },[active,teamId,range,brand,reload,scopeUserId]);
+  useEffect(()=>{if(!active)return;const controller=new AbortController();setLoading(true);setData(undefined);setError('');
     api<SalesData>(`/metrics/sales-board?${query('current')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted)setData(value);}).catch(e=>{if(!controller.signal.aborted)setError(personal&&e.message==='CRM_BINDING_REQUIRED'?'本人尚未绑定 CRM 员工，请联系组长完成绑定。':errors[e.message]??'成交数据加载失败，请稍后重试。');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[teamId,range,brand,reload,personal,scopeUserId]);
-  useEffect(()=>{const controller=new AbortController();setPriorData(undefined);setPriorError('');setPriorLoading(true);
+  },[active,teamId,range,brand,reload,personal,scopeUserId]);
+  useEffect(()=>{if(!active)return;const controller=new AbortController();setPriorData(undefined);setPriorError('');setPriorLoading(true);
     api<{previous:Overview}>(`/metrics/sales-board?${query('previous')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted)setPriorData(value.previous);})
       .catch(()=>{if(!controller.signal.aborted)setPriorError('上期对比暂时无法读取，本期数据不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setPriorLoading(false);});
     return()=>controller.abort();
-  },[teamId,range,brand,reload,priorReload,scopeUserId]);
-  useEffect(()=>{if(personal||tab!=='MEMBER'||!data||data.members)return;const controller=new AbortController();setMemberLoading(true);setMemberError('');
+  },[active,teamId,range,brand,reload,priorReload,scopeUserId]);
+  useEffect(()=>{if(!active||personal||tab!=='MEMBER'||!data||data.members)return;const controller=new AbortController();setMemberLoading(true);setMemberError('');
     api<{members:Member[]}>(`/metrics/sales-board?${query('members')}`,{signal:controller.signal})
       .then(result=>{if(!controller.signal.aborted){setMemberLoading(false);setData(current=>current?{...current,members:result.members}:current);}})
       .catch(()=>{if(!controller.signal.aborted)setMemberError('成员贡献查询失败，请点击刷新重试。');})
       .finally(()=>{if(!controller.signal.aborted)setMemberLoading(false);});
     return()=>controller.abort();
-  },[tab,data,teamId,range,brand,personal]);
+  },[active,tab,data,teamId,range,brand,personal,scopeUserId]);
   const projects=data?(tab==='DISPATCH'?data.current.dispatch_projects:data.current.deal_projects):[];
   const previousProjects=priorData?(tab==='DISPATCH'?priorData.dispatch_projects:priorData.deal_projects):[];
   const previous=(row:Project)=>findProject(previousProjects,row.name);

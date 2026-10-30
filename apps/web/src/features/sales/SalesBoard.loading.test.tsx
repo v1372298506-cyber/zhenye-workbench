@@ -40,3 +40,12 @@ it('shows verified aggregate totals while current project details are still pend
   currentSlow.resolve(current);await flush();expect(container.textContent).toContain('项目甲');expect(container.textContent).toContain('上期读取中');
   priorSlow.resolve({previous:overview});await flush();expect(container.textContent).not.toContain('上期读取中');
 });
+
+it('starts sales requests only when activated, aborts when hidden, and refreshes on reopening',async()=>{
+  const pending=deferred<any>();vi.mocked(api).mockImplementation(()=>pending.promise as any);
+  await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10" active={false}/>));await flush();expect(api).not.toHaveBeenCalled();
+  await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10" active/>));await flush();expect(api).toHaveBeenCalledTimes(3);
+  const signals=vi.mocked(api).mock.calls.map(([,init])=>init?.signal as AbortSignal);expect(signals.every(signal=>signal&&!signal.aborted)).toBe(true);
+  await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10" active={false}/>));expect(signals.every(signal=>signal.aborted)).toBe(true);
+  vi.mocked(api).mockClear();await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10" active/>));await flush();expect(api).toHaveBeenCalledTimes(3);
+});
