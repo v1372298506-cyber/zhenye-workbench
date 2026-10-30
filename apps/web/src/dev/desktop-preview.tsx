@@ -1,11 +1,17 @@
 /** Development-only, in-memory fixtures. No server, CRM request or persistent business data. */
 import dayjs from 'dayjs';
+import './visual-skins.css';
 import type {Role,User,Team,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter} from '../types';
 export const previewRoles:Role[]=['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'];
 const date=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 export function installDesktopPreview(){
   const params=new URLSearchParams(location.search),requested=params.get('role') as Role;
   const role=previewRoles.includes(requested)?requested:'MANAGER';
+  const skins={purple:'紫白',navy:'深蓝雾白',green:'墨绿暖白',graphite:'石墨灰暖白'} as const;
+  const requestedSkin=params.get('skin');const previousSkin=sessionStorage.getItem('workbench-preview-skin');
+  const skin=(requestedSkin&&requestedSkin in skins?requestedSkin:previousSkin&&previousSkin in skins?previousSkin:'purple') as keyof typeof skins;
+  document.documentElement.dataset.previewSkin=skin;sessionStorage.setItem('workbench-preview-skin',skin);
+  const skinUrl=(value:string)=>{const next=new URL(location.href);next.searchParams.set('preview','desktop');next.searchParams.set('role',role);next.searchParams.set('skin',value);return `${next.pathname}${next.search}`;};
   const scenario=params.get('scenario')??'normal';
   const currentDate=date(),yesterday=dayjs(currentDate).subtract(1,'day').format('YYYY-MM-DD'),month=currentDate.slice(0,7),now=new Date().toISOString();
   const teams:Team[]=[{id:'demo-t1',companyId:'demo',name:'示例进取组',brand:'ZHENYAN'},{id:'demo-t2',companyId:'demo',name:'示例向阳组',brand:'YEMEI'}];
@@ -93,5 +99,5 @@ export function installDesktopPreview(){
     }
     return new Response(JSON.stringify(payload),{status:200,headers:{'Content-Type':'application/json'}});
   };
-  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>#260 电脑端交互预览 · 演示数据</b> · 演示操作仅当前预览有效，刷新即重置</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:12,color:role===value?'#6d5dfc':'#8a7850',fontWeight:role===value?700:400}} key={value} href={`/?preview=desktop&role=${value}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
+  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>#261 视觉细节预览 · 演示数据</b> · 操作仅当前预览有效</span><span>配色：{Object.entries(skins).map(([value,label])=><a key={value} style={{marginLeft:10,color:skin===value?'#373047':'#756d60',fontWeight:skin===value?700:400}} href={skinUrl(value)}>{label}</a>)}</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:10,color:role===value?'#373047':'#756d60',fontWeight:role===value?700:400}} key={value} href={`/?preview=desktop&role=${value}&skin=${skin}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
 }

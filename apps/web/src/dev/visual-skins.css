@@ -1,0 +1,28 @@
+/* 仅本地演示配色：不改变红、黄、绿、灰等业务状态色。 */
+html[data-preview-skin="navy"] { --wb-accent:#28578a; --wb-accent-soft:#eaf1f8; --wb-canvas:#f2f5f8; --wb-skin-gradient:#356d9f; }
+html[data-preview-skin="green"] { --wb-accent:#327565; --wb-accent-soft:#eaf4ef; --wb-canvas:#f5f5f1; --wb-skin-gradient:#51927a; }
+html[data-preview-skin="graphite"] { --wb-accent:#4d5667; --wb-accent-soft:#edf0f3; --wb-canvas:#f5f4f1; --wb-skin-gradient:#768191; }
+html[data-preview-skin="purple"] { --wb-accent:#6d5dfc; --wb-accent-soft:#f1efff; --wb-canvas:#f5f6f9; --wb-skin-gradient:#8b7bff; }
+html[data-preview-skin] .brand-mark,
+html[data-preview-skin] .user-avatar {background:linear-gradient(135deg,var(--wb-skin-gradient),var(--wb-accent))!important;}
+html[data-preview-skin] .sidebar .ant-menu-item-selected {background:var(--wb-accent-soft)!important;color:var(--wb-accent)!important;}
+html[data-preview-skin] .daily-briefing-entry,
+html[data-preview-skin] .notification-entry,
+html[data-preview-skin] .logout-button,
+html[data-preview-skin] .install-button {color:var(--wb-accent)!important;background:var(--wb-accent-soft)!important;}
+html[data-preview-skin] .page .ant-btn-link:not(.ant-btn-dangerous) {color:var(--wb-accent);}
+html[data-preview-skin] .goal-chip.is-money {background:var(--wb-accent-soft);border-color:transparent;}
+html[data-preview-skin] .goal-chip.is-money b {color:var(--wb-accent);}
+html[data-preview-skin] .goal-support-details>summary {color:var(--wb-accent);}
+html[data-preview-skin] .review-member-option.selected {border-color:var(--wb-accent);}
+html[data-preview-skin] .sidebar-note {background:var(--wb-accent-soft);color:var(--wb-accent);}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-focus-home .compact-welcome,
+html[data-preview-skin]:not([data-preview-skin="purple"]) .learning-hero,
+html[data-preview-skin]:not([data-preview-skin="purple"]) .library-hero {background:linear-gradient(115deg,#202b34 0%,var(--wb-accent) 115%)!important;}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .compact-goal-card {background:linear-gradient(135deg,var(--wb-accent),var(--wb-skin-gradient))!important;}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-next-action:not(.is-complete),
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-lead-summary>div:first-child {background:var(--wb-accent-soft)!important;border-color:transparent;}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-next-icon {background:var(--wb-accent-soft)!important;color:var(--wb-accent)!important;}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-next-action:not(.is-complete) .ant-btn {background:var(--wb-accent)!important;color:#fff!important;}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-checklist-eyebrow {background:var(--wb-accent-soft);color:var(--wb-accent);}
+html[data-preview-skin]:not([data-preview-skin="purple"]) .manager-checklist-progress-linear strong {color:var(--wb-accent);}
