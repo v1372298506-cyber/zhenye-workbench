@@ -85,6 +85,7 @@ import {
 } from "react-router-dom";
 import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
+import {NotificationCenter} from './features/notifications/NotificationCenter';
 import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
 import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 import { canViewDispatchReference } from './app/access';
@@ -130,10 +131,13 @@ import type {
 const structuredFollowUpNote=(problem:string,action:string,commitment:string)=>`【发现的问题】${problem.trim()}\n【约定动作】${action.trim()}\n【组员承诺】${commitment.trim()}`;
 const parseFollowUpNote=(note='')=>{const match=note.match(/^【发现的问题】([\s\S]*?)\n【约定动作】([\s\S]*?)\n【组员承诺】([\s\S]*)$/);return match?{problemSummary:match[1],agreedAction:match[2],memberCommitment:match[3]}:{problemSummary:note,agreedAction:'',memberCommitment:''};};
 const usernameFromName=async(name:string)=>{const source=name.trim();if(!source)return '';const {pinyin}=await import('pinyin-pro');return pinyin(source,{toneType:'none',type:'array',nonZh:'consecutive'}).join('').toLowerCase().replace(/[^a-z0-9_-]/g,'').slice(0,32);};
-const dailyReportSaveMessage=(error:unknown)=>{const code=error instanceof Error?error.message:'';if(code==='YESTERDAY_OR_EARLIER_REQUIRED')return '日报统一在次日填写：可选择昨天，或本月内更早的日期；每月第一天也可补写上月最后一天。';if(code==='APPROVED_REPORT_LOCKED')return '该日报已经通过核验，不能修改；如需补充请联系组长退回。';if(code==='INVALID_DAILY_REPORT_ACCOUNTS')return '账号资料不完整：请检查账号名称、主页链接、平台和私信次数。';if(code==='INVALID_DAILY_REPORT')return '账号数量或私信次数不正确，请检查后重新提交。';if(code==='FORBIDDEN')return '当前账号没有日报填写权限，请联系组长或超管检查账号状态。';if(code==='DAILY_REPORT_SAVE_UNCONFIRMED')return '服务端没有确认这次日报保存，请不要关闭页面；当前填写内容已保留，可稍后重试。';if(code.includes('请求失败'))return '系统暂时无法保存日报，请检查网络后重试；当前填写内容已保留。';return '日报暂未提交成功，请检查填写内容后重试；当前填写内容已保留。';};
+
 
 const { Header, Sider, Content } = Layout;
 const { RangePicker } = DatePicker;
+const TasksPage=lazy(()=>import('./features/tasks/TasksPage').then(({TasksPage})=>({default:TasksPage})));
+const FollowUpCenterPage=lazy(()=>import('./features/follow-ups/FollowUpCenterPage').then(({FollowUpCenterPage})=>({default:FollowUpCenterPage})));
+const DailyReportsPageV2=lazy(()=>import('./features/daily-reports/DailyReportsPage').then(({DailyReportsPage})=>({default:DailyReportsPage})));
 const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
 const DispatchReferenceCalculator=lazy(()=>import('./features/dispatch-reference/DispatchReferenceCalculator'));
@@ -156,6 +160,8 @@ const iconMap: Record<string, React.ReactNode> = {
   MessageOutlined: <MessageOutlined />,
   ThunderboltOutlined: <ThunderboltOutlined />,
 };
+
+export type WorkspaceData=ReturnType<typeof useWorkspace>;
 
 export function useWorkspace() {
   const {pathname}=useLocation();
@@ -816,332 +822,6 @@ function EmbeddedApp({ apps }: { apps: WorkApp[] }) {
     </div>
   );
 }
-function TasksPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
-  const [msg, ctx] = message.useMessage();
-  const [open, setOpen] = useState(false);
-  const [form] = Form.useForm();
-  const [statusFilter,setStatusFilter]=useState<string>('ALL');
-  const [searchParams,setSearchParams]=useSearchParams();
-  useEffect(()=>{
-    const assigneeId=searchParams.get('assigneeId');
-    if(!assigneeId||data.user?.role==='OPERATOR')return;
-    const member=data.members.find((item)=>item.id===assigneeId);
-    const issue=searchParams.get('issue')??'今日进度未达标';
-    const action=searchParams.get('action')??`完成“${issue}”对应课程和实战动作`;
-    const followUpId=searchParams.get('followUpId');
-    form.setFieldsValue({title:followUpId?`${issue}改善行动`:`${issue}专项训练`,description:`系统建议：${action}。请${member?.name??'该成员'}提交执行结果、问题原因及下一步改进计划。`,assigneeId,dueAt:dayjs().endOf('day'),requiresApproval:true,diagnosisType:issue,followUpId});
-    setOpen(true);setSearchParams({}, {replace:true});
-  },[data.members,data.user?.role,form,searchParams,setSearchParams]);
-  const submit = async (id: string) => {
-    await api(`/tasks/${id}/submit`, { method: "PATCH" });
-    msg.success("任务状态已更新");
-    data.reload();
-  };
-  const approve = async (id: string) => {
-    await api(`/tasks/${id}/approve`, { method: "PATCH" });
-    msg.success("已验收");
-    data.reload();
-  };
-  const reject=async(id:string)=>{await api(`/tasks/${id}/reject`,{method:'PATCH'});msg.success('已驳回，执行人可重新处理');await data.reload();};
-  const remove=(task:Task)=>Modal.confirm({title:`删除任务“${task.title}”？`,content:'删除后将从双方任务列表移除。',okText:'确认删除',okButtonProps:{danger:true},cancelText:'取消',onOk:async()=>{await api(`/tasks/${task.id}`,{method:'DELETE'});msg.success('任务已删除');await data.reload();}});
-  const create = async () => {
-    const v = await form.validateFields();
-    await api("/tasks", {
-      method: "POST",
-      body: JSON.stringify({ ...v, dueAt: v.dueAt.toISOString() }),
-    });
-    msg.success("任务已派发");
-    setOpen(false);
-    form.resetFields();
-    data.reload();
-  };
-  return (
-    <div className="page">
-      {ctx}
-      <Flex justify="space-between" align="center">
-        <div>
-          <Typography.Title level={2}>任务中心</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            这里只处理具体行动和验收；经营目标与异常跟进分别在目标管理、管理跟进中心查看。
-          </Typography.Paragraph>
-        </div>
-        {data.user?.role !== "OPERATOR" && (
-          <Button type="primary" onClick={() => setOpen(true)}>
-            派发任务
-          </Button>
-        )}
-      </Flex>
-      <Flex gap={10} style={{marginBottom:14}}><Segmented value={statusFilter} onChange={(value)=>setStatusFilter(String(value))} options={[{label:'全部',value:'ALL'},{label:'待完成',value:'TODO'},{label:'待验收',value:'SUBMITTED'},{label:'已驳回',value:'REJECTED'},{label:'已完成',value:'DONE'}]}/></Flex>
-      <Table
-        rowKey="id"
-        dataSource={data.tasks.filter((task)=>statusFilter==='ALL'||task.status===statusFilter)}
-        pagination={false}
-        columns={[
-          {
-            title: "任务",
-            dataIndex: "title",
-            render: (v, record) => (
-              <div>
-                <b>{v}</b>
-                <br />
-                <Typography.Text type="secondary">
-                  {record.description}
-                </Typography.Text>
-                {data.user?.role !== 'OPERATOR' && <><br /><Typography.Text type="secondary">执行人：{data.members.find(member=>member.id===record.assigneeId)?.name??'未分配成员'}</Typography.Text></>}
-              </div>
-            ),
-          },
-          ...(data.user?.role !== 'OPERATOR' ? [{
-            title: '执行人',
-            width: 110,
-            render: (_: unknown, record: Task) => data.members.find(member=>member.id===record.assigneeId)?.name??'未分配成员',
-          }] : []),
-          {
-            title: "来源",
-            width: 110,
-            render: (_, record) => record.followUpId ? <Tag color="gold">管理跟进</Tag> : <Tag>日常任务</Tag>,
-          },
-          {
-            title: "截止时间",
-            dataIndex: "dueAt",
-            render: (v) => new Date(v).toLocaleString("zh-CN"),
-          },
-          {
-            title: "状态",
-            dataIndex: "status",
-            render: (v) => (
-              <Tag
-                color={
-                  v === "DONE" ? "green" : v === "SUBMITTED" ? "blue" : "orange"
-                }
-              >
-                {v === "TODO"
-                  ? "待完成"
-                  : v === "SUBMITTED"
-                    ? "待验收"
-                    : v === 'REJECTED' ? '已驳回' : "已完成"}
-              </Tag>
-            ),
-          },
-          {
-            title: "操作",
-            render: (_, r) => (
-              <Space>
-                {r.status === "TODO" && r.assigneeId === data.user?.id && (
-                  <Button type="primary" onClick={() => submit(r.id)}>
-                    {r.requiresApproval ? "提交验收" : "完成"}
-                  </Button>
-                )}
-                {r.status === "SUBMITTED" && data.user?.role !== "OPERATOR" && (
-                  <><Button type="primary" onClick={() => approve(r.id)}>验收通过</Button><Button onClick={()=>reject(r.id)}>驳回</Button></>
-                )}
-                {data.user?.role!=='OPERATOR'&&!r.followUpId&&<Button danger type="text" onClick={()=>remove(r)}>删除</Button>}
-              </Space>
-            ),
-          },
-        ]}
-      />
-      <Modal
-        title="派发新任务"
-        open={open}
-        onCancel={() => setOpen(false)}
-        onOk={create}
-        okText="确认派发"
-      >
-        <Form form={form} layout="vertical">
-          <Form.Item name="diagnosisType" hidden><Input /></Form.Item>
-          <Form.Item name="followUpId" hidden><Input /></Form.Item>
-          <Form.Item
-            label="任务名称"
-            name="title"
-            rules={[{ required: true, message: "请输入任务名称" }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item label="任务说明" name="description">
-            <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item
-            label="执行人"
-            name="assigneeId"
-            rules={[{ required: true, message: "请选择执行人" }]}
-          >
-            <Select
-              options={data.members
-                .filter((m) => m.role === "OPERATOR" || m.role === "MANAGER")
-                .map((m) => ({ label: m.name, value: m.id }))}
-            />
-          </Form.Item>
-          <Form.Item
-            label="截止时间"
-            name="dueAt"
-            rules={[{ required: true, message: "请选择截止时间" }]}
-          >
-            <DatePicker showTime style={{ width: "100%" }} />
-          </Form.Item>
-          <Form.Item
-            label="完成后需要验收"
-            name="requiresApproval"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </div>
-  );
-}
-function DailyReportsPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
-  const [form] = Form.useForm();
-  const [saving,setSaving]=useState(false);
-  const [reviewing,setReviewing]=useState<DailyReport>();
-  const [reviewNote,setReviewNote]=useState('');
-  const manager=data.user?.role==='MANAGER'||isAdminRole(data.user?.role);
-  const save=async()=>{const values=await form.validateFields();setSaving(true);try{await api('/daily-reports',{method:'POST',body:JSON.stringify({...values,date:dayjs().format('YYYY-MM-DD')})});message.success('今日数据已提交，等待组长核验');await data.reload();}finally{setSaving(false);}};
-  const review=async(status:'APPROVED'|'NEEDS补充')=>{if(!reviewing)return;await api(`/daily-reports/${reviewing.id}/review`,{method:'PATCH',body:JSON.stringify({status,reviewNote})});message.success(status==='APPROVED'?'数据已通过':'已退回补充');setReviewing(undefined);setReviewNote('');await data.reload();};
-  const mine=data.dailyReports.find((item)=>item.userId===data.user?.id);
-  useEffect(()=>{if(mine)form.setFieldsValue(mine);},[mine?.id]);
-  return <div className="page daily-reports-page"><Flex justify="space-between" align="center"><div><Typography.Title level={2}>每日数据核验</Typography.Title><Typography.Paragraph type="secondary">账号和私信量由员工填报，获客量由 CRM 自动回流，组长负责抽查证据。</Typography.Paragraph></div><Tag color={mine?.status==='APPROVED'?'green':mine?'orange':'default'}>{mine?.status==='APPROVED'?'已核验':mine?'待核验':'今日未提交'}</Tag></Flex>
-    {!manager&&<Card className="panel daily-report-form" title="提交今日运营数据"><Form form={form} layout="vertical"><Row gutter={16}><Col xs={24} md={8}><Form.Item label="账号总数" name="accountCount" rules={[{required:true,message:'请输入账号总数'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="个"/></Form.Item></Col><Col xs={24} md={8}><Form.Item label="可正常使用账号" name="activeAccounts" rules={[{required:true,message:'请输入正常账号数'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="个"/></Form.Item></Col><Col xs={24} md={8}><Form.Item label="今日私信客户量" name="privateMessages" rules={[{required:true,message:'请输入私信量'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item></Col></Row><Form.Item label="私信截图链接（可选）" name="evidenceUrl"><Input placeholder="可粘贴截图在内部存储后的链接"/></Form.Item><Form.Item label="补充说明（可选）" name="evidenceNote"><Input.TextArea rows={3} placeholder="说明账号变化、异常或截图范围"/></Form.Item><Button type="primary" loading={saving} onClick={()=>void save()}>{mine?'更新今日数据':'提交今日数据'}</Button></Form></Card>}
-    {manager&&<Card className="panel" title="今日团队数据核验"><Table rowKey="id" dataSource={data.dailyReports} pagination={false} scroll={{x:1000}} columns={[{title:'成员',dataIndex:'memberName',fixed:'left'},{title:'账号',dataIndex:'accountCount',render:(v:number,r:DailyReport)=>`${v}（正常 ${r.activeAccounts}）`},{title:'私信量',dataIndex:'privateMessages'},{title:'CRM新增客资',dataIndex:'crmLeads'},{title:'获客率',dataIndex:'qualityRate',render:(v:number)=>`${v??0}%`,sorter:(a,b)=>(a.qualityRate??0)-(b.qualityRate??0)},{title:'证据',render:(_,r)=>(r.evidenceUrl?<a href={r.evidenceUrl} target="_blank" rel="noreferrer">查看截图</a>:<Typography.Text type="secondary">未上传</Typography.Text>)},{title:'状态',dataIndex:'status',render:(v:string)=><Tag color={v==='APPROVED'?'green':v==='NEEDS补充'?'red':'orange'}>{v==='APPROVED'?'已通过':v==='NEEDS补充'?'需补充':'待核验'}</Tag>},{title:'操作',render:(_,r)=><Button size="small" disabled={r.status==='APPROVED'} onClick={()=>setReviewing(r)}>核验</Button>}]}/></Card>}
-    <Modal title={`核验${reviewing?.memberName??''}的今日数据`} open={!!reviewing} onCancel={()=>setReviewing(undefined)} footer={<Space><Button onClick={()=>void review('NEEDS补充')}>退回补充</Button><Button type="primary" onClick={()=>void review('APPROVED')}>通过核验</Button></Space>}><Typography.Paragraph>账号：{reviewing?.accountCount}（正常 {reviewing?.activeAccounts}）　私信：{reviewing?.privateMessages}　CRM新增：{reviewing?.crmLeads??0}　获客率：{reviewing?.qualityRate??0}%</Typography.Paragraph><Input.TextArea rows={3} value={reviewNote} onChange={(event)=>setReviewNote(event.target.value)} placeholder="填写核验说明或补充要求"/></Modal>
-  </div>;
-}
-
-function DailyReportsPageV2({ data }: { data: ReturnType<typeof useWorkspace> }) {
-  const [searchParams,setSearchParams]=useSearchParams();
-  const requestedReviewDate=searchParams.get('date');
-  const requestedMemberId=searchParams.get('memberId');
-  const [form] = Form.useForm();
-  const [saving, setSaving] = useState(false);
-  const [saveError,setSaveError]=useState('');
-  const [evidenceUploading,setEvidenceUploading]=useState(false);
-  const [historyLoading,setHistoryLoading]=useState(false);
-  const [history,setHistory]=useState<DailyReport[]>([]);
-  const [entryDate,setEntryDate]=useState(()=>dayjs().subtract(1,'day').format('YYYY-MM-DD'));
-  const [reviewDate,setReviewDate]=useState(()=>requestedReviewDate&&dayjs(requestedReviewDate,'YYYY-MM-DD',true).isValid()?requestedReviewDate:dayjs().subtract(1,'day').format('YYYY-MM-DD'));
-  const [reviewReports,setReviewReports]=useState<DailyReport[]>([]);
-  const [reviewVacations,setReviewVacations]=useState<MemberVacation[]>([]);
-  const [reviewLoading,setReviewLoading]=useState(false);
-  const [reviewSaving,setReviewSaving]=useState(false);
-  const [reviewFilter,setReviewFilter]=useState<'PENDING'|'MISSING'|'NEEDS补充'|'ALL'>('PENDING');
-  const [editingReport,setEditingReport]=useState<DailyReport>();
-  const [reviewing, setReviewing] = useState<DailyReport>();
-  const [reviewNote, setReviewNote] = useState('');
-  const manager = data.user?.role === 'MANAGER' || isAdminRole(data.user?.role);
-  const mine = data.dailyReports.find((item) => item.userId === data.user?.id);
-  const selectedReport=editingReport??(entryDate===dayjs().subtract(1,'day').format('YYYY-MM-DD')?mine:history.find(item=>item.userId===data.user?.id&&item.date===entryDate));
-  const accounts = (Form.useWatch('accounts', form) ?? []) as DailyAccount[];
-  const totalPrivateMessages = accounts.reduce((sum, item) => sum + (Number(item?.privateMessages) || 0), 0);
-  const normalAccounts = accounts.filter((item) => (item?.status ?? 'NORMAL') === 'NORMAL').length;
-  const loadHistory=async(fresh=false)=>{setHistoryLoading(true);try{const next=await api<DailyReport[]>('/daily-reports?date=all',fresh?{cache:'no-store'}:undefined);setHistory(next);return next;}finally{setHistoryLoading(false);}};
-  const loadReviewDate=async()=>{if(!manager)return [] as DailyReport[];setReviewLoading(true);try{const [reports,vacations]=await Promise.all([api<DailyReport[]>(`/daily-reports?date=${reviewDate}`,{cache:'no-store'}),api<MemberVacation[]>(`/member-vacations?startDate=${reviewDate}&endDate=${reviewDate}`,{cache:'no-store'})]);setReviewReports(reports);setReviewVacations(vacations);return reports;}finally{setReviewLoading(false);}};
-  const save = async () => {
-    setSaveError('');
-    let submitted: DailyReport;
-    let submittedDate: string;
-    try {
-      const values = await form.validateFields();
-      setSaving(true);
-      submittedDate=editingReport?.date??entryDate;
-      submitted=await api<DailyReport>('/daily-reports', { method: 'POST', body: JSON.stringify({ ...values, accounts: (values.accounts ?? []).map((item: DailyAccount, index: number) => ({ ...item, id: item.id || `account-${index + 1}` })) , date: submittedDate }) });
-      if(submitted.date!==submittedDate||submitted.userId!==data.user?.id||submitted.accountCount!==accounts.length)throw new Error('DAILY_REPORT_SAVE_UNCONFIRMED');
-      setEditingReport(undefined);
-    } catch(error) {
-      const validation=error as {errorFields?:Array<{name:(string|number)[]}>};
-      const detail=validation.errorFields?.length?'请补齐标红的必填项目后再提交。':dailyReportSaveMessage(error);
-      setSaveError(detail);
-      message.error(detail);
-      if(validation.errorFields?.[0])form.scrollToField(validation.errorFields[0].name,{block:'center'});
-      setSaving(false);
-      return;
-    }
-    const persistedReport=submitted!;
-    const persistedDate=submittedDate!;
-    try {
-      await data.reload();
-      const refreshed=await loadHistory(true);
-      const confirmed=refreshed.find(item=>item.id===persistedReport.id&&item.date===persistedDate&&item.accountCount===accounts.length);
-      if(!confirmed)throw new Error('DAILY_REPORT_SAVE_UNCONFIRMED');
-      message.success(`${persistedDate===dayjs().subtract(1,'day').format('YYYY-MM-DD')?'昨日':'历史'}运营数据已保存：${persistedReport.accountCount} 个账号，等待组长核验`);
-    } catch {
-      const detail=`服务器已保存 ${persistedReport.accountCount} 个账号；页面刷新暂时失败，请稍后刷新后查看，勿重复提交。`;
-      setSaveError(detail);
-      message.warning(detail);
-    } finally { setSaving(false); }
-  };
-  const uploadDailyEvidence=async(file:File)=>{setEvidenceUploading(true);try{const result=await uploadEvidence(file);form.setFieldValue('evidenceUrl',result.url);message.success('日报证据已安全上传');}catch{message.error('证明上传失败，请检查网络或文件格式后重试；日报内容未受影响。');}finally{setEvidenceUploading(false);}};
-  const review = async (status: 'APPROVED' | 'NEEDS补充',advance=false) => {
-    if (!reviewing) return;
-    if(status==='NEEDS补充'&&!reviewNote.trim()){message.warning('退回时请写明需要补充的内容');return;}
-    setReviewSaving(true);
-    try{
-      await api(`/daily-reports/${reviewing.id}/review`, { method: 'PATCH', body: JSON.stringify({ status, reviewNote }) });
-      const previousId=reviewing.id;
-      const currentIndex=teamOperators.findIndex(member=>member.id===reviewing.userId);
-      await data.reload();
-      const refreshed=await loadReviewDate();
-      await loadHistory();
-      const next=advance?teamOperators.slice(currentIndex+1).concat(teamOperators.slice(0,currentIndex)).map(member=>refreshed.find(report=>report.userId===member.id)).find((report):report is DailyReport=>!!report&&report.id!==previousId&&report.status!=='APPROVED'):undefined;
-      message.success(next&&status==='APPROVED'?'已通过，已打开下一位待核验成员':status === 'APPROVED' ? '数据已通过' : '已退回补充');
-      setReviewing(next); setReviewNote('');
-    }catch{message.error('核验保存失败，请稍后重试');}finally{setReviewSaving(false);}
-  };
-  useEffect(() => {
-    const selected=selectedReport;const source=selected?.accountDetails?.length?selected.accountDetails:data.operatingAccounts;
-    if(source.length||selected)form.setFieldsValue({accounts:source.length?source.map((item)=>({...item,status:item.status??'NORMAL',privateMessages:selected?item.privateMessages:0,contentCount:selected?item.contentCount:null})):[{account:'',profileUrl:'',platform:undefined,status:'NORMAL',privateMessages:0,contentCount:null}],evidenceUrl:selected?.evidenceUrl??'',evidenceNote:selected?.evidenceNote??''});
-  }, [selectedReport?.id,entryDate,data.operatingAccounts.map((item)=>item.id).join(',')]);
-  useEffect(()=>{void loadHistory();},[data.user?.id]);
-  useEffect(()=>{void loadReviewDate();},[manager,reviewDate,data.lastUpdated]);
-  useEffect(()=>{if(!manager)return;const timer=window.setInterval(()=>void loadReviewDate(),30_000);return()=>window.clearInterval(timer);},[manager,reviewDate]);
-  useEffect(()=>{if(requestedReviewDate&&dayjs(requestedReviewDate,'YYYY-MM-DD',true).isValid()&&requestedReviewDate!==reviewDate)setReviewDate(requestedReviewDate);},[requestedReviewDate,reviewDate]);
-  const teamOperators=data.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.role==='OPERATOR'&&(data.user?.role==='SUPER_ADMIN'||member.teamId===data.user?.teamId));
-  const vacationMemberIds=new Set(reviewVacations.map(item=>item.memberId));
-  const reviewRows:DailyReport[]=teamOperators.map(member=>reviewReports.find(report=>report.userId===member.id)??({id:`${vacationMemberIds.has(member.id)?'leave':'missing'}-${reviewDate}-${member.id}`,date:reviewDate,userId:member.id,memberName:member.name,accountCount:0,activeAccounts:0,privateMessages:0,status:vacationMemberIds.has(member.id)?'ON_LEAVE':'MISSING',createdAt:'',updatedAt:''} as unknown as DailyReport));
-  const skippedReview=(record:DailyReport)=>String(record.status)==='MISSING'||String(record.status)==='ON_LEAVE';
-  const reviewCounts={pending:reviewRows.filter(record=>record.status==='PENDING').length,needs:reviewRows.filter(record=>record.status==='NEEDS补充').length,approved:reviewRows.filter(record=>record.status==='APPROVED').length,missing:reviewRows.filter(record=>String(record.status)==='MISSING').length,onLeave:reviewRows.filter(record=>String(record.status)==='ON_LEAVE').length};
-  const visibleReviewRows=reviewFilter==='ALL'?reviewRows:reviewFilter==='MISSING'?reviewRows.filter(record=>String(record.status)==='MISSING'):reviewRows.filter(record=>record.status===reviewFilter);
-  useEffect(()=>{if(!manager||!requestedMemberId||reviewLoading||(requestedReviewDate&&requestedReviewDate!==reviewDate))return;const record=reviewRows.find(item=>item.userId===requestedMemberId);if(record&&String(record.status)!=='MISSING'&&record.status!=='APPROVED'){setReviewing(record);setReviewNote('');const next=new URLSearchParams(searchParams);next.delete('memberId');setSearchParams(next,{replace:true});}},[manager,requestedMemberId,requestedReviewDate,reviewLoading,reviewReports,reviewDate]);
-  const reportTiming=(record:DailyReport)=>submissionTiming(record.createdAt,record.date);
-  const reportMemberLabel=(record:DailyReport)=>{const member=data.members.find(item=>item.id===record.userId);return <Space size={4}>{record.memberName??member?.name??'—'}<NewcomerTag value={member?newcomerInfo(member.joinedAt,record.date):undefined}/></Space>;};
-  const yesterday=dayjs().subtract(1,'day').format('YYYY-MM-DD');
-  const yesterdayMine=history.find(record=>record.userId===data.user?.id&&record.date===yesterday);
-  const yesterdayTeam=history.filter(record=>record.date===yesterday&&teamOperators.some(member=>member.id===record.userId));
-  const yesterdayApproved=yesterdayTeam.filter(record=>record.status==='APPROVED').length;
-  const accountColumns = [
-    { title: '账号', dataIndex: 'account', width: 160 },
-    { title: '主页链接', dataIndex: 'profileUrl', render: (value: string) => value ? <a href={value} target="_blank" rel="noreferrer">打开主页</a> : <Typography.Text type="secondary">未填写</Typography.Text> },
-    { title: '平台', dataIndex: 'platform', width: 110 },
-    { title: '私信次数', dataIndex: 'privateMessages', width: 110 },
-    { title: '内容条数', dataIndex: 'contentCount', width: 110, render: (value: number | null) => value ?? '—' },
-    { title: '账号状态', dataIndex: 'status', width: 110, render: (value: string) => <Tag color={value === 'ABNORMAL' ? 'red' : 'green'}>{value === 'ABNORMAL' ? '异常' : '正常'}</Tag> },
-  ];
-  return <div className="page daily-reports-page">
-    <Flex justify="space-between" align="center"><div><Typography.Title level={2}>{manager ? '每日数据核验' : '每日数据填报'}</Typography.Title><Typography.Paragraph type="secondary">逐个登记运营账号，组长可核对平台、主页、私信与内容产出；CRM获客量自动回流。</Typography.Paragraph></div>{!manager&&<Tag color={editingReport?'red':selectedReport?.status === 'APPROVED' ? 'green' : selectedReport ? 'orange' : 'default'}>{editingReport?'补充历史日报':selectedReport?.status === 'APPROVED' ? '已核验' : selectedReport ? '待核验' : '所选日期未提交'}</Tag>}</Flex>
-    <Card className="panel daily-status-card"><div className="daily-status-grid"><div><Typography.Text type="secondary">数据所属日期</Typography.Text><b>{manager?dayjs(reviewDate).format('YYYY年M月D日'):dayjs(editingReport?.date??entryDate).format('YYYY年M月D日')}</b></div><div><Typography.Text type="secondary">最后提交时间</Typography.Text><b>{manager?'查看下方成员明细':selectedReport?.updatedAt?dayjs(selectedReport!.updatedAt).format('M月D日 HH:mm:ss'):'尚未提交'}</b></div><div><Typography.Text type="secondary">提交时效</Typography.Text>{!manager&&selectedReport?<Tag color={reportTiming(selectedReport!)==='LATE'?'red':'green'}>{reportTiming(selectedReport!)==='LATE'?'迟交':'正常提交'}</Tag>:<Tag>{manager?'按成员查看':'未提交'}</Tag>}</div><div><Typography.Text type="secondary">昨日是否闭环</Typography.Text>{manager?<Tag color={teamOperators.length>0&&yesterdayApproved===teamOperators.length?'green':'orange'}>{yesterdayApproved}/{teamOperators.length} 人已闭环</Tag>:<Tag color={yesterdayMine?.status==='APPROVED'?'green':'orange'}>{yesterdayMine?.status==='APPROVED'?'已闭环':yesterdayMine?.status==='NEEDS补充'?'退回待补':yesterdayMine?'待组长核验':'昨日未提交'}</Tag>}</div></div></Card>
-    {!manager && <Card className="panel daily-report-form" title={`填写 ${dayjs(editingReport?.date??entryDate).format('YYYY年M月D日')} 运营账号数据`} extra={editingReport?<Button onClick={()=>{setEditingReport(undefined);setEntryDate(dayjs().subtract(1,'day').format('YYYY-MM-DD'));}}>取消补充</Button>:<Space><DatePicker allowClear={false} value={dayjs(entryDate)} format="YYYY年MM月DD日" disabledDate={value=>{const day=value.format('YYYY-MM-DD'),today=dayjs().format('YYYY-MM-DD'),yesterday=dayjs().subtract(1,'day').format('YYYY-MM-DD');return day>=today||(value.format('YYYY-MM')!==dayjs().format('YYYY-MM')&&day!==yesterday);}} onChange={value=>value&&setEntryDate(value.format('YYYY-MM-DD'))}/>{selectedReport?<Typography.Text type="secondary">最后保存：{dayjs(selectedReport.updatedAt).format('HH:mm:ss')}</Typography.Text>:<Tag>所选日期尚未提交</Tag>}</Space>}>
-      {selectedReport&&<div className="daily-submit-time"><span>首次提交：{dayjs(selectedReport.createdAt).format('YYYY年M月D日 HH:mm:ss')}</span><span>最后更新：{dayjs(selectedReport.updatedAt).format('YYYY年M月D日 HH:mm:ss')}</span><b>{editingReport?'按退回意见补充后重新提交':selectedReport.status==='APPROVED'?'该日报已通过，历史数据已锁定':'可继续更新所选日期的数据'}</b></div>}
-      <Typography.Paragraph type="secondary">账号资料首次填写后会自动保存；以后每天只需填写私信次数和内容条数。账号停用或受限时，将状态改为“异常”即可。</Typography.Paragraph>
-      {saveError&&<Alert className="daily-save-feedback" type="error" showIcon closable onClose={()=>setSaveError('')} message="日报未提交" description={saveError}/>}
-      <Form form={form} layout="vertical" initialValues={{ accounts: [{ account: '', profileUrl: '', platform: undefined, status: 'NORMAL', privateMessages: 0, contentCount: null }] }}>
-        <Form.List name="accounts">
-          {(fields, { add, remove }) => <>
-            <div className="daily-account-scroll">{fields.map((field, index) => {const savedId=form.getFieldValue(['accounts',field.name,'id']);return <Card key={field.key} size="small" className="daily-account-card" title={`账号 ${index + 1}`} extra={savedId?<Tag color="blue">账号资料已保存</Tag>:fields.length > 1 && <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(field.name)}>删除</Button>}>
-              <Form.Item hidden name={[field.name,'id']}><Input/></Form.Item><Row gutter={12}><Col xs={24} md={4}><Form.Item {...field} label="账号" name={[field.name, 'account']} rules={[{ required: true, message: '请输入账号名称' }]}><Input placeholder="如：帧野小李" /></Form.Item></Col><Col xs={24} md={7}><Form.Item {...field} label="账号主页链接" name={[field.name, 'profileUrl']} rules={[{ required: true, message: '请填写主页链接' }, { type: 'url', message: '请输入有效链接' }]}><Input placeholder="https://..." /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="平台" name={[field.name, 'platform']} rules={[{ required: true, message: '请选择平台' }]}><Select placeholder="选择平台" options={['抖音', '小红书', '闲鱼', '视频号', '其他'].map((item) => ({ label: item, value: item }))} /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="私信次数" name={[field.name, 'privateMessages']} rules={[{ required: true, message: '请输入次数' }]}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item></Col><Col xs={12} md={4}><Form.Item {...field} label="内容条数（可选）" name={[field.name, 'contentCount']}><InputNumber min={0} precision={0} style={{ width: '100%' }} /></Form.Item></Col><Col xs={12} md={3}><Form.Item {...field} label="账号状态" name={[field.name, 'status']} rules={[{required:true}]}><Select options={[{value:'NORMAL',label:'正常'},{value:'ABNORMAL',label:'异常'}]}/></Form.Item></Col></Row>
-            </Card>})}</div>
-            <Button type="dashed" block onClick={() => add({ account: '', profileUrl: '', platform: undefined, status: 'NORMAL', privateMessages: 0, contentCount: null })}>＋ 添加账号</Button>
-          </>}
-        </Form.List>
-        <Flex gap={24} wrap="wrap" className="daily-report-totals"><Statistic title="账号总数" value={accounts.length} suffix="个" /><Statistic title="正常账号" value={normalAccounts} suffix="个" /><Statistic title="今日私信总数" value={totalPrivateMessages} suffix="次" /></Flex>
-        <Form.Item label="私信截图或证明（可选）" extra="支持图片、录音和 PDF，单个文件不超过12MB；仅本人、本组组长和超管可读取"><Space direction="vertical" style={{width:'100%'}}><input type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/mp4,audio/wav,application/pdf" disabled={evidenceUploading} onChange={event=>{const file=event.target.files?.[0];if(file)void uploadDailyEvidence(file);event.currentTarget.value='';}}/><Form.Item noStyle shouldUpdate={(previous,current)=>previous.evidenceUrl!==current.evidenceUrl}>{({getFieldValue})=><Space.Compact style={{width:'100%'}}><Form.Item name="evidenceUrl" noStyle><Input readOnly placeholder={evidenceUploading?'正在上传…':'尚未上传证明'}/></Form.Item>{getFieldValue('evidenceUrl')&&<Button onClick={()=>void downloadEvidence(getFieldValue('evidenceUrl'),'日报证明')}>查看</Button>}</Space.Compact>}</Form.Item></Space></Form.Item><Form.Item label="补充说明（可选）" name="evidenceNote"><Input.TextArea rows={3} placeholder="说明账号变化、异常或截图范围" /></Form.Item><div className="daily-submit-bar"><Button type="primary" disabled={selectedReport?.status==='APPROVED'||evidenceUploading} loading={saving} onClick={() => void save()}>{selectedReport?.status==='APPROVED'?'已通过，不能修改':editingReport?'重新提交核验':selectedReport?'更新所选日期数据':'提交所选日期数据'}</Button></div>
-      </Form>
-    </Card>}
-    {manager && <><section className="review-queue-summary"><div><span>审核队列</span><b>{reviewCounts.pending} 份待核验</b><small>未提交成员已单独列出；休假成员自动不计入催交和异常。</small></div><div className="review-queue-actions"><button className={reviewFilter==='PENDING'?'active':''} onClick={()=>setReviewFilter('PENDING')}><b>{reviewCounts.pending}</b><span>待核验</span></button><button className={reviewFilter==='MISSING'?'active danger':''} onClick={()=>setReviewFilter('MISSING')}><b>{reviewCounts.missing}</b><span>未提交</span></button><button className={reviewFilter==='NEEDS补充'?'active danger':''} onClick={()=>setReviewFilter('NEEDS补充')}><b>{reviewCounts.needs}</b><span>待补充</span></button><button className={reviewFilter==='ALL'?'active':''} onClick={()=>setReviewFilter('ALL')}><b>{reviewCounts.approved}/{teamOperators.length-reviewCounts.onLeave}</b><span>已闭环</span></button><div><b>{reviewCounts.onLeave}</b><span>休假免填</span></div></div></section><Card className="panel" title={`${dayjs(reviewDate).format('M月D日')} 团队数据核验`} extra={<Space><DatePicker allowClear={false} value={dayjs(reviewDate)} format="YYYY年MM月DD日" disabledDate={value=>value.format('YYYY-MM-DD')>=dayjs().format('YYYY-MM-DD')} onChange={value=>value&&setReviewDate(value.format('YYYY-MM-DD'))}/><Tag color={data.summary?.syncStatus==='SUCCESS'?'green':'gold'}>{data.summary?.syncStatus==='SUCCESS'?'CRM 已同步':'CRM 待确认'}{data.summary?.syncedAt?` ${dayjs(data.summary.syncedAt).format('HH:mm')}`:''}</Tag></Space>}><Table loading={reviewLoading} rowKey="id" dataSource={visibleReviewRows} pagination={false} scroll={{ x: 1280 }} locale={{emptyText:reviewFilter==='PENDING'?'当前没有待核验日报':reviewFilter==='MISSING'?'当前没有未提交日报':'当前没有符合筛选的日报'}} columns={[{ title: '成员', dataIndex: 'memberName', fixed:'left',width:110 },{title:'数据日期',dataIndex:'date',width:130,render:(value:string)=>dayjs(value).format('YYYY年M月D日')},{ title: '账号数',width:130,render: (_:unknown,record:DailyReport)=>skippedReview(record)?'—':`${record.accountCount}（正常 ${record.activeAccounts}）` }, { title: '私信总数',dataIndex:'privateMessages',width:100,render:(v:number,r:DailyReport)=>skippedReview(r)?'—':v }, { title: 'CRM新增客资', dataIndex: 'crmLeads',width:120,render:(v:number,r:DailyReport)=>skippedReview(r)?'—':v??0 }, { title: '获客率', dataIndex: 'qualityRate',width:100, render: (v: number,r:DailyReport) => skippedReview(r)?'—':`${v ?? 0}%`, sorter: (a: DailyReport, b: DailyReport) => (a.qualityRate ?? 0) - (b.qualityRate ?? 0) },{title:'最后提交',width:150,render:(_:unknown,r:DailyReport)=>skippedReview(r)?'—':dayjs(r.updatedAt).format('M月D日 HH:mm:ss')},{title:'提交时效',width:100,render:(_:unknown,r:DailyReport)=>String(r.status)==='ON_LEAVE'?<Tag color="default">休假免填</Tag>:String(r.status)==='MISSING'?<Tag color="red">未提交</Tag>:<Tag color={reportTiming(r)==='LATE'?'red':'green'}>{reportTiming(r)==='LATE'?'迟交':'正常'}</Tag>},{ title: '核验状态', dataIndex: 'status',width:100, render: (v: string) => <Tag color={v === 'APPROVED' ? 'green' : v === 'NEEDS补充'||v==='MISSING' ? 'red' : v==='ON_LEAVE'?'default':'orange'}>{v === 'APPROVED' ? '已通过' : v === 'NEEDS补充' ? '需补充':v==='MISSING'?'未提交':v==='ON_LEAVE'?'休假':'待核验'}</Tag> }, { title: '操作',fixed:'right',width:100, render: (_: unknown, record: DailyReport) => skippedReview(record)?<Typography.Text type="secondary">{String(record.status)==='ON_LEAVE'?'休假免核验':'等待提交'}</Typography.Text>:<Button size="small" disabled={record.status === 'APPROVED'} onClick={() => {setReviewing(record);setReviewNote('');}}>核验</Button> }]} expandable={{rowExpandable:record=>!skippedReview(record),expandedRowRender: (record) => <Table rowKey="id" size="small" pagination={false} columns={accountColumns} dataSource={record.accountDetails ?? []} locale={{ emptyText: '该员工仍使用旧版汇总填报' }} /> }} /></Card></>}
-    <Card className="panel daily-history-card" title={manager?'团队每日填报历史':'我的每日填报历史'} extra={<Button size="small" loading={historyLoading} onClick={()=>void loadHistory()}>刷新记录</Button>}><Typography.Paragraph type="secondary">每一行对应一天；首次提交晚于数据所属日期标记为迟交，补充重提仍保留首次提交时间。</Typography.Paragraph><Table rowKey="id" loading={historyLoading} dataSource={history} pagination={{pageSize:10}} scroll={{x:1260}} columns={[{title:'数据所属日期',dataIndex:'date',fixed:'left',width:140,render:(value:string)=>dayjs(value).format('YYYY年M月D日')},...(manager?[{title:'成员',dataIndex:'memberName',width:120}]:[]),{title:'账号总数',dataIndex:'accountCount',width:100},{title:'正常账号',dataIndex:'activeAccounts',width:100},{title:'私信次数',dataIndex:'privateMessages',width:110,sorter:(a:DailyReport,b:DailyReport)=>a.privateMessages-b.privateMessages},{title:'内容条数',width:100,render:(_:unknown,record:DailyReport)=>(record.accountDetails??[]).reduce((sum,item)=>sum+Number(item.contentCount??0),0)},{title:'首次提交',dataIndex:'createdAt',width:170,render:(value:string)=>dayjs(value).format('M月D日 HH:mm:ss')},{title:'最后提交',dataIndex:'updatedAt',width:170,render:(value:string)=>dayjs(value).format('M月D日 HH:mm:ss')},{title:'提交时效',width:100,render:(_:unknown,record:DailyReport)=><Tag color={reportTiming(record)==='LATE'?'red':'green'}>{reportTiming(record)==='LATE'?'迟交':'正常'}</Tag>},{title:'核验状态',dataIndex:'status',width:100,render:(value:string)=><Tag color={value==='APPROVED'?'green':value==='NEEDS补充'?'red':'orange'}>{value==='APPROVED'?'已通过':value==='NEEDS补充'?'需补充':'待核验'}</Tag>},{title:'是否闭环',width:100,render:(_:unknown,record:DailyReport)=><Tag color={record.status==='APPROVED'?'green':'orange'}>{record.status==='APPROVED'?'已闭环':'未闭环'}</Tag>},{title:'操作',fixed:'right',width:110,render:(_:unknown,record:DailyReport)=>manager?(record.status==='APPROVED'?<Tag color="green">已完成</Tag>:<Button size="small" onClick={()=>setReviewing(record)}>核验</Button>):record.status==='NEEDS补充'?<Button size="small" danger onClick={()=>{setEditingReport(record);setEntryDate(record.date);window.scrollTo({top:0,behavior:'smooth'});}}>补充重提</Button>:null}]} expandable={{expandedRowRender:(record)=><Table rowKey="id" size="small" pagination={false} columns={accountColumns} dataSource={record.accountDetails??[]}/>}}/></Card>
-    <Modal width={760} title={`核验${reviewing?.memberName ?? ''}的${reviewing?dayjs(reviewing.date).format('M月D日'):''}数据`} open={!!reviewing} onCancel={() => {setReviewing(undefined);setReviewNote('');}} footer={<Space><Button loading={reviewSaving} onClick={() => void review('NEEDS补充')}>退回补充</Button><Button loading={reviewSaving} type="primary" onClick={() => void review('APPROVED')}>通过核验</Button><Button loading={reviewSaving} type="primary" ghost onClick={() => void review('APPROVED',true)}>通过并核验下一位</Button></Space>}><div className="review-modal-summary"><div><span>账号</span><b>{reviewing?.accountCount ?? 0} 个</b></div><div><span>私信</span><b>{reviewing?.privateMessages ?? 0} 次</b></div><div><span>CRM新增</span><b>{reviewing?.crmBound===false?'待绑定 CRM 员工 ID':reviewing?.crmLeads==null?'CRM 待确认':`${reviewing.crmLeads} 人`}</b></div><div><span>获客率</span><b>{reviewing?.crmBound===false?'—':reviewing?.qualityRate==null?'待确认':`${reviewing.qualityRate}%`}</b></div></div>{reviewing?.evidenceNote&&<Typography.Paragraph className="review-evidence-note"><b>组员说明：</b>{reviewing.evidenceNote}</Typography.Paragraph>}{reviewing?.evidenceUrl?<Typography.Paragraph><Button size="small" onClick={()=>void downloadEvidence(reviewing.evidenceUrl!,'日报证明')}>查看组员上传的证明</Button></Typography.Paragraph>:<Typography.Paragraph type="secondary">组员未上传证明</Typography.Paragraph>}<div className="review-modal-accounts"><Typography.Text strong>账号明细</Typography.Text>{reviewing?.accountDetails?.length?<div className="review-account-list">{reviewing.accountDetails.map((account,index)=><article className="review-account-row" key={account.id??`${account.account}-${index}`}><div><b>{account.account}</b><span>{account.platform}</span><a href={account.profileUrl} target="_blank" rel="noreferrer">打开主页</a></div><div><span>私信 <b>{account.privateMessages}</b> 次</span><span>内容 <b>{account.contentCount??'—'}</b> 条</span><Tag color={account.status==='ABNORMAL'?'red':'green'}>{account.status==='ABNORMAL'?'异常':'正常'}</Tag></div></article>)}</div>:<Typography.Text type="secondary">该员工仍使用旧版汇总填报</Typography.Text>}</div><Input.TextArea rows={3} value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="核验说明；退回时请写明需要补充的内容" /></Modal>
-  </div>;
-}
-
 function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [open, setOpen] = useState<"team" | "member">();
   const [resetting, setResetting] = useState<User>();
@@ -2025,32 +1705,6 @@ function OperationsPage() {
     <div className="section-title"><Typography.Title level={3}>操作审计日志</Typography.Title><Typography.Text type="secondary">最近 100 条关键变更</Typography.Text></div><Table rowKey="id" dataSource={status?.auditLogs??[]} pagination={{pageSize:15,hideOnSinglePage:true}} columns={[{title:'时间',dataIndex:'createdAt',width:180,render:(value:string)=>dayjs(value).format('YYYY-MM-DD HH:mm:ss')},{title:'操作人',dataIndex:'actorName',width:120},{title:'操作',dataIndex:'action',render:(value:string)=><Tag color="blue">{actionLabel[value]??value}</Tag>},{title:'对象',dataIndex:'resourceId',render:(value:string|null,row)=><Typography.Text type="secondary">{row.resource}{value?` · ${value}`:''}</Typography.Text>}]} />
   </Spin></div>;
 }
-function FollowUpCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
-  const nav=useNavigate();
-  const [teamId,setTeamId]=useState<string|undefined>(data.user?.role==='MANAGER'?data.user.teamId??undefined:undefined);const [memberId,setMemberId]=useState<string>();const [status,setStatus]=useState<string>();const [dimension,setDimension]=useState<string>();const [reviewing,setReviewing]=useState<FollowUpCenter['rows'][number]>();const [reviewNote,setReviewNote]=useState('');const [reviewSaving,setReviewSaving]=useState(false);
-  const {result,loading,refreshing,error,assessment,load,refresh}=useFollowUpCenter({identity:`${data.user?.id}:${data.user?.role}`,teamId,memberId,status,dimension,refreshToken:data.lastUpdated});
-  const [rules,setRules]=useState<ManagementAlertRule[]>([]);const [managerRanking,setManagerRanking]=useState<ManagerManagementRanking[]>([]);const [rankingRange,setRankingRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(()=>{const end=dayjs().subtract(1,'day');return [end.startOf('month'),end];});const [ruleOpen,setRuleOpen]=useState(false);const [ruleSaving,setRuleSaving]=useState(false);const [ruleScope,setRuleScope]=useState('GLOBAL');const [ruleForm]=Form.useForm();
-  const loadRules=async()=>{if(data.user?.role!=='SUPER_ADMIN')return;const rankingQuery=`startDate=${rankingRange[0].format('YYYY-MM-DD')}&endDate=${rankingRange[1].format('YYYY-MM-DD')}`;const [nextRules,nextRanking]=await Promise.all([api<ManagementAlertRule[]>('/management-alert-rules'),api<ManagerManagementRankingResult>(`/management-follow-ups/manager-ranking?${rankingQuery}`)]);setRules(nextRules);setManagerRanking(nextRanking.rows);};
-  useEffect(()=>{void loadRules();},[data.user?.role,rankingRange[0].valueOf(),rankingRange[1].valueOf(),assessment?.checkedAt]);
-  const review=async(approved:boolean)=>{if(!reviewing)return;if(!approved&&!reviewNote.trim()){message.warning('退回时请填写需要补充的内容');return;}setReviewSaving(true);try{await api(`/management-follow-ups/${reviewing.id}/review`,{method:'PATCH',body:JSON.stringify({approved,reviewNote})});message.success(approved?'跟进目标已验收通过':'已退回组员补充');setReviewing(undefined);setReviewNote('');await load();}finally{setReviewSaving(false);}};
-  const members=data.members.filter((member)=>member.role==='OPERATOR'&&(!teamId||member.teamId===teamId));const label=(value:string)=>value==='ACCOUNT_COUNT'?'账号数量':value==='PRIVATE_MESSAGES'?'私信数量':'话术效果';const unit=(value:string)=>value==='ACCOUNT_COUNT'?'个':value==='PRIVATE_MESSAGES'?'次':'%';
-  const [scopeType,scopeId]=ruleScope.includes(':')?ruleScope.split(':'):['GLOBAL','GLOBAL'];const defaultRules:ManagementAlertRule[]=['ACCOUNT_COUNT','PRIVATE_MESSAGES','SPEECH_QUALITY'].map((value,index)=>({id:`default-${value}`,dimension:value as ManagementAlertRule['dimension'],scopeType:scopeType as ManagementAlertRule['scopeType'],scopeId,benchmarkType:'TEAM_AVERAGE',fixedValue:null,yellowRatio:1,redRatio:.6,minimumSample:index===2?10:0,enabled:true,version:1,updatedBy:'',updatedAt:''}));const shownRules=defaultRules.map(fallback=>rules.find(item=>item.dimension===fallback.dimension&&item.scopeId===scopeId)??fallback);
-  const scopeLabel=scopeType==='GLOBAL'?'全公司默认':scopeType==='BRAND'?(scopeId==='ZHENYAN'?'帧颜大盘':'野美大盘'):`团队 · ${data.teams.find(team=>team.id===scopeId)?.name??scopeId}`;
-  const fillRuleForm=(items=shownRules)=>ruleForm.setFieldsValue({rules:items.map(item=>({...item,scopeType,scopeId,yellowPercent:Math.round(item.yellowRatio*100),redPercent:Math.round(item.redRatio*100)}))});const editRules=()=>{fillRuleForm();setRuleOpen(true);};
-  const saveRules=async()=>{const values=await ruleForm.validateFields();setRuleSaving(true);try{for(const item of values.rules)await api(`/management-alert-rules/${item.dimension}`,{method:'PATCH',body:JSON.stringify({...item,yellowRatio:Number(item.yellowPercent)/100,redRatio:Number(item.redPercent)/100,fixedValue:item.benchmarkType==='FIXED'?Number(item.fixedValue):null})});message.success('预警标准已生效');setRuleOpen(false);await Promise.all([loadRules(),load()]);await refresh();}finally{setRuleSaving(false);}};
-  const metrics=result?.metrics;return <div className="page follow-up-center-page"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>管理跟进中心</Typography.Title><Typography.Paragraph type="secondary">统一追踪黄灯跟进、逾期红灯和达标结果，衡量组长是否及时把异常真正解决。</Typography.Paragraph></div><Space><Button loading={loading} onClick={()=>void load()}>刷新列表</Button><Button loading={refreshing} onClick={()=>void refresh()}>刷新经营判定</Button></Space></Flex>
-    {error&&<Alert type="error" showIcon message={error} action={<Button onClick={()=>void load()}>重试列表</Button>}/>}
-    <Alert type={assessment?.syncStatus==='STALE'?'warning':'info'} showIcon message={refreshing?'正在独立刷新经营判定，已保存的工单可先查看。':assessment?.syncStatus==='STALE'?assessment.warning??'部分经营判定待确认，请重试。':assessment?`经营判定已刷新 · ${dayjs(assessment.checkedAt).format('M月D日 HH:mm:ss')}；工单仍按原达标规则更新。`:'当前展示已保存的跟进状态，尚未完成本次经营判定刷新。'}/>
-    {data.user?.role==='SUPER_ADMIN'&&<Card className="panel alert-rule-summary" title={<Space>异常判定标准<Tag color="blue">{scopeLabel}</Tag></Space>} extra={<Button type="primary" ghost onClick={editRules}>配置预警规则</Button>}><Flex gap={10} wrap="wrap">{shownRules.map(item=><Tag key={item.dimension} color={item.enabled?'purple':'default'}>{label(item.dimension)} · {item.enabled?(item.benchmarkType==='TEAM_AVERAGE'?'团队平均':item.benchmarkType==='BRAND_AVERAGE'?'大盘平均':`固定 ${item.fixedValue}${unit(item.dimension)}`):'已停用'} · 红灯&lt;{Math.round(item.redRatio*100)}%</Tag>)}</Flex><Typography.Paragraph type="secondary" style={{margin:'12px 0 0'}}>账号数量和私信数量直接按所选日期判断；话术效果达到有效样本量后才判定，避免少量数据造成误报。连续异常会从观察升级为黄灯、红灯。</Typography.Paragraph></Card>}
-    <Row gutter={[14,14]} className="follow-up-metrics"><Col xs={12} sm={6}><Card><Statistic title="异常响应率" value={metrics?.responseRate??0} suffix="%"/><Typography.Text type="secondary">已处理 {metrics?.handled??0} / 发现 {metrics?.detected??0}</Typography.Text></Card></Col><Col xs={12} sm={6}><Card><Statistic title="红灯消除率" value={metrics?.redEliminationRate??0} suffix="%"/><Typography.Text type="secondary">系统红灯最终恢复</Typography.Text></Card></Col><Col xs={12} sm={6}><Card><Statistic title="按时解决率" value={metrics?.onTimeResolutionRate??0} suffix="%"/><Typography.Text type="secondary">截止时间前完成目标</Typography.Text></Card></Col><Col xs={12} sm={6}><Card><Statistic title="平均解决时长" value={metrics?.averageResolutionHours??0} suffix="小时"/><Typography.Text type="secondary">从建立工单到达标</Typography.Text></Card></Col></Row>
-    {data.user?.role==='SUPER_ADMIN'&&<Card className="panel" title="组长管理结果排名" extra={<Space><Typography.Text type="secondary">只统计所选时段及当前组长任职期</Typography.Text><DatePicker.RangePicker allowClear={false} value={rankingRange} disabledDate={value=>value.isAfter(dayjs(),'day')} onChange={value=>value?.[0]&&value[1]&&setRankingRange([value[0],value[1]])}/></Space>}><Table rowKey="teamId" dataSource={managerRanking} pagination={false} scroll={{x:1100}} columns={[{title:'排名',width:70,render:(_:unknown,__:unknown,index:number)=>index+1},{title:'团队',dataIndex:'teamName'},{title:'组长',dataIndex:'managerName'},{title:'统计起点',dataIndex:'effectiveStart'},{title:'发现异常',dataIndex:'detected',render:(value:number,row)=><Space>{value}次<Tag color={row.sampleLevel==='SUFFICIENT'?'green':row.sampleLevel==='LIMITED'?'gold':'default'}>{row.sampleLevel==='SUFFICIENT'?'样本充分':row.sampleLevel==='LIMITED'?'样本有限':'样本较少'}</Tag></Space>},{title:'异常响应率',dataIndex:'responseRate',render:(value:number)=><Tag color={value>=90?'green':value>=70?'gold':'red'}>{value}%</Tag>},{title:'红灯消灭率',dataIndex:'redEliminationRate',render:(value:number)=><b>{value}%</b>},{title:'按时解决率',dataIndex:'onTimeResolutionRate',render:(value:number)=>`${value}%`},{title:'平均解决',dataIndex:'averageResolutionHours',render:(value:number)=>`${value}小时`},{title:'未解决红灯',dataIndex:'currentRed',render:(value:number)=><Tag color={value?'red':'green'}>{value}</Tag>}]} /></Card>}
-    <Card className="panel follow-up-filter-card"><Flex gap={12} wrap="wrap">{isAdminRole(data.user?.role)&&<Select allowClear placeholder="全部团队" value={teamId} style={{minWidth:160}} options={data.teams.map((team)=>({value:team.id,label:team.name}))} onChange={(value)=>{setTeamId(value);setMemberId(undefined);}}/>}<Select allowClear placeholder="全部成员" value={memberId} style={{minWidth:160}} options={members.map((member)=>({value:member.id,label:member.name}))} onChange={setMemberId}/><Select allowClear placeholder="全部状态" value={status} style={{minWidth:140}} options={[{value:'YELLOW',label:'黄灯跟进中'},{value:'RED',label:'红灯已逾期'},{value:'GREEN',label:'绿灯已达标'}]} onChange={setStatus}/><Select allowClear placeholder="全部维度" value={dimension} style={{minWidth:140}} options={[{value:'ACCOUNT_COUNT',label:'账号数量'},{value:'PRIVATE_MESSAGES',label:'私信数量'},{value:'SPEECH_QUALITY',label:'话术效果'}]} onChange={setDimension}/></Flex></Card>
-    <Card className="panel" title="跟进记录"><Table rowKey="id" loading={loading} dataSource={result?.rows??[]} pagination={{pageSize:12}} scroll={{x:1450}} columns={[...(data.user?.role==='SUPER_ADMIN'?[{title:'团队',dataIndex:'teamName',width:120,fixed:'left' as const}]:[]),{title:'成员',dataIndex:'memberName',width:110,fixed:'left' as const},{title:'状态',dataIndex:'status',width:100,render:(value:string,item)=><Space direction="vertical" size={2}><Tag color={value==='GREEN'?'green':value==='RED'?'red':'gold'}>{value==='GREEN'?'已达标':value==='RED'?'已逾期':'跟进中'}</Tag>{item.submissionStatus==='PENDING'&&<Tag color="blue">旧流程待验收</Tag>}</Space>},{title:'维度',dataIndex:'dimension',width:110,render:label},{title:'起点 → 目标',width:150,render:(_:unknown,item:FollowUpCenter['rows'][number])=>`${item.baselineValue}${unit(item.dimension)} → ${item.targetValue}${unit(item.dimension)}`},{title:'团队基准',dataIndex:'benchmarkValue',width:110,render:(value:number,item)=>`${value}${unit(item.dimension)}`},{title:'行动任务',width:110,render:(_:unknown,item)=><Tag color={item.tasks.some((task)=>task.status!=='DONE')?'blue':'green'}>{item.tasks.filter((task)=>task.status==='DONE').length}/{item.tasks.length} 完成</Tag>},{title:'跟进说明',dataIndex:'note',width:220,ellipsis:true},{title:'负责人',dataIndex:'managerName',width:110},{title:'建立时间',dataIndex:'createdAt',width:145,render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'截止时间',dataIndex:'dueAt',width:145,render:(value:string,item)=> <Typography.Text type={item.status==='RED'?'danger':undefined}>{dayjs(value).format('M月D日 HH:mm')}</Typography.Text>},{title:'结果',width:150,render:(_:unknown,item)=><span>{item.status==='GREEN'?`用时 ${Math.max(.1,Math.round(dayjs(item.resolvedAt).diff(dayjs(item.createdAt),'minute')/6)/10)} 小时`:item.status==='RED'?`逾期 ${Math.max(1,dayjs().diff(dayjs(item.dueAt),'hour'))} 小时`:'等待经营数据达标'}</span>},{title:'操作',width:150,fixed:'right',render:(_:unknown,item)=>item.submissionStatus==='PENDING'&&data.user?.role==='MANAGER'?<Button type="primary" size="small" onClick={()=>{setReviewing(item);setReviewNote('');}}>处理旧验收</Button>:item.status!=='GREEN'?<Button size="small" onClick={()=>nav(`/tasks?assigneeId=${item.memberId}&followUpId=${item.id}&issue=${encodeURIComponent(label(item.dimension))}&action=${encodeURIComponent(item.note)}`)}>追加任务</Button>:<Tag color="green">已闭环</Tag>}]} expandable={{expandedRowRender:(item)=><div className="follow-up-detail"><Typography.Paragraph><b>改善目标：</b>{item.note}</Typography.Paragraph><Typography.Paragraph type="secondary">行动任务完成只代表动作已执行；经营数据达到目标后，本条跟进才会转绿。</Typography.Paragraph>{item.evidenceUrl&&<Typography.Paragraph><Button size="small" onClick={()=>void downloadEvidence(item.evidenceUrl!,'管理跟进证明')}>查看组长上传的证明</Button></Typography.Paragraph>}{item.tasks.length?<Table size="small" rowKey="id" pagination={false} dataSource={item.tasks} columns={[{title:'行动任务',dataIndex:'title'},{title:'截止时间',dataIndex:'dueAt',render:(value:string)=>dayjs(value).format('M月D日 HH:mm')},{title:'状态',dataIndex:'status',render:(value:string)=><Tag color={value==='DONE'?'green':value==='SUBMITTED'?'blue':'orange'}>{value==='DONE'?'已完成':value==='SUBMITTED'?'待验收':value==='REJECTED'?'已驳回':'待执行'}</Tag>}]} />:<Typography.Text type="secondary">暂无关联任务</Typography.Text>}<Timeline items={[{color:'gold',children:`${dayjs(item.createdAt).format('YYYY年M月D日 HH:mm')} 建立黄灯跟进并生成行动任务`},...(item.redAt?[{color:'red',children:`${dayjs(item.redAt).format('YYYY年M月D日 HH:mm')} 超期转为红灯`}]:[]),...(item.resolvedAt?[{color:'green',children:`${dayjs(item.resolvedAt).format('YYYY年M月D日 HH:mm')} 经营数据达标，跟进闭环`}]:[])]}/></div>}}/></Card>
-    <Modal title={`验收${reviewing?.memberName??''}的完成结果`} open={!!reviewing} onCancel={()=>setReviewing(undefined)} footer={<Space><Button loading={reviewSaving} onClick={()=>void review(false)}>退回补充</Button><Button type="primary" loading={reviewSaving} onClick={()=>void review(true)}>通过并转绿</Button></Space>}><Typography.Paragraph><b>目标：</b>{reviewing&&`${label(reviewing.dimension)} ${reviewing.baselineValue}${unit(reviewing.dimension)} → ${reviewing.targetValue}${unit(reviewing.dimension)}`}</Typography.Paragraph><Typography.Paragraph><b>完成说明：</b>{reviewing?.submissionNote}</Typography.Paragraph>{reviewing?.submissionEvidenceUrl&&<Typography.Paragraph><Button size="small" onClick={()=>void downloadEvidence(reviewing.submissionEvidenceUrl!,'组员完成证明')}>查看组员提交的证明</Button></Typography.Paragraph>}<Input.TextArea rows={4} value={reviewNote} onChange={(event)=>setReviewNote(event.target.value)} placeholder="通过时可填写确认说明；退回时必须填写需要补充的内容"/></Modal>
-    <Modal width={920} title="配置组员异常判定标准" open={ruleOpen} onCancel={()=>setRuleOpen(false)} onOk={()=>void saveRules()} confirmLoading={ruleSaving} okText="保存并立即生效"><Typography.Paragraph type="secondary">先选择规则适用范围，再设置三项标准。团队规则优先于品牌规则，品牌规则优先于全公司默认；没有单独配置时自动继承上一级。</Typography.Paragraph><Form.Item label="规则适用范围" extra={`当前正在配置：${scopeLabel}`}><Select value={ruleScope} style={{width:'100%'}} options={[{value:'GLOBAL',label:'全公司默认'}, {value:'BRAND:ZHENYAN',label:'帧颜大盘'}, {value:'BRAND:YEMEI',label:'野美大盘'},...data.teams.map(team=>({value:`TEAM:${team.id}`,label:`团队 · ${team.name}`}))]} onChange={(value)=>{setRuleScope(value);const nextId=value.includes(':')?value.split(':')[1]:'GLOBAL';const nextType=value.includes(':')?value.split(':')[0]:'GLOBAL';fillRuleForm(defaultRules.map(fallback=>rules.find(item=>item.dimension===fallback.dimension&&item.scopeId===nextId)??{...fallback,scopeType:nextType as ManagementAlertRule['scopeType'],scopeId:nextId}));}}/></Form.Item><Form form={ruleForm} layout="vertical"><Form.List name="rules">{fields=><Space direction="vertical" size={12} style={{width:'100%'}}>{fields.map((field,index)=>{const dimension=shownRules[index].dimension;return <Card size="small" key={field.key} title={label(dimension)}><Form.Item name={[field.name,'dimension']} hidden><Input/></Form.Item><Row gutter={14}><Col span={6}><Form.Item label="对比基准" name={[field.name,'benchmarkType']}><Select options={[{value:'TEAM_AVERAGE',label:'团队平均'},{value:'BRAND_AVERAGE',label:'帧颜/野美大盘平均'},{value:'FIXED',label:'固定标准'}]}/></Form.Item></Col><Col span={4}><Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue(['rules',index,'benchmarkType'])==='FIXED'?<Form.Item label="固定标准" name={[field.name,'fixedValue']} rules={[{required:true}]}><InputNumber min={0} style={{width:'100%'}}/></Form.Item>:<Form.Item label="固定标准"><Input disabled value="不适用"/></Form.Item>}</Form.Item></Col><Col span={4}><Form.Item label="黄灯线" name={[field.name,'yellowPercent']} rules={[{required:true}]}><InputNumber min={1} max={200} addonAfter="%" style={{width:'100%'}}/></Form.Item></Col><Col span={4}><Form.Item label="红灯线" name={[field.name,'redPercent']} rules={[{required:true}]}><InputNumber min={0} max={199} addonAfter="%" style={{width:'100%'}}/></Form.Item></Col><Col span={4}>{dimension==='SPEECH_QUALITY'?<Form.Item label="有效样本量" name={[field.name,'minimumSample']} extra="低于该私信量不判定话术"><InputNumber min={1} addonAfter="次" style={{width:'100%'}}/></Form.Item>:<><Form.Item name={[field.name,'minimumSample']} hidden><InputNumber/></Form.Item><Form.Item label="判定方式"><Input disabled value="按当日数据直接判断"/></Form.Item></>}</Col><Col span={2}><Form.Item label="启用" name={[field.name,'enabled']} valuePropName="checked"><Switch/></Form.Item></Col></Row></Card>})}</Space>}</Form.List></Form></Modal>
-  </div>;
-}
-
 type DataCenterResult={brand:BrandKey;startDate:string;endDate:string;teamId:string|null;userId:string|null;summary:Summary;rows:Array<{id:string;name:string;kind:'TEAM'|'MEMBER';memberCount:number;syncStatus:Summary['syncStatus'];warning?:string;syncedAt:string;total_customers?:number;valid_leads?:number;dispatch_customers?:number;new_customer_dispatch_customers?:number;first_dispatch_customers?:number;dispatch_organizations?:number;deal_customers?:number;deal_organizations?:number;gmv?:number;valid_rate?:number;dispatch_rate?:number}>};
 type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;goals:{gmv:number;validLeads:number};monthData:{gmv:number|null;validLeads:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;gmv:number;dealCustomers:number}};
 type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null}};
@@ -2131,17 +1785,6 @@ function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {
       </Card>
     </div>
   );
-}
-
-type NotificationItem={id:string;kind:'LEAVE_REQUEST'|'MANAGEMENT_FOLLOW_UP'|'FOLLOW_UP_SUBMISSION';createdAt:string;pending:boolean;title:string;detail:string;status:string;leaveRequestId?:string;memberName?:string;followUpId?:string;actionPath?:string};
-function NotificationCenter({user,onChanged}:{user:User;onChanged:()=>Promise<void>}) {
-  const nav=useNavigate();const [open,setOpen]=useState(false);const [items,setItems]=useState<NotificationItem[]>([]);const [loading,setLoading]=useState(false);const [processingId,setProcessingId]=useState<string>();const canReview=isAdminRole(user.role);const pendingCount=items.filter(item=>item.pending).length;
-  const load=async()=>{setLoading(true);try{setItems((await api<{items:NotificationItem[]}>('/notifications')).items);}catch{setItems([]);}finally{setLoading(false);}};
-  useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),60_000);return()=>window.clearInterval(timer);},[user.id]);
-  const review=async(item:NotificationItem,decision:'APPROVE'|'REJECT')=>{if(!item.leaveRequestId)return;setProcessingId(item.id);try{await api(`/admin/leave-requests/${item.leaveRequestId}`,{method:'PATCH',body:JSON.stringify({decision})});message.success(decision==='APPROVE'?`${item.memberName??'成员'} 已确认离职`:'已驳回离职申请');await Promise.all([load(),onChanged()]);}catch{message.error('审批未完成，请稍后重试');}finally{setProcessingId(undefined);}};
-  const label=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'离职审批':item.kind==='FOLLOW_UP_SUBMISSION'?'跟进验收':'管理跟进';
-  const color=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'orange':item.status==='RED'?'red':item.kind==='FOLLOW_UP_SUBMISSION'?'blue':'purple';
-  return <><Badge dot={pendingCount>0} offset={[-2,4]}><Button type="text" className="notification-entry" aria-label="打开通知中心" title={pendingCount?`有 ${pendingCount} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/></Badge><Drawer className="notification-drawer" title={<Space size={10}><MailOutlined/><span>通知中心</span>{pendingCount>0&&<Tag color="red">{pendingCount} 条待处理</Tag>}</Space>} placement="right" width={440} open={open} onClose={()=>setOpen(false)}><Typography.Paragraph type="secondary">管理跟进、跟进验收和离职审批都会在这里提醒；未完成的跟进会保留红点，直到达标闭环。</Typography.Paragraph><Spin spinning={loading}>{items.length?<Space direction="vertical" size={12} style={{width:'100%'}}>{items.map(item=><Card className="notification-card" size="small" key={item.id} title={<Space><Tag color={color(item)}>{label(item)}</Tag><b>{item.title}</b></Space>} extra={<Tag color={item.status==='RED'?'red':item.pending?'orange':'green'}>{item.status==='RED'?'已逾期':item.pending?'待处理':'已完成'}</Tag>}><Typography.Paragraph style={{marginBottom:8}}>{item.detail}</Typography.Paragraph><Typography.Text type="secondary">{dayjs(item.createdAt).format('M月D日 HH:mm')}</Typography.Text>{item.kind==='LEAVE_REQUEST'&&canReview&&item.pending?<Flex justify="end" gap={8} style={{marginTop:14}}><Button size="small" loading={processingId===item.id} onClick={()=>void review(item,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={processingId===item.id} onClick={()=>void review(item,'APPROVE')}>批准离职</Button></Flex>:item.actionPath&&<Flex justify="end" style={{marginTop:14}}><Button size="small" type="primary" onClick={()=>{setOpen(false);nav(item.actionPath!);}}>查看并执行</Button></Flex>}</Card>)}</Space>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知"><Typography.Text type="secondary">新的管理跟进和审批事项会显示在这里。</Typography.Text></Empty>}</Spin></Drawer></>;
 }
 
 export default function App() {
