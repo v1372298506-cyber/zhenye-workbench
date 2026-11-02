@@ -91,6 +91,14 @@ describe('data center scoped weekly and sales views',()=>{
   await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary');
   expect((api as any).crm.facts.mock.calls[1][1][0]).toMatchObject({brand:'ZHENYAN',crmEmployeeIds:[],bindingRequired:false});
  });
+ it('member contributions request only sales facts and keep unavailable member values null',async()=>{
+  const api=controller();(api as any).crm.summaries=vi.fn();
+  (api as any).crm.facts=vi.fn(async(profile:string,scopes:any[])=>{expect(profile).toBe('sales_core');return scopes.map((scope,index)=>({...summary,syncStatus:index%2?'STALE':'SUCCESS',warning:index%2?'unavailable':undefined,values:index%2?{}:{gmv:30,deal_orders:1,deal_customers:1}}));});
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','members') as any;
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+  const bound=result.members.find((member:any)=>member.id==='operator');expect(bound.current).toEqual({gmv:30,deal_orders:1,deal_customers:1});expect(bound.previous).toBeNull();expect(bound.previousStatus).toBe('UNAVAILABLE');
+  expect((api as any).crm.facts.mock.calls[0][1].every((scope:any)=>scope.brand==='ZHENYAN'&&scope.bindingRequired&&(!scope.crmEmployeeIds.length||scope.crmEmployeeIds[0]==='123'))).toBe(true);
+ });
  it('does not broaden an unbound member into team or brand sales data',async()=>{
   state.store.members.find((member:any)=>member.id==='operator').crmEmployeeId=null;
   const api=controller();(api as any).crm.summary=vi.fn(async()=>({...summary,syncStatus:'STALE',warning:'待绑定',values:{}}));

@@ -495,7 +495,7 @@ class SearchQueries(DirectQueries):
         request_state = {}
         pages = 0
         for _,group in sorted(groups.items()):
-            source = SearchSource(self,scopes,max(0,deadline-time.monotonic()),max(0,200-pages),history_only=operation == "historical_summary",include_details=operation in {"deep_dive","recent_deals","distribution_only"},request_state=request_state)
+            source = SearchSource(self,scopes,max(0,deadline-time.monotonic()),max(0,200-pages),history_only=operation == "historical_summary",include_details=operation in {"deep_dive","sales_analysis","recent_deals","distribution_only"},request_state=request_state)
             source.skip_dispatch_rate = operation == "summary_core_compat"
             source.dispatch_only = operation in {"dispatch_projects", "distribution_only"}
             if source.dispatch_only:
@@ -538,6 +538,8 @@ class SearchQueries(DirectQueries):
                         value = source.lead_summary(channels, scope["date_from"], scope["date_to"])
                     elif operation == "deep_dive":
                         value = metrics.deep_dive(*args)
+                    elif operation == "sales_analysis":
+                        value = metrics.deep_dive(*args, include_organizations=False)
                     elif operation == "dispatch_projects":
                         value = metrics.deep_dive(*args, dispatch_only=True)
                     elif operation == "distribution_only":
@@ -861,6 +863,12 @@ class SearchQueries(DirectQueries):
         if profile not in FACT_PROFILES or not 1 <= len(scopes) <= 100:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_BATCH")
         return self._operation(profile, scopes)
+
+    def sales_analysis(self, start: str, end: str, brand: str, employee_ids: list[str]):
+        result = self._operation("sales_analysis", [self.scope(start, end, brand, employee_ids)])[0]
+        if "error" in result:
+            raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
+        return result["rows"][0]
 
     def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str]):
         result = self._operation("deep_dive", [self.scope(start, end, brand, employee_ids)])[0]

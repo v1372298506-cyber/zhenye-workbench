@@ -111,6 +111,7 @@ class DeepDiveQuery(BaseModel):
     date_to: Optional[str] = None
     brand: str = "ZHENYAN"
     crm_employee_ids: list[str] = []
+    include_organizations: bool = True
 
 
 class RecentDealsQuery(BaseModel):
@@ -470,7 +471,7 @@ class Metrics:
                 "new_customer_dispatch_customers": sum(in_range(customers[identity].get("create_time"), start, end) for identity in selected),
                 "dispatch_projects": [{"name": name, "dispatch_customers": count, "share": round(count / total * 100, 2) if total else 0} for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]}
 
-    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False) -> dict[str, Any]:
+    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False, include_organizations: bool = True) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
@@ -541,7 +542,7 @@ class Metrics:
         deal_projects = [{"name": row["name"], "deal_orders": len(row["deal_orders"]), "deal_customers": len(row["deal_customers"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in deal_summary.values()]
         deal_projects.sort(key=lambda row: (-row["deal_orders"], row["name"]))
         organization_summary: dict[str, dict[str, Any]] = {}
-        for source_name, rows in (("dispatch", dispatches), ("deal", valid_deals)):
+        for source_name, rows in ((("dispatch", dispatches), ("deal", valid_deals)) if include_organizations else ()):
             for row in rows:
                 organization_id = row.get("org_id")
                 if organization_id is None:
@@ -914,8 +915,11 @@ def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
         if direct_queries_enabled():
-            return direct_queries().deep_dive(start, end, body.brand, body.crm_employee_ids)
-        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
+            reader = direct_queries()
+            if not body.include_organizations and isinstance(reader, SearchQueries):
+                return reader.sales_analysis(start, end, body.brand, body.crm_employee_ids)
+            return reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
+        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, include_organizations=body.include_organizations)
     except Exception as error:
         raise to_http(error)
 

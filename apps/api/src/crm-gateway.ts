@@ -398,6 +398,10 @@ export class CrmGatewayClient {
     return this.readDeepDive(scope);
   }
 
+  async salesAnalysis(scope: GatewayScope): Promise<DeepDive> {
+    return this.readDeepDive(scope,false,false);
+  }
+
   async dispatchProjects(scope:GatewayScope):Promise<DispatchProjectSummary> {
     return this.readDeepDive(scope,true);
   }
@@ -418,16 +422,17 @@ export class CrmGatewayClient {
   }
 
   private readDeepDive(scope:GatewayScope):Promise<DeepDive>;
+  private readDeepDive(scope:GatewayScope,dispatchOnly:false,includeOrganizations:false):Promise<DeepDive>;
   private readDeepDive(scope:GatewayScope,dispatchOnly:true):Promise<DispatchProjectSummary>;
-  private async readDeepDive(scope:GatewayScope,dispatchOnly=false):Promise<DeepDive|DispatchProjectSummary> {
+  private async readDeepDive(scope:GatewayScope,dispatchOnly=false,includeOrganizations=true):Promise<DeepDive|DispatchProjectSummary> {
     const empty={deal_orders:0,deal_customers:0,deal_organizations:0,dispatch_organizations:0,gmv:0,average_order_value:0,new_customer_dispatch_customers:0,dispatch_projects:[],deal_projects:[],organization_types:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     // 项目归因与历史派单价值需要扫描较长周期；不要被首页摘要的短超时提前中断。
-    const operation=dispatchOnly?'dispatch-projects':'deep-dive',key=`${operation}:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
+    const operation=dispatchOnly?'dispatch-projects':'deep-dive',key=`${includeOrganizations?operation:'sales-analysis'}:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
     try{
       const value=await this.cached(key,ttl,async()=>{
-        const response=await retryGatewayRead(()=>gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/${operation}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
+        const response=await retryGatewayRead(()=>gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/${operation}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[],...(!includeOrganizations?{include_organizations:false}:{})}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
         const payload=await response.json() as DeepDive;
         if(!dispatchOnly)return payload;
         const number=(value:unknown,integer=false)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&(!integer||Number.isInteger(value));

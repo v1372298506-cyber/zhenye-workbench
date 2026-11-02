@@ -1027,7 +1027,7 @@ export class ApiController {
       }
       if(section==='current'||section==='previous'){
         const start=section==='current'?startDate:period.previousStart,end=section==='current'?endDate:period.previousEnd;
-        const raw=await this.crm.deepDive({...scope,startDate:start,endDate:end,crmEmployeeIds:scopeIds});
+        const raw=await this.crm.salesAnalysis({...scope,startDate:start,endDate:end,crmEmployeeIds:scopeIds});
         if(raw.warning)return {error:'CRM_QUERY_FAILED'};
         const value={...raw,dispatch_projects:groupDeepDiveDispatchProjects(raw.dispatch_projects)};
         return {section,teamId,brand,...period,[section]:value,syncStatus:'SUCCESS',syncedAt:raw.syncedAt,cacheValidUntil:raw.cacheValidUntil,cacheTtlSeconds:raw.cacheTtlSeconds,updatedAt:new Date().toISOString()};
@@ -1037,8 +1037,8 @@ export class ApiController {
         // together so the sales board waits for the slower query once instead
         // of adding both long query times serially.
         const [currentRaw,previousRaw]=await Promise.all([
-          this.crm.deepDive({...scope,startDate,endDate,crmEmployeeIds:scopeIds}),
-          this.crm.deepDive({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:scopeIds}),
+          this.crm.salesAnalysis({...scope,startDate,endDate,crmEmployeeIds:scopeIds}),
+          this.crm.salesAnalysis({...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:scopeIds}),
         ]);
         if(currentRaw.warning||previousRaw.warning)return {error:'CRM_QUERY_FAILED'};
         const current={...currentRaw,dispatch_projects:groupDeepDiveDispatchProjects(currentRaw.dispatch_projects)};
@@ -1046,11 +1046,12 @@ export class ApiController {
         return {teamId,brand,...period,current,previous,syncStatus:'SUCCESS',syncedAt:currentRaw.syncedAt,cacheValidUntil:currentRaw.cacheValidUntil,cacheTtlSeconds:currentRaw.cacheTtlSeconds,updatedAt:new Date().toISOString()};
       }
       // Still lazy, but all member/current/previous scopes share one batch.
-      const queried=await this.crm.summaries(members.flatMap(member=>[{...scope,startDate,endDate,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},{...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true}]));
+      const queried=await this.crm.facts('sales_core',members.flatMap(member=>[{...scope,startDate,endDate,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true},{...scope,startDate:period.previousStart,endDate:period.previousEnd,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true}]));
       const contributions=members.map((member,index)=>{
         if(!member.crmEmployeeId)return {id:member.id,name:member.name,role:member.role,status:'UNBOUND',current:null,previous:null};
         const now=queried[index*2],before=queried[index*2+1];
-        return {id:member.id,name:member.name,role:member.role,status:now.syncStatus==='SUCCESS'&&!now.warning?'SUCCESS':'UNAVAILABLE',previousStatus:before.syncStatus==='SUCCESS'&&!before.warning?'SUCCESS':'UNAVAILABLE',current:now.values,previous:before.values};
+        const nowReady=factsReady([now],['gmv','deal_orders','deal_customers']),beforeReady=factsReady([before],['gmv','deal_orders','deal_customers']);
+        return {id:member.id,name:member.name,role:member.role,status:nowReady?'SUCCESS':'UNAVAILABLE',previousStatus:beforeReady?'SUCCESS':'UNAVAILABLE',current:nowReady?now.values:null,previous:beforeReady?before.values:null};
       });
       return {members:contributions};
     }catch{return {error:'CRM_QUERY_FAILED'};}

@@ -273,6 +273,24 @@ class SearchQueryTest(unittest.TestCase):
         self.assertEqual({project["name"] for project in row["dispatch_projects"]}, {"A", "B"})
         self.assertEqual(row["gmv"], .3)
 
+    def test_sales_analysis_preserves_projects_and_cycles_without_organization_reads(self):
+        provider = Provider()
+        full = self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertTrue(any(path.endswith("organizations/search") for _, path, _ in provider.calls))
+        provider = Provider()
+        provider.fail_kind = "organizations"
+        lite = self.query(provider).sales_analysis("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual({key: value for key, value in full.items() if key != "organization_types"}, {key: value for key, value in lite.items() if key != "organization_types"})
+        self.assertFalse(any("organizations/" in path or "organization-types/" in path for _, path, _ in provider.calls))
+        self.assertEqual(lite["organization_types"], [])
+
+    def test_sales_analysis_route_respects_optional_organization_flag(self):
+        provider = Provider()
+        with patch.object(app, "authorize"), patch.object(app, "direct_queries_enabled", return_value=True), patch.object(app, "direct_queries", return_value=self.query(provider)):
+            result = app.deep_dive(app.DeepDiveQuery(date="2026-10-13", crm_employee_ids=["1"], include_organizations=False))
+        self.assertEqual(result["gmv"], .3)
+        self.assertFalse(any("organizations/" in path or "organization-types/" in path for _, path, _ in provider.calls))
+
     def test_cross_year_period_is_not_split_by_the_removed_thirty_day_limit(self):
         provider = Provider()
         scope = SearchQueries.scope("2023-07-01", "2026-10-13", "ZHENYAN", ["1"])
