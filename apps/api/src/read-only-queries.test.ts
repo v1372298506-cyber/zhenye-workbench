@@ -3,6 +3,7 @@ const state=vi.hoisted(()=>({store:{} as any}));
 vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}}));
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 import {ApiController} from './main';
+import {crmPriority} from './crm-priority';
 const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
@@ -21,6 +22,26 @@ describe('production GET write separation',()=>{
   const api=controller(),result=await api.effectiveness('manager','2026-10','2026-10-27') as any;
   expect(result.snapshotSaved).toBe(false);expect(result.teams).toHaveLength(1);expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
   const snapshot=await api.effectivenessSnapshot('test-internal-only') as any;expect(snapshot.snapshotSaved).toBe(true);expect(state.store.upsertEffectivenessSnapshots).toHaveBeenCalledTimes(1);
+ });
+ it('runs scheduled snapshot reads as background work',async()=>{
+  const api=controller(),priorities:string[]=[];
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>{priorities.push(crmPriority());return scopes.map(()=>structuredClone(summary));});
+  expect((await api.effectivenessSnapshot('test-internal-only') as any).snapshotSaved).toBe(true);expect(priorities).toEqual(['background']);
+ });
+ it('does not query an inverted month-to-yesterday range on the first day',async()=>{
+  vi.setSystemTime(new Date('2026-11-01T10:00:00+08:00'));const api=controller();
+  const result=await api.effectivenessSnapshot('test-internal-only') as any;
+  expect(result.error).toBe('CRM_DATA_UNAVAILABLE');expect(result.message).toContain('尚无完整自然日');
+  expect((api as any).crm.facts).not.toHaveBeenCalled();expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
+ });
+ it('saves only complete teams in a background snapshot while retaining the incomplete state',async()=>{
+  state.store.teams.push({id:'bad-team',brand:'YEMEI',name:'Other team'});
+  state.store.members.push({id:'bad-operator',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'bad-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00',joinedAtSource:'CRM'});
+  const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(scope=>scope.crmEmployeeIds.includes('456')?{...summary,syncStatus:'STALE',values:{},warning:'not available'}:structuredClone(summary)));
+  const result=await api.effectivenessSnapshot('test-internal-only') as any;
+  expect(result.snapshotSaved).toBe(false);expect(result.snapshotPartialSaved).toBe(true);expect(result.incompleteTeamCount).toBe(1);
+  const snapshots=state.store.upsertEffectivenessSnapshots.mock.calls[0][0];expect(snapshots.length).toBeGreaterThan(0);expect(snapshots.every((item:any)=>item.teamId==='team')).toBe(true);
+  expect(await api.effectiveness('admin','2026-10','2026-10-27')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});
  });
  it('computes a manager preview without writes, while explicit refresh preserves automatic approval and alert recording',async()=>{
   const api=controller(),result=await api.managerDashboard('manager','2026-10-26') as any;

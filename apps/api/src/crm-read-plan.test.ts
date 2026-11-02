@@ -83,6 +83,6 @@ describe('scoped CRM read plans',()=>{
     }
     const effect=source.split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
     expect(effect.match(/this\.crm\.facts\('performance'/g)).toHaveLength(1);
-    expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(plannedTeams'));
+    expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(readyTeams'));
   });
 });
