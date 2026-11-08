@@ -189,13 +189,11 @@ class AnalyticsQueries:
         finally:
             self._capability_lock.release()
 
-    def _meta(self, meta, requested, resolved_count):
-        if (not isinstance(meta, dict) or meta.get("contract_version") != CONTRACT
-                or meta.get("basis_group") != "channel_current"
-                or meta.get("channel_basis") != "customer_current"
-                or meta.get("consistency") != "source_snapshot"):
-            raise invalid()
-        window(meta.get("effective_period"), requested["period"])
+    def _meta(self, meta, requested, resolved_count, batch=False, effective=None):
+        if not isinstance(meta,dict):raise invalid()
+        expected={'contract_version':CONTRACT,'basis_group':'channel_current','channel_basis':'customer_current','consistency':'source_snapshot'}
+        if any((not batch or key in meta) and meta.get(key)!=value for key,value in expected.items()):raise invalid()
+        window(effective if batch else meta.get("effective_period"),requested['period'])
         if meta.get("resolved_channel_count") != str(resolved_count):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
         if requested.get('filters',{}).get('employee_ids') and self.employee_filters:
@@ -219,7 +217,7 @@ class AnalyticsQueries:
         if not isinstance(response, dict):
             raise invalid()
         if not batch or response.get("meta") is not None:
-            self._meta(response.get("meta"), requested, count)
+            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
         rows, paging = response.get("rows"), response.get("paging")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(paging, dict) or "next_page_token" not in paging or paging["next_page_token"] is not None or type(paging.get("row_count")) is not int or paging["row_count"] != 1:
             raise invalid()
@@ -237,7 +235,7 @@ class AnalyticsQueries:
         if not batch or response.get("meta") is not None:
             # This counts the explicit OUTER channel scope, not the sum or
             # union of individual employee rows. The rows may overlap.
-            self._meta(response.get("meta"), requested, count)
+            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
         effective = response.get("effective_period") if batch else response.get("meta", {}).get("effective_period")
         window(effective, requested["period"])
         rows, paging = response.get("rows"), response.get("paging")
@@ -338,7 +336,7 @@ class AnalyticsQueries:
         body = dict(requested)
         while True:
             response = self.statistics._request(PREFIX + "/query", body, deadline)
-            self._meta(response.get("meta"), requested, count)
+            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
             meta = response["meta"]
             stamp = tuple(meta.get(k) for k in ("effective_period", "scope_fingerprint", "credential_channel_count"))
             if first_meta is not None and stamp != first_meta:

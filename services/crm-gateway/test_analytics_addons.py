@@ -11,6 +11,11 @@ class AddonProvider(AnalyticsProvider):
         super().__init__();self.catalog_metrics.update(S01);self.catalog_metrics.update(DISPATCH+DEAL)
     def request(self,method,path,payload):
         response=super().request(method,path,payload)
+        if path.endswith('/query/batch'):
+            by_key={i['key']:i['query'] for i in payload['queries']}
+            for item in response['results']:
+                full=self.response(by_key[item['key']])['meta']
+                item['meta']={k:v for k,v in full.items() if k not in {'contract_version','channel_basis','effective_period'}}
         if path.endswith('/catalog'):
             for row in response['metrics']:row['supported_filters']=['employee_ids']
         return response
@@ -43,6 +48,11 @@ class AddonsTest(unittest.TestCase):
         v=r.summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
         self.assertIsNone(v['first_dispatch_customers']);self.assertEqual(v['arrival_customers'],1)
         self.assertGreater(v['total_customers'],0)
+    def test_real_v29_batch_metadata_uses_item_window_without_inventing_fields(self):
+        p=AddonProvider();r=SearchQueries(p,analytics_enabled=True);r.analytics.available(time.monotonic()+10)
+        b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},list(S01)+['total_customers'],['1'])
+        values=summary(r.analytics,[(b,1),(b,1)],time.monotonic()+10)
+        self.assertEqual([v['arrival_customers'] for v in values],[1,1])
     def test_employee_limit_and_scope_mismatch(self):
         b=employee_query('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},['total_customers'],[str(i) for i in range(1,201)])
         self.assertEqual(len(b['filters']['employee_ids']),200)

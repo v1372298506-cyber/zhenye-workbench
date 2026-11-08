@@ -28,10 +28,10 @@ def optional(item, amount=False):
 
 def summary(analytics, plans, deadline):
     def parse(response, body, count, batch=False):
-        analytics._meta(response.get('meta'),body,count)
+        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'))
         rows=response.get('rows');paging=response.get('paging',{})
         if not isinstance(rows,list) or len(rows)!=1 or rows[0].get('dimensions')!={} or paging.get('next_page_token') is not None or paging.get('row_count')!=1:raise invalid()
-        row=rows[0];row_window(row,body,response['meta'].get('effective_period'))
+        row=rows[0];row_window(row,body,response.get('effective_period') if batch else response['meta'].get('effective_period'))
         values={S01[key]:optional(row.get('metrics',{}).get(key)) for key in body['metrics'] if key in S01}
         # The denominator and current-state numerator must originate in one SELECT.
         if 'filed_wechat_passed_customers' in body['metrics']:
