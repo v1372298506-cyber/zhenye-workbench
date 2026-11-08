@@ -60,6 +60,17 @@ class AddonsTest(unittest.TestCase):
         b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},list(S01)+['total_customers'],['1'])
         p.transform=lambda response,body:{**response,'meta':{**response['meta'],'employee_scope':{'requested_employees':'2','basis':'employee_current_channels','dedup':'channel_union'}}}
         self.assertIn('error',summary(r.analytics,[(b,1)],time.monotonic()+10)[0])
+    def test_actual_project_reconciliation_including_no_rows_and_negative_difference(self):
+        p=AnalyticsProvider();r=SearchQueries(p,analytics_enabled=True)
+        b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},DEAL,dimension='deal_project')
+        env=p.response({**b,'metrics':['total_customers'],'dimensions':[]})
+        env['rows']=[];env['paging']={'next_page_token':None,'row_count':0}
+        env['reconciliation']={'scope':'full_candidate_deals','deal_customers':metric(0),'deal_orders':metric(0),'main_amount':metric(0,True),'item_amount':metric(1,True),'amount_difference':{'status':'ok','value':'-1.00','reason':None},'mismatched_orders':metric(1)}
+        with patch.object(r.statistics,'_request',return_value=env):
+            rows,rec=projects(r.analytics,b,1,time.monotonic()+10)
+            self.assertEqual(rows,[]);self.assertEqual(rec['amount_difference'],-1)
+        env['reconciliation']['amount_difference']['value']='0.00'
+        with patch.object(r.statistics,'_request',return_value=env),self.assertRaises(OpenPlatformError):projects(r.analytics,b,1,time.monotonic()+10)
     def test_project_cycle_uses_linked_order_basis_and_reconciliation(self):
         p=AnalyticsProvider();r=SearchQueries(p,analytics_enabled=True)
         b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},DISPATCH,dimension='dispatch_project')

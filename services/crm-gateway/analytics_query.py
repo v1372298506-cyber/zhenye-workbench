@@ -336,7 +336,7 @@ class AnalyticsQueries:
         body = dict(requested)
         while True:
             response = self.statistics._request(PREFIX + "/query", body, deadline)
-            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
+            self._meta(response.get("meta"), requested, count)
             meta = response["meta"]
             stamp = tuple(meta.get(k) for k in ("effective_period", "scope_fingerprint", "credential_channel_count"))
             if first_meta is not None and stamp != first_meta:

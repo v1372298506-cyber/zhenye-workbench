@@ -62,7 +62,17 @@ def projects(analytics, body, count, deadline):
             rec=response.get('reconciliation')
             if not isinstance(rec,dict) or rec.get('scope')!='full_candidate_deals':raise invalid()
             if reconciliation is not None and rec!=reconciliation:raise invalid()
-            reconciliation=rec
+            parsed={'scope':'full_candidate_deals'}
+            for key in ['deal_customers','deal_orders','main_amount','item_amount','mismatched_orders']:
+                parsed[key]=scalar(rec.get(key),key.endswith('amount'))
+            difference=rec.get('amount_difference',{})
+            raw=difference.get('value')
+            if difference.get('status')!='ok' or difference.get('reason') is not None or not isinstance(raw,str):raise invalid()
+            try:delta=Decimal(raw)
+            except Exception:raise invalid()
+            if not delta.is_finite() or delta!=Decimal(str(parsed['main_amount']))-Decimal(str(parsed['item_amount'])):raise invalid()
+            parsed['amount_difference']=float(delta)
+            reconciliation=rec;safe_reconciliation=parsed
         for row in page:
             row_window(row,requested,meta.get('effective_period'))
             obj=row.get('dimensions',{}).get(dimension)
