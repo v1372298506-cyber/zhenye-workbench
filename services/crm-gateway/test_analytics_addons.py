@@ -1,0 +1,64 @@
+import copy,time,unittest
+from unittest.mock import patch
+from analytics_query import AnalyticsQueries,employee_query
+from analytics_addons import request,summary,projects,S01,DISPATCH,DEAL
+from test_analytics_query import AnalyticsProvider,metric
+from search_query import SearchQueries
+from open_platform import OpenPlatformError
+
+class AddonProvider(AnalyticsProvider):
+    def __init__(self):
+        super().__init__();self.catalog_metrics.update(S01);self.catalog_metrics.update(DISPATCH+DEAL)
+    def request(self,method,path,payload):
+        response=super().request(method,path,payload)
+        if path.endswith('/catalog'):
+            for row in response['metrics']:row['supported_filters']=['employee_ids']
+        return response
+    def response(self,body):
+        if not set(body['metrics'])&set(S01):return super().response(body)
+        base=super().response({**body,'metrics':['total_customers']})
+        base['rows'][0]['metrics'].update({key:metric(1) for key in body['metrics'] if key in S01})
+        base['meta']['current_state_metrics']=['filed_wechat_passed_customers']
+        if body['filters'].get('employee_ids'):base['meta']['employee_scope']={'requested_employees':str(len(body['filters']['employee_ids'])),'basis':'employee_current_channels','dedup':'channel_union'}
+        return base
+
+class AddonsTest(unittest.TestCase):
+    def test_native_rate_and_funnel_do_not_scan_business_records(self):
+        p=AddonProvider();r=SearchQueries(p,analytics_enabled=True)
+        with patch('dispatch_rate.rate_facts',side_effect=AssertionError('raw rate scan')):
+            value=r.summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(value['first_dispatch_customers'],1)
+        self.assertEqual(value['arrival_customers'],1)
+        self.assertEqual(value['wechat_passed_customers'],1)
+        body=next(body for _,path,body in p.calls if path.endswith('/query') and 'first_dispatched_customers' in body.get('metrics',[]))
+        self.assertEqual(body['filters']['employee_ids'],['1'])
+        self.assertIn('total_customers',body['metrics'])
+        self.assertFalse(any('/dispatches/' in path or '/customers/' in path for _,path,_ in p.calls))
+    def test_independent_unknown_metric_preserves_confirmed_counts(self):
+        p=AddonProvider();r=SearchQueries(p,analytics_enabled=True)
+        def alter(response,body):
+            if 'first_dispatched_customers' in body.get('metrics',[]):response['rows'][0]['metrics']['first_dispatched_customers']={'status':'unavailable','value':None,'reason':'source_not_ready'}
+            return response
+        p.transform=alter
+        v=r.summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertIsNone(v['first_dispatch_customers']);self.assertEqual(v['arrival_customers'],1)
+        self.assertGreater(v['total_customers'],0)
+    def test_employee_limit_and_scope_mismatch(self):
+        b=employee_query('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},['total_customers'],[str(i) for i in range(1,201)])
+        self.assertEqual(len(b['filters']['employee_ids']),200)
+        p=AddonProvider();r=SearchQueries(p,analytics_enabled=True);r.analytics.available(time.monotonic()+10)
+        b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},list(S01)+['total_customers'],['1'])
+        p.transform=lambda response,body:{**response,'meta':{**response['meta'],'employee_scope':{'requested_employees':'2','basis':'employee_current_channels','dedup':'channel_union'}}}
+        self.assertIn('error',summary(r.analytics,[(b,1)],time.monotonic()+10)[0])
+    def test_project_cycle_uses_linked_order_basis_and_reconciliation(self):
+        p=AnalyticsProvider();r=SearchQueries(p,analytics_enabled=True)
+        b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},DISPATCH,dimension='dispatch_project')
+        env=p.response({**b,'metrics':['total_customers'],'dimensions':[]});env['paging']={'next_page_token':None,'row_count':1}
+        env['rows']=[{'dimensions':{'dispatch_project':{'tenant_id':'1','project_id':'20','project_name':'项目','unmarked':False}},'metrics':{'dispatched_customers':metric(2),'dispatch_cohort_deal_customers':metric(1),'dispatch_cohort_deal_gmv':metric(200,True),'dispatch_cohort_cycle_avg_days':metric(7,True),'dispatch_cohort_cycle_samples':metric(1)},'cycle_diagnostics':{'candidate_orders':metric(2),'excluded_orders':metric(1),'start_basis':'order_linked_dispatch','end_field':'deal.deal_date','precision':'calendar_day'}}]
+        with patch.object(r.statistics,'_request',return_value=env):
+            rows,_=projects(r.analytics,b,1,time.monotonic()+10)
+            self.assertEqual(rows[0]['cycle_days'],7);self.assertEqual(rows[0]['deal_orders'],2)
+        env['rows'][0]['cycle_diagnostics']['candidate_orders']=metric(3)
+        with patch.object(r.statistics,'_request',return_value=env),self.assertRaises(OpenPlatformError):projects(r.analytics,b,1,time.monotonic()+10)
+
+if __name__=='__main__':unittest.main()

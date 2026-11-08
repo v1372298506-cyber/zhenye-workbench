@@ -1,4 +1,4 @@
-import { dispatchRateFacts } from './dispatch-rate';
+import { dispatchRateFacts, funnelFacts } from './dispatch-rate';
 import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 import { crmPriority } from './crm-priority';
@@ -253,7 +253,7 @@ export class CrmGatewayClient {
           new_customer_dispatch_customers: toNumber(row.new_customer_dispatch_customers),
           dispatch_organizations: toNumber(row.dispatch_organizations),
           valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
-          ...dispatchRateFacts(row),
+          ...dispatchRateFacts(row),...funnelFacts(row),
           deal_customers: toNumber(row.deal_customers),
           deal_organizations: toNumber(row.deal_organizations),
           ...(row.deal_orders !== undefined ? {deal_orders:toNumber(row.deal_orders)} : {}),
@@ -352,7 +352,7 @@ export class CrmGatewayClient {
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
           }
           const total=toNumber(row.total_customers),valid=toNumber(row.valid_customers),dispatched=toNumber(row.dispatch_customers);
-          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
+          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),...funnelFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
           if(historical)result.values={dispatch_customers:dispatched,deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)};
           if(leadsOnly){
             if(typeof row.valid_customers!=='number'||!Number.isSafeInteger(row.valid_customers)){

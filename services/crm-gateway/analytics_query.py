@@ -67,7 +67,7 @@ def query(start, end, filters, metrics, projects=False):
 
 def employee_query(start, end, filters, metrics, employee_ids):
     people = ids(employee_ids)
-    if len(people) > 50:
+    if len(people) > 2000:
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT")
     body = query(start, end, filters, metrics)
     return {**body, "dimensions": ["employee"], "filters": {**body["filters"], "employee_ids": people}}
@@ -142,6 +142,8 @@ class AnalyticsQueries:
         self._capabilities = None
         self._capabilities_until = 0.0
         self.employee_groups = False
+        self.supported_metrics = set()
+        self.employee_filters = False
 
     def available(self, deadline):
         """60s capability/permission metadata only. No records or metric results."""
@@ -171,6 +173,8 @@ class AnalyticsQueries:
                 if not isinstance(metrics, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in metrics):
                     raise invalid()
                 allowed = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"}
+                self.supported_metrics = allowed
+                self.employee_filters = any(row.get("id")=="first_dispatched_customers" and "employee_ids" in row.get("supported_filters",[]) for row in metrics)
                 available = set(FACTS).issubset(allowed)
                 declared = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"
                             and isinstance(row.get("supported_filters"), list) and "employee_ids" in row["supported_filters"]}
@@ -194,6 +198,10 @@ class AnalyticsQueries:
         window(meta.get("effective_period"), requested["period"])
         if meta.get("resolved_channel_count") != str(resolved_count):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
+        if requested.get('filters',{}).get('employee_ids') and self.employee_filters:
+            employee_scope=meta.get('employee_scope')
+            if not isinstance(employee_scope,dict) or employee_scope.get('basis')!='employee_current_channels' or employee_scope.get('dedup')!='channel_union' or employee_scope.get('requested_employees')!=str(len(set(requested['filters']['employee_ids']))):
+                raise invalid()
         watermark, complete = meta.get("watermark_status"), meta.get("data_complete_through")
         if watermark not in {"known", "unknown", "stopped"} or (watermark != "known" and complete is not None):
             raise invalid()

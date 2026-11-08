@@ -17,3 +17,9 @@ it('includes first-time dispatches of old customers even when the ratio exceeds 
   expect(dispatchRateFacts({total_customers:102,first_dispatch_customers:68,dispatch_rate_basis:'first-dispatched-v2'})).toEqual({first_dispatch_customers:68,dispatch_rate:66.67});
   expect(dispatchRateFacts({total_customers:10,first_dispatch_customers:12,dispatch_rate_basis:'first-dispatched-v2'}).dispatch_rate).toBe(120);
 });
+
+it('keeps unavailable funnel facts absent and accepts confirmed zero independently',async()=>{
+  const {funnelFacts}=await import('./dispatch-rate');
+  expect(funnelFacts({wechat_passed_customers:0,arrival_customers:null,wechat_pass_rate:0})).toEqual({wechat_passed_customers:0,wechat_pass_rate:0});
+  expect(funnelFacts({arrival_customers:-1,wechat_pass_rate:NaN})).toEqual({});
+});

@@ -1,0 +1,98 @@
+"""v26-v29 aggregates. Request-local facts; no business records are retained."""
+from decimal import Decimal
+from analytics_query import CONTRACT, scalar, row_window, invalid
+from statistics_query import period
+from open_platform import OpenPlatformError
+
+S01 = {'first_dispatched_customers':'first_dispatch_customers',
+       'filed_wechat_passed_customers':'wechat_passed_customers',
+       'current_channel_arrival_customers':'arrival_customers'}
+DISPATCH = ['dispatched_customers','dispatch_cohort_deal_customers','dispatch_cohort_deal_gmv',
+            'dispatch_cohort_cycle_avg_days','dispatch_cohort_cycle_samples']
+DEAL = ['deal_project_customers','deal_project_orders','deal_project_gmv']
+
+
+def request(start, end, filters, fields, people=(), dimension=None):
+    body={'view':'rows','period':period(start,end),'metrics':fields,
+          'filters':dict(filters),'contract_version':CONTRACT}
+    if people: body['filters']['employee_ids']=sorted(set(people),key=int)
+    if dimension: body['dimensions']=[dimension]
+    return body
+
+
+def optional(item, amount=False):
+    if isinstance(item,dict) and item.get('status')=='unavailable' and item.get('value') is None:
+        return None
+    return scalar(item,amount)
+
+
+def summary(analytics, plans, deadline):
+    def parse(response, body, count, batch=False):
+        analytics._meta(response.get('meta'),body,count)
+        rows=response.get('rows');paging=response.get('paging',{})
+        if not isinstance(rows,list) or len(rows)!=1 or rows[0].get('dimensions')!={} or paging.get('next_page_token') is not None or paging.get('row_count')!=1:raise invalid()
+        row=rows[0];row_window(row,body,response['meta'].get('effective_period'))
+        values={S01[key]:optional(row.get('metrics',{}).get(key)) for key in body['metrics'] if key in S01}
+        # The denominator and current-state numerator must originate in one SELECT.
+        if 'filed_wechat_passed_customers' in body['metrics']:
+            if 'filed_wechat_passed_customers' not in response['meta'].get('current_state_metrics',[]):raise invalid()
+            total=scalar(row.get('metrics',{}).get('total_customers'))
+            passed=values.get('wechat_passed_customers')
+            if passed is not None and passed>total:raise invalid()
+            if passed is not None and total:values['wechat_pass_rate']=round(passed/total*100,2)
+        if values.get('first_dispatch_customers') is not None:values['dispatch_rate_basis']='first-dispatched-v2'
+        if any(value is None for value in values.values()):values['funnel_warning']='部分首次派单、微信或到院数据待确认'
+        return values
+    return analytics._plans(plans,deadline,parse)
+
+
+def projects(analytics, body, count, deadline):
+    rows=[];tokens=set();seen=set();stamp=None;reconciliation=None
+    requested=dict(body)
+    while True:
+        response=analytics.statistics._request('/analytics/query',body,deadline)
+        analytics._meta(response.get('meta'),requested,count)
+        meta=response['meta'];current=tuple(str(meta.get(k)) for k in ('effective_period','scope_fingerprint','resolved_channel_count'))
+        if stamp is not None and current!=stamp:raise invalid()
+        stamp=current
+        page=response.get('rows');paging=response.get('paging')
+        if not isinstance(page,list) or not isinstance(paging,dict) or paging.get('row_count')!=len(page) or 'next_page_token' not in paging:raise invalid()
+        dimension=requested['dimensions'][0]
+        if dimension=='deal_project':
+            rec=response.get('reconciliation')
+            if not isinstance(rec,dict) or rec.get('scope')!='full_candidate_deals':raise invalid()
+            if reconciliation is not None and rec!=reconciliation:raise invalid()
+            reconciliation=rec
+        for row in page:
+            row_window(row,requested,meta.get('effective_period'))
+            obj=row.get('dimensions',{}).get(dimension)
+            if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool or not isinstance(obj.get('tenant_id'),str):raise invalid()
+            identity=(obj['tenant_id'],obj.get('project_id'),obj['unmarked'])
+            if identity in seen:raise invalid()
+            seen.add(identity)
+            name='未标记项目' if obj['unmarked'] else obj.get('project_name')
+            if not isinstance(name,str) or not name.strip():raise invalid()
+            result={'name':name,'project_id':obj.get('project_id'),'tenant_id':obj['tenant_id']}
+            fields=row.get('metrics',{})
+            if dimension=='dispatch_project':
+                result.update(dispatch_customers=scalar(fields.get('dispatched_customers')),
+                              deal_customers=scalar(fields.get('dispatch_cohort_deal_customers')),
+                              gmv=scalar(fields.get('dispatch_cohort_deal_gmv'),True))
+                samples=optional(fields.get('dispatch_cohort_cycle_samples'))
+                avg=optional(fields.get('dispatch_cohort_cycle_avg_days'),True)
+                diag=row.get('cycle_diagnostics')
+                if not isinstance(diag,dict) or diag.get('start_basis')!='order_linked_dispatch' or diag.get('end_field')!='deal.deal_date' or diag.get('precision')!='calendar_day':raise invalid()
+                orders=optional(diag.get('candidate_orders'));excluded=optional(diag.get('excluded_orders'))
+                if samples is not None and excluded is not None and orders is not None and samples+excluded!=orders:raise invalid()
+                if samples==0 and avg is not None:raise invalid()
+                if orders is None:raise invalid()
+                result.update(deal_orders=orders,cycle_samples=samples,cycle_days=avg)
+            else:
+                result.update(deal_customers=scalar(fields.get('deal_project_customers')),
+                              deal_orders=scalar(fields.get('deal_project_orders')),
+                              gmv=scalar(fields.get('deal_project_gmv'),True),cycle_days=None,cycle_samples=None)
+            rows.append(result)
+        token=paging['next_page_token']
+        if token is None:return rows,(safe_reconciliation if reconciliation is not None else None)
+        if not isinstance(token,str) or not token or token in tokens or len(tokens)>=199:raise invalid()
+        tokens.add(token);body={**requested,'page_token':token}
