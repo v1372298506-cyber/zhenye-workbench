@@ -1,3 +1,4 @@
+import {createPointsPreview} from './points-preview';
 /** Development-only, in-memory fixtures. No server, CRM request or persistent business data. */
 import dayjs from 'dayjs';
 import './visual-skins.css';
@@ -33,6 +34,8 @@ export function installDesktopPreview(){
 
   const rows=(d:string):ManagerDashboard['rows']=>allowedMembers.filter(member=>member.role==='OPERATOR').map((member,i)=>({memberId:member.id,name:member.name,accountCount:5+i%4,privateMessages:90+i*7,totalCustomers:3+i%5,validLeads:2+i%5,dispatchCustomers:2+i%3,dailyLeadTarget:4,conversionRate:3.6+i*.2,daysInRole:60+i,newcomer:{isNewcomer:i===11,dayNumber:i===11?21:80,label:i===11?'新人 · 成长期':''},tenureStage:'STEADY',tenureBenchmark:{memberCount:12,accountAverage:7,privateMessageAverage:100,customerAverage:5,conversionRate:4},light:i%4===0?'RED':i%4===1?'YELLOW':i%4===2?'GRAY':'GREEN',dataStatus:i%5===1||scenario==='missing'?'MISSING_REPORT':i===7?'ON_LEAVE':'COMPLETE',onLeave:i===7,vacationNote:i===7?'已安排调休':null,crmBound:true,crmReadable:scenario!=='crm-error',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',alerts:i%4<2?[{dimension:'ACCOUNT_COUNT',label:'账号数量',currentValue:5+i%4,benchmarkValue:7,suggestedTarget:6+i%4,level:'YELLOW',ruleVersion:1,reason:'当前账号数量低于团队参考，建议明确新增账号的行动与时间。',sourceDate:d,source:'DEMO',alertStateId:`demo-alert-${i}`,consecutiveAbnormal:2,consecutiveRecovery:0,disposition:'ACTIVE'}]:[],followUps:[],speechQuality:'NO_DATA',reportUpdatedAt:i%5===1||scenario==='missing'?null:now,reportStatus:i%5===1||scenario==='missing'?null:i%3===0?'PENDING':'APPROVED'}));
   const dashboard=(d:string)=>({date:d,teamId:user.teamId??teams[0].id,benchmarks:{accountAverage:7,privateMessageAverage:100,teamAverageConversion:4},tenureBenchmarks:{},teamAverageConversion:4,rows:rows(d)});
+  const pointPreview=createPointsPreview(user,members,teams);
+  let demoApps=[{id:'demo-app-1',name:'示例应用一',description:'用于预览应用管理交互',icon:'AppstoreOutlined',url:'https://example.com',openMode:'NEW_TAB',roles:['OPERATOR','MANAGER','SUPER_ADMIN'],teamIds:[],sort:1,enabled:true},{id:'demo-app-2',name:'示例应用二',description:'可以尝试删除此演示入口',icon:'PictureOutlined',url:'https://example.org',openMode:'EMBED',roles:['SUPER_ADMIN'],teamIds:[],sort:2,enabled:false}];
   const nativeFetch=window.fetch.bind(window);
   const apiBase=new URL(import.meta.env.VITE_API_BASE??'/api',location.origin);
   const apiPrefix=`${apiBase.pathname.replace(/\/$/,'')}/`;
@@ -43,7 +46,10 @@ export function installDesktopPreview(){
     const method=(init?.method??(input instanceof Request?input.method:'GET')).toUpperCase();
     let payload:unknown;
     const submitted=typeof init?.body==='string'?JSON.parse(init.body):{};
-    if(method==='PATCH'&&/^\/daily-reports\/[^/]+\/review$/.test(path)){const id=path.split('/')[2];let found:DailyReport|undefined;for(const list of reportDays.values()){const item=list.find(row=>row.id===id);if(item){item.status=submitted.status;item.reviewNote=submitted.reviewNote;item.reviewedAt=new Date().toISOString();found=item;}}payload=found??{error:'REPORT_NOT_FOUND'};}
+    if(path.startsWith('/points'))payload=pointPreview(path,method,q,submitted);
+    else if(path==='/admin/apps'&&method==='GET')payload=demoApps;
+    else if(path.startsWith('/admin/apps/')&&method==='DELETE'){demoApps=demoApps.filter(item=>item.id!==path.split('/').pop());payload={success:true};}
+    else if(method==='PATCH'&&/^\/daily-reports\/[^/]+\/review$/.test(path)){const id=path.split('/')[2];let found:DailyReport|undefined;for(const list of reportDays.values()){const item=list.find(row=>row.id===id);if(item){item.status=submitted.status;item.reviewNote=submitted.reviewNote;item.reviewedAt=new Date().toISOString();found=item;}}payload=found??{error:'REPORT_NOT_FOUND'};}
     else if(method==='POST'&&path==='/tasks'){const task={...submitted,id:`demo-task-added-${Date.now()}`,creatorId:user.id,teamId:user.teamId,status:'TODO'} as Task;demoTasks=[task,...demoTasks];payload=task;}
     else if(method==='PATCH'&&/^\/tasks\/[^/]+\/(submit|approve|reject)$/.test(path)){const id=path.split('/')[2],action=path.split('/')[3],item=demoTasks.find(task=>task.id===id);if(item){item.status=action==='approve'?'DONE':action==='reject'?'REJECTED':item.requiresApproval?'SUBMITTED':'DONE';payload=item;}else payload={error:'TASK_NOT_FOUND'};}
     else if(method==='DELETE'&&/^\/tasks\/[^/]+$/.test(path)){demoTasks=demoTasks.filter(task=>task.id!==path.split('/')[2]);payload={ok:true};}
@@ -99,5 +105,5 @@ export function installDesktopPreview(){
     }
     return new Response(JSON.stringify(payload),{status:200,headers:{'Content-Type':'application/json'}});
   };
-  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>#267 新版聚合与员工筛选预览 · 演示数据</b> · 操作仅当前预览有效</span><span>配色：{Object.entries(skins).map(([value,label])=><a key={value} style={{marginLeft:10,color:skin===value?'#373047':'#756d60',fontWeight:skin===value?700:400}} href={skinUrl(value)}>{label}</a>)}</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:10,color:role===value?'#373047':'#756d60',fontWeight:role===value?700:400}} key={value} href={`/?preview=desktop&role=${value}&skin=${skin}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
+  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>#268 积分与应用管理预览 · 演示数据</b> · 操作仅当前预览有效</span><span>配色：{Object.entries(skins).map(([value,label])=><a key={value} style={{marginLeft:10,color:skin===value?'#373047':'#756d60',fontWeight:skin===value?700:400}} href={skinUrl(value)}>{label}</a>)}</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:10,color:role===value?'#373047':'#756d60',fontWeight:role===value?700:400}} key={value} href={`/?preview=desktop&role=${value}&skin=${skin}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
 }

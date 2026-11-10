@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import {PointsController} from './points/api';
 import { canReadGoal, canWriteGoal } from './goal-access';
 import { conversionSample, teamConversion, memberLight, followUpAchieved } from './dashboard-status';
 import { salesPeriod } from './sales-period';
@@ -1478,7 +1479,7 @@ export class ApiController {
   @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId)||isBrandScopedAdmin(actor)&&!canAccessTeamScope(actor,task.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
-@Module({ controllers: [ApiController, DispatchReferenceController], providers: [{ provide: WorkbenchStore, useValue: store }] })
+@Module({ controllers: [ApiController, DispatchReferenceController, PointsController], providers: [{ provide: WorkbenchStore, useValue: store }] })
 class AppModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
 }

@@ -1,3 +1,4 @@
+import {PointsRepository} from './points/repository';
 import { GoalScope, LeaveRequestStatus, OpenMode, PrismaClient } from '@prisma/client';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -36,6 +37,7 @@ export class WorkbenchStore {
     try{return await query(args);}catch(error){failed=true;throw error;}finally{recordQueryStage('database',performance.now()-started,failed);}
   }}}});
   private data:StoreData;
+  get points(){return new PointsRepository(this.prisma as unknown as PrismaClient);}
   // 配置类数据仍保留内存镜像，但写入必须按调用顺序串行化；否则多人同时
   // 操作时，较早取得的全量快照可能在较晚请求之后落库并覆盖新数据。
   private saveQueue:Promise<void>=Promise.resolve();

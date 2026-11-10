@@ -678,3 +678,36 @@ model ManagementReview {
   @@index([date])
   @@index([teamId, date])
 }
+
+// Member IDs are snapshots, not relations: routine configuration persistence
+// replaces Member rows and must never delete or invalidate the points ledger.
+model PointAccount {
+  id String @id
+  brand String
+  memberId String
+  balance Int @default(0)
+  updatedAt DateTime @updatedAt
+  entries PointEntry[]
+  @@unique([brand, memberId])
+}
+
+model PointEntry {
+  id String @id
+  accountId String
+  account PointAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  brand String
+  memberId String
+  memberName String
+  kind String
+  delta Int
+  balanceAfter Int
+  reason String
+  businessDate String
+  actorId String
+  actorName String
+  requestKey String
+  createdAt DateTime @default(now())
+  @@unique([actorId, requestKey])
+  @@index([brand, memberId, createdAt])
+  @@index([brand, businessDate])
+}

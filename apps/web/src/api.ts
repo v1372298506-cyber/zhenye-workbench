@@ -28,7 +28,14 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
     const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', 'X-Workbench-Device':deviceId, 'X-Request-ID':requestId, ...(token ? { Authorization:`Bearer ${token}` } : {}), ...(init?.headers ?? {}) } });
     status=response.status;
     if(response.status===401&&token===accessToken)expireSession();
-    if (!response.ok) throw new Error(`请求失败 ${response.status}`);
+    if (!response.ok){
+      if(path.startsWith('/points')){
+        const failure=await response.json().catch(()=>({}));
+        const detail=typeof failure.message==='string'?failure.message:undefined;
+        throw Object.assign(new Error(response.status>=500?'积分暂时无法保存或读取，请稍后重试。':detail??`请求失败 ${response.status}`),{status:response.status});
+      }
+      throw new Error(`请求失败 ${response.status}`);
+    }
     const payload=await response.json();
     if(payload?.error) throw new Error(payload.error==='CRM_DATA_UNAVAILABLE'?'部分 CRM 数据待确认，请稍后重试或检查员工关联。':payload.error==='QUERY_BUDGET_EXCEEDED'?'查询超出总等待时间，请刷新当前模块重试。':payload.error);
     return payload;
