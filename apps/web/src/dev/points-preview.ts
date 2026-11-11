@@ -2,7 +2,11 @@ import {createShopPreview} from './points-shop-preview';
 /** Local demonstration data only. This module is never loaded by production. */
 import type {User,Team} from '../types';
 import type {PointEntry} from '../features/points/types';
-import {q4PointsPolicy} from '../../../api/src/points/q4-policy';
+const samplePolicy = {
+ training:[{title:'示例 · 培训作业表现优秀',points:'15 积分'}],
+ regular:[{title:'示例 · 分享优秀经验',points:'10 积分'}],
+ redemption:[{title:'示例 · 学习用品',points:'40 积分',note:'提交申请，等待审批。'}],
+};
 export function createPointsPreview(user:User,people:User[],teams:Team[]){
  const brandFor=(member:User)=>member.role==='ZHENYAN_ADMIN'?'ZHENYAN':member.role==='YEMEI_ADMIN'?'YEMEI':teams.find(t=>t.id===member.teamId)?.brand;
  const employees=user.role==='SUPER_ADMIN'||people.some(p=>p.id===user.id)?people:[...people,user];
@@ -15,7 +19,7 @@ export function createPointsPreview(user:User,people:User[],teams:Team[]){
   if(!brand)return {error:'尚未分配团队，无法查看积分'};
   if(path==='/points/policy'){
    if(q.has('brand')&&q.get('brand')!==brand)return {error:'无权查看该积分范围'};
-   return {policy:brand==='ZHENYAN'?q4PointsPolicy:null};
+   return {policy:brand==='ZHENYAN'?samplePolicy:null};
   }
   if(path.startsWith('/points/shop/'))return shop(path,method,q,body,brand,manage);
   const members=employees.filter(m=>m.active&&m.employmentStatus!=='LEFT'&&brandFor(m)===brand);
