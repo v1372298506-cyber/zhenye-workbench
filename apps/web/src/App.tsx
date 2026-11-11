@@ -154,6 +154,16 @@ const roleLabel = {
   ZHENYAN_ADMIN: "品牌超管",
   YEMEI_ADMIN: "品牌超管",
 };
+const globalMemberRoleLabel = {
+  ...roleLabel,
+  ZHENYAN_ADMIN: "帧颜超管",
+  YEMEI_ADMIN: "野美超管",
+};
+export const newMemberRoleOptions=(actorRole?:Role)=>{
+  if(actorRole==='SUPER_ADMIN')return Object.entries(globalMemberRoleLabel).map(([value,label])=>({value,label}));
+  const roles:Role[]=actorRole==='MANAGER'?['OPERATOR']:['OPERATOR','MANAGER'];
+  return roles.map(value=>({value,label:roleLabel[value]}));
+};
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const isBrandAdminRole=(role:Role|undefined)=>role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const roleBrand=(role:Role|undefined):BrandKey|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
@@ -861,6 +871,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [batchForm] = Form.useForm();
   const [leaveForm] = Form.useForm();
   const [msg, ctx] = message.useMessage();
+  const newMemberBrand=roleBrand(Form.useWatch('role',form));
+  const isGlobalAdmin=data.user?.role==='SUPER_ADMIN';
+  const memberRoleLabel=isGlobalAdmin?globalMemberRoleLabel:roleLabel;
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
   const loadLeaveRequests=async()=>{if(data.user?.role==='OPERATOR')return;try{setLeaveRequests(await api<LeaveRequest[]>('/admin/leave-requests'));}catch{setLeaveRequests([]);}};
@@ -873,6 +886,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       const v = await form.validateFields();
       if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
       if(v.role==='MANAGER'||v.role==='OPERATOR')v.permissions=[...(v.pagePermissions??[]),...(v.homeModules??[])];
+      if(open==='member'&&roleBrand(v.role))v.teamId=null;
       delete v.pagePermissions;delete v.homeModules;
       await api(open === "team" ? "/admin/teams" : "/admin/members", {
         method: "POST",
@@ -974,6 +988,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   };
   const teamName = (id: string | null) =>
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
+  const memberTeamName=(member:User)=>!member.teamId&&roleBrand(member.role)?'品牌范围':teamName(member.teamId);
   const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
   const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
   const vacationMembers=scopedMembers.filter(member=>member.active&&member.employmentStatus==='IN_SERVICE'&&member.role==='OPERATOR');
@@ -982,7 +997,18 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const isVacationScheduled=(memberId:string,date:string)=>vacations.some(item=>item.memberId===memberId&&item.startDate<=date&&item.endDate>=date);
   const toggleVacationDay=(date:string)=>setVacationDays(days=>days.includes(date)?days.filter(item=>item!==date):[...days,date]);
   const visibleTeamOptions=scopedTeams.filter(team=>memberBrandFilter==='ALL'||(team.brand??'ZHENYAN')===memberBrandFilter);
-  const visibleMembers=useMemo(()=>{const keyword=memberQuery.trim().toLowerCase();return scopedMembers.filter(member=>{const team=scopedTeams.find(item=>item.id===member.teamId);return (memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)&&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)&&(memberBrandFilter==='ALL'||(team?.brand??'ZHENYAN')===memberBrandFilter)&&(memberTeamFilter==='ALL'||member.teamId===memberTeamFilter)&&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));});},[scopedMembers,scopedTeams,memberEmploymentFilter,memberQuery,memberRoleFilter,memberBrandFilter,memberTeamFilter]);
+  const visibleMembers=useMemo(()=>{
+    const keyword=memberQuery.trim().toLowerCase();
+    return scopedMembers.filter(member=>{
+      const team=scopedTeams.find(item=>item.id===member.teamId);
+      const brand=roleBrand(member.role)??team?.brand??'ZHENYAN';
+      return (memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)
+        &&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)
+        &&(memberBrandFilter==='ALL'||brand===memberBrandFilter)
+        &&(memberTeamFilter==='ALL'||member.teamId===memberTeamFilter)
+        &&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));
+    });
+  },[scopedMembers,scopedTeams,memberEmploymentFilter,memberQuery,memberRoleFilter,memberBrandFilter,memberTeamFilter]);
   const roleCounts={MANAGER:scopedMembers.filter(member=>member.role==='MANAGER'&&member.employmentStatus==='IN_SERVICE').length,OPERATOR:scopedMembers.filter(member=>member.role==='OPERATOR'&&member.employmentStatus==='IN_SERVICE').length};
   const openBatchPermissions=(role:'MANAGER'|'OPERATOR')=>{const targets=visibleMembers.filter(member=>member.role===role);if(!targets.length){msg.info(`当前筛选条件下没有可配置的${role==='MANAGER'?'组长':'组员'}`);return;}const featureOptions=role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;batchForm.setFieldsValue({pagePermissions:featureOptions.map(item=>item.value),homeModules:homeOptions.map(item=>item.value)});setBatchMemberIds(targets.map(member=>member.id));setBatchRole(role);};
   const saveBatchPermissions=async()=>{if(!batchRole||!batchMemberIds.length)return;try{const values=await batchForm.validateFields();setBatchSaving(true);const result=await api<{updated:number}>('/admin/members/batch-permissions',{method:'POST',body:JSON.stringify({role:batchRole,memberIds:batchMemberIds,permissions:[...(values.pagePermissions??[]),...(values.homeModules??[])]})});await data.refreshDirectory();msg.success(`已批量更新 ${result.updated} 名${batchRole==='MANAGER'?'组长':'组员'}的模块配置`);setBatchRole(undefined);setBatchMemberIds([]);}catch(error){const code=error instanceof Error?error.message:'';msg.error(code.includes('HOME_MODULE_REQUIRED')?'请至少保留一个首页模块':'批量保存失败，请稍后重试');}finally{setBatchSaving(false);}};
@@ -1065,8 +1091,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         locale={{emptyText:'当前筛选条件下暂无成员'}}
         columns={[
           {title:'成员',dataIndex:'name',fixed:'left' as const,width:200,render:(_:string,member:User)=><div><Button type="link" className="team-member-name" onClick={()=>setDetailMemberId(member.id)}>{member.name}</Button><NewcomerTag value={newcomerInfo(member.joinedAt)}/><div className="team-member-account">{member.username}</div></div>},
-          {title:'身份',dataIndex:'role',width:110,render:(role:Role)=><Tag>{roleLabel[role]}</Tag>},
-          {title:'团队',dataIndex:'teamId',width:140,render:teamName},
+          {title:'身份',dataIndex:'role',width:110,render:(role:Role)=><Tag>{memberRoleLabel[role]}</Tag>},
+          {title:'团队',dataIndex:'teamId',width:140,render:(_:string|null,member:User)=>memberTeamName(member)},
           {title:'在职状态',dataIndex:'employmentStatus',width:165,filters:[{text:'在职',value:'IN_SERVICE'},{text:'离职',value:'LEFT'}],onFilter:(value,member:User)=>member.employmentStatus===value,render:(value:string,member:User)=><Space size={4} wrap><Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>{pendingLeaveFor(member.id)&&<Tag color="gold">离职待审批</Tag>}</Space>},
           {title:'登录状态',dataIndex:'active',width:110,render:(active:boolean)=><Tag color={active?'green':'red'}>{active?'正常':'停用'}</Tag>},
           {title:'操作',fixed:'right' as const,width:140,render:(_:unknown,member:User)=><Space size={4}>{canEditMember(member)&&<Button type="link" onClick={()=>openEdit(member)}>编辑</Button>}<Button type="link" onClick={()=>setDetailMemberId(member.id)}>更多</Button></Space>},
@@ -1074,7 +1100,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       />
       <Drawer title={detailMember?`${detailMember.name} · 成员资料`:'成员资料'} open={!!detailMemberId} onClose={()=>setDetailMemberId(undefined)} width={480}>
         {detailMember&&<div className="team-member-detail">
-          <dl><dt>登录账号</dt><dd>{detailMember.username}</dd><dt>CRM 员工 ID</dt><dd>{detailMember.crmEmployeeId||'待绑定 CRM 员工 ID'}</dd><dt>身份 / 团队</dt><dd>{roleLabel[detailMember.role]} · {teamName(detailMember.teamId)}</dd><dt>模块配置</dt><dd>{memberModuleSummary(detailMember)}</dd><dt>入职时间</dt><dd>{dayjs(detailMember.joinedAt).format('YYYY年M月D日')} · {detailMember.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</dd><dt>在职天数</dt><dd>第 {employmentDays(detailMember)} 天{detailMember.employmentStatus==='LEFT'?'（截至离职）':''}</dd><dt>在职状态</dt><dd>{detailMember.employmentStatus==='LEFT'?`离职${detailMember.leftAt?` · ${dayjs(detailMember.leftAt).format('YYYY年M月D日')}`:''}`:'在职'}{pendingLeaveFor(detailMember.id)&&<Tag color="gold">离职待审批 · {dayjs(pendingLeaveFor(detailMember.id)!.leaveDate).format('M月D日')}</Tag>}</dd><dt>登录状态</dt><dd>{detailMember.active?'正常':'停用'}</dd></dl>
+          <dl><dt>登录账号</dt><dd>{detailMember.username}</dd><dt>CRM 员工 ID</dt><dd>{detailMember.crmEmployeeId||'待绑定 CRM 员工 ID'}</dd><dt>身份 / 团队</dt><dd>{memberRoleLabel[detailMember.role]} · {memberTeamName(detailMember)}</dd><dt>模块配置</dt><dd>{memberModuleSummary(detailMember)}</dd><dt>入职时间</dt><dd>{dayjs(detailMember.joinedAt).format('YYYY年M月D日')} · {detailMember.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</dd><dt>在职天数</dt><dd>第 {employmentDays(detailMember)} 天{detailMember.employmentStatus==='LEFT'?'（截至离职）':''}</dd><dt>在职状态</dt><dd>{detailMember.employmentStatus==='LEFT'?`离职${detailMember.leftAt?` · ${dayjs(detailMember.leftAt).format('YYYY年M月D日')}`:''}`:'在职'}{pendingLeaveFor(detailMember.id)&&<Tag color="gold">离职待审批 · {dayjs(pendingLeaveFor(detailMember.id)!.leaveDate).format('M月D日')}</Tag>}</dd><dt>登录状态</dt><dd>{detailMember.active?'正常':'停用'}</dd></dl>
           <Space wrap>{canEditMember(detailMember)&&<><Button onClick={()=>openEdit(detailMember)}>编辑资料</Button><Button onClick={()=>setResetting(detailMember)}>重置密码</Button></>}{canRequestLeave(detailMember)&&<Button danger disabled={!!pendingLeaveFor(detailMember.id)} onClick={()=>{leaveForm.setFieldsValue({leaveDate:dayjs()});setLeaveRequesting(detailMember);}}>{pendingLeaveFor(detailMember.id)?'离职待审批':'申请离职'}</Button>}{isAdminRole(data.user?.role)&&<Button danger={detailMember.active} disabled={detailMember.id==='u-admin'||detailMember.employmentStatus==='LEFT'} onClick={()=>void toggle(detailMember)}>{detailMember.employmentStatus==='LEFT'?'已离职':detailMember.active?'停用':'启用'}</Button>}</Space>
           {isAdminRole(data.user?.role)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
         </div>}
@@ -1116,16 +1142,14 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               <Form.Item label="初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "初始密码至少 8 位" }]} extra="员工可直接使用此密码登录">
                 <Input.Password />
               </Form.Item>
-              <Form.Item label="身份" name="role" initialValue="OPERATOR">
+              <Form.Item label="身份" name="role" initialValue="OPERATOR"
+                extra={newMemberBrand?'按所选身份管理整个品牌。':undefined}>
                 <Select disabled={data.user?.role==='MANAGER'}
-                  options={(data.user?.role==='SUPER_ADMIN'?Object.entries(roleLabel):Object.entries(roleLabel).filter(([value])=>value==='OPERATOR'||value==='MANAGER')).map(([value, label]) => ({
-                    value,
-                    label,
-                  }))}
+                  options={newMemberRoleOptions(data.user?.role)}
                 />
               </Form.Item>
               <Form.Item noStyle shouldUpdate>{({getFieldValue})=>{const role=getFieldValue('role');const isManager=role==='MANAGER',isOperator=role==='OPERATOR';const featureOptions=isManager?managerFeatureOptions:isOperator?operatorFeatureOptions:[];const homeOptions=isManager?managerHomeModuleOptions:isOperator?operatorHomeModuleOptions:[];return isAdminRole(data.user?.role)&&(isManager||isOperator)?<><Form.Item label={isManager?'组长可查看功能板块':'组员可查看功能板块'} name="pagePermissions" initialValue={featureOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少选择一个板块'}]} extra="每日数据填报/核验是核心工作动作，始终保留。学习中心/学习地图需在此处开通入口。"><Select mode="multiple" options={featureOptions}/></Form.Item><Form.Item label={isManager?'组长首页显示模块':'组员首页显示模块'} name="homeModules" initialValue={homeOptions.map((item)=>item.value)} rules={[{required:true,message:'请至少保留一个首页模块'}]} extra="取消勾选后，该模块不会出现在该成员的工作台首页；学习入口与首页学习卡需分别勾选。"><Select mode="multiple" options={homeOptions}/></Form.Item></>:null;}}</Form.Item>
-              <Form.Item label="所属团队" name="teamId">
+              <Form.Item label="所属团队" name="teamId" hidden={!!newMemberBrand}>
                 <Select disabled={data.user?.role==='MANAGER'}
                   allowClear
                   options={scopedTeams.map((t) => ({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './App';
+import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, newMemberRoleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './App';
 import type { User } from './types';
 
 const user = (role: User['role'], permissions: string[]): User => ({
@@ -44,5 +44,22 @@ describe('工作台模块配置', () => {
   it('未配置权限时按角色默认值放行学习入口', () => {
     expect(canViewFeature(user('OPERATOR', []), 'LEARNING')).toBe(true);
     expect(canViewFeature(user('MANAGER', []), 'LEARNING')).toBe(true);
+  });
+});
+
+describe('新增成员身份选项', () => {
+  it('全局超管看到两个名称明确且提交值不同的品牌超管选项', () => {
+    const brandRoles = newMemberRoleOptions('SUPER_ADMIN').filter(option => option.label.endsWith('超管'));
+    expect(brandRoles).toEqual([
+      {value:'ZHENYAN_ADMIN',label:'帧颜超管'},
+      {value:'YEMEI_ADMIN',label:'野美超管'},
+    ]);
+  });
+
+  it('子超管和组长只看到可创建的岗位', () => {
+    for (const role of ['ZHENYAN_ADMIN', 'YEMEI_ADMIN'] as const) {
+      expect(newMemberRoleOptions(role).map(option => option.value)).toEqual(['OPERATOR','MANAGER']);
+    }
+    expect(newMemberRoleOptions('MANAGER').map(option => option.value)).toEqual(['OPERATOR']);
   });
 });
