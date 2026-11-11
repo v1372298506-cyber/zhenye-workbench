@@ -25,14 +25,14 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
   const startedAt=performance.now();
   let status:number|string='NETWORK_ERROR';
   try {
-    const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type':'application/json', 'X-Workbench-Device':deviceId, 'X-Request-ID':requestId, ...(token ? { Authorization:`Bearer ${token}` } : {}), ...(init?.headers ?? {}) } });
+    const response = await fetch(`${base}${path}`, { ...init, headers: { ...(init?.body instanceof FormData?{}:{'Content-Type':'application/json'}), 'X-Workbench-Device':deviceId, 'X-Request-ID':requestId, ...(token ? { Authorization:`Bearer ${token}` } : {}), ...(init?.headers ?? {}) } });
     status=response.status;
     if(response.status===401&&token===accessToken)expireSession();
     if (!response.ok){
       if(path.startsWith('/points')){
         const failure=await response.json().catch(()=>({}));
         const detail=typeof failure.message==='string'?failure.message:undefined;
-        throw Object.assign(new Error(response.status>=500?'积分暂时无法保存或读取，请稍后重试。':detail??`请求失败 ${response.status}`),{status:response.status});
+        throw Object.assign(new Error(response.status>=500?'积分暂时无法保存或读取，请稍后重试。':response.status===413?'图片过大，请缩小后重试。':detail??`请求失败 ${response.status}`),{status:response.status});
       }
       throw new Error(`请求失败 ${response.status}`);
     }
@@ -65,4 +65,12 @@ export async function uploadToTicket(ticket:{uploadUrl:string;headers?:Record<st
   const payload=await response.json().catch(()=>({}));
   if(payload?.error)throw new Error(payload.error);
   return payload;
+}
+
+export async function readAuthenticatedBlob(path:string,signal?:AbortSignal):Promise<Blob>{
+  const token=accessToken;
+  const response=await fetch(`${base}${path}`,{signal,headers:token?{Authorization:`Bearer ${token}`}:{}});
+  if(response.status===401&&token===accessToken)expireSession();
+  if(!response.ok)throw new Error('图片暂时无法读取');
+  return response.blob();
 }

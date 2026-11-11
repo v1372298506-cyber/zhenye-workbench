@@ -1,5 +1,5 @@
 import {BadRequestException,ConflictException} from '@nestjs/common';
-import type {PrismaClient} from '@prisma/client';
+import type {Prisma,PrismaClient} from '@prisma/client';
 import {randomUUID} from 'node:crypto';
 import type {PointBrand,Mutation,Person} from './policy';
 export class PointsRepository{
@@ -20,14 +20,7 @@ export class PointsRepository{
   };
   const old=replay(await existing());if(old)return old;
   const transact=()=>this.db.$transaction(async tx=>{
-   // The atomic update obtains the account row lock. Balance and ledger entry
-   // commit together; overlapping deductions cannot spend the same points.
-   const account=await tx.pointAccount.upsert({where:{brand_memberId:{brand,memberId:member.id}},create:{id:randomUUID(),brand,memberId:member.id,balance:0},update:{}});
-   const delta=input.kind==='ADD'?input.amount:-input.amount;
-   const changed=await tx.pointAccount.updateMany({where:{id:account.id,...(delta<0?{balance:{gte:input.amount}}:{balance:{lte:2_000_000_000-input.amount}})},data:{balance:{increment:delta}}});
-   if(changed.count!==1)throw new BadRequestException(delta<0?'可用积分不足，无法扣减或兑换':'积分余额已超过可登记上限');
-   const saved=await tx.pointAccount.findUniqueOrThrow({where:{id:account.id}});
-   return tx.pointEntry.create({data:{id:randomUUID(),accountId:account.id,brand,memberId:member.id,memberName:member.name,kind:input.kind,delta,balanceAfter:saved.balance,reason:input.reason,businessDate:input.businessDate,actorId:actor.id,actorName:actor.name,requestKey:input.requestKey}});
+   return postPointEntry(tx,brand,actor,member,input);
   });
   try{return await transact();}catch(error){
    if((error as {code?:string}).code==='P2002'){
@@ -39,4 +32,16 @@ export class PointsRepository{
    throw error;
   }
  }
+}
+
+/** Use the caller’s transaction so a shop approval and its debit commit together. */
+export async function postPointEntry(tx:Prisma.TransactionClient,brand:PointBrand,actor:Person,member:Person,input:Mutation){
+   // The atomic update obtains the account row lock. Balance and ledger entry
+   // commit together; overlapping deductions cannot spend the same points.
+   const account=await tx.pointAccount.upsert({where:{brand_memberId:{brand,memberId:member.id}},create:{id:randomUUID(),brand,memberId:member.id,balance:0},update:{}});
+   const delta=input.kind==='ADD'?input.amount:-input.amount;
+   const changed=await tx.pointAccount.updateMany({where:{id:account.id,...(delta<0?{balance:{gte:input.amount}}:{balance:{lte:2_000_000_000-input.amount}})},data:{balance:{increment:delta}}});
+   if(changed.count!==1)throw new BadRequestException(delta<0?'可用积分不足，无法扣减或兑换':'积分余额已超过可登记上限');
+   const saved=await tx.pointAccount.findUniqueOrThrow({where:{id:account.id}});
+   return tx.pointEntry.create({data:{id:randomUUID(),accountId:account.id,brand,memberId:member.id,memberName:member.name,kind:input.kind,delta,balanceAfter:saved.balance,reason:input.reason,businessDate:input.businessDate,actorId:actor.id,actorName:actor.name,requestKey:input.requestKey}});
 }

@@ -1,3 +1,4 @@
+import {createShopPreview} from './points-shop-preview';
 /** Local demonstration data only. This module is never loaded by production. */
 import type {User,Team} from '../types';
 import type {PointEntry} from '../features/points/types';
@@ -6,10 +7,12 @@ export function createPointsPreview(user:User,people:User[],teams:Team[]){
  const employees=user.role==='SUPER_ADMIN'||people.some(p=>p.id===user.id)?people:[...people,user];
  const balances=new Map(employees.map((m,i)=>[`${brandFor(m)}:${m.id}`,Math.max(0,380-i*17)]));
  let ledger:Array<PointEntry&{brand:string;requestKey?:string}>=employees.map((m,i)=>({id:`demo-points-${i}`,brand:brandFor(m)??'',memberId:m.id,memberName:m.name,kind:'ADD',delta:balances.get(`${brandFor(m)}:${m.id}`)??0,balanceAfter:balances.get(`${brandFor(m)}:${m.id}`)??0,reason:'示例：优秀经验分享',businessDate:'2026-11-09',createdAt:'2026-11-09T02:00:00Z',actorName:'示例管理员'}));
+ const shop=createShopPreview(user,employees,brandFor,balances,row=>{ledger=[row,...ledger];});
  return (path:string,method:string,q:URLSearchParams,body:any):unknown=>{
   const manage=['SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(user.role);
   const brand=user.role==='SUPER_ADMIN'?(body.brand??q.get('brand')??'ZHENYAN'):brandFor(user);
   if(!brand)return {error:'尚未分配团队，无法查看积分'};
+  if(path.startsWith('/points/shop/'))return shop(path,method,q,body,brand,manage);
   const members=employees.filter(m=>m.active&&m.employmentStatus!=='LEFT'&&brandFor(m)===brand);
   if(path==='/points/entries'&&method==='POST'){
    if(!manage)return {error:'只有管理员可以登记积分'};

@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {Alert,Button,DatePicker,Drawer,Empty,Form,Input,InputNumber,Modal,Pagination,Segmented,Select,Space,Spin,Tag,message} from 'antd';
 import {GiftOutlined,PlusOutlined,ReloadOutlined,TrophyOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -7,13 +7,14 @@ import type {User} from '../../types';
 import type {PointBrand,PointsOverview,PointsLedger} from './types';
 import './points.css';
 import {pointRequestKey} from './request-key';
+const PointsShop=lazy(()=>import('../points-shop/PointsShop').then(module=>({default:module.PointsShop})));
 const labels={ADD:'加分',DEDUCT:'扣分',REDEEM:'兑换'};
 const failure=(error:unknown)=>error instanceof Error?error.message:'暂时无法完成，请重试。';
 export function PointsCenter({user}:{user:User}){
  const [open,setOpen]=useState(false),[brand,setBrand]=useState<PointBrand>('ZHENYAN');
  const [overview,setOverview]=useState<PointsOverview>(),[ledger,setLedger]=useState<PointsLedger>();
  const [rankPage,setRankPage]=useState(1),[ledgerPage,setLedgerPage]=useState(1),[ledgerMember,setLedgerMember]=useState<string>();
- const [view,setView]=useState<'RANK'|'LEDGER'>('RANK'),[loading,setLoading]=useState(false),[error,setError]=useState(''),[ledgerError,setLedgerError]=useState('');
+ const [view,setView]=useState<'RANK'|'LEDGER'|'SHOP'>('RANK'),[loading,setLoading]=useState(false),[error,setError]=useState(''),[ledgerError,setLedgerError]=useState('');
  const [refresh,setRefresh]=useState(0),[editing,setEditing]=useState(false),[saving,setSaving]=useState(false),[saveError,setSaveError]=useState('');
  const [form]=Form.useForm();const [msg,context]=message.useMessage();
  const pending=useRef(false),requestKey=useRef(''),submitted=useRef<Record<string,unknown>|null>(null);
@@ -52,12 +53,12 @@ export function PointsCenter({user}:{user:User}){
    {error&&<Alert type="error" showIcon message="积分暂时无法读取" description={error} action={<Button onClick={()=>setRefresh(v=>v+1)}>重试</Button>}/>}
    <Spin spinning={loading&&!overview}>
     {overview&&<><section className="points-summary"><div><span>{globalAdmin?'当前范围':'我的可用积分'}</span><strong>{globalAdmin?overview.total.toLocaleString():overview.me?.balance.toLocaleString()??'—'}<small>{globalAdmin?'位员工':'分'}</small></strong></div><div><span>{globalAdmin?'管理方式':'我的排名'}</span><b>{globalAdmin?'加分 / 扣分 / 兑换':overview.me?`第 ${overview.me.rank} 名`:'尚未进入在职名单'}</b><p>{canManage?'可登记本范围员工积分，所有操作永久留痕。':'积分变动请联系管理员；可查看自己的每一笔记录。'}</p></div></section>
-    <div className="points-tabs"><Segmented value={view} onChange={v=>setView(v as typeof view)} options={[{label:'积分排名',value:'RANK'},{label:canManage?'积分明细':'我的明细',value:'LEDGER'}]}/></div>
+    <div className="points-tabs"><Segmented value={view} onChange={v=>setView(v as typeof view)} options={[{label:'积分排名',value:'RANK'},{label:canManage?'积分明细':'我的明细',value:'LEDGER'},{label:'积分商城',value:'SHOP'}]}/></div>
     {view==='RANK'?<section className="points-panel"><header><h3><TrophyOutlined/> {rankPage===1?'积分榜 · 前 10 名':'积分榜'}</h3><span>共 {overview.total} 位在职员工</span></header>{overview.ranking.length?<div className="points-ranking">{overview.ranking.map(row=><div className={`points-rank-row ${row.memberId===user.id?'is-me':''}`} key={row.memberId}><span className={`points-position top-${row.rank}`}>{row.rank}</span><div className="points-person"><b>{row.name}{row.memberId===user.id&&<Tag color="purple">我</Tag>}</b><small>{row.teamName}</small></div><strong>{row.balance.toLocaleString()}<small>分</small></strong>{canManage&&<Button type="link" onClick={()=>{setLedgerMember(row.memberId);setLedgerPage(1);setLedger(undefined);setView('LEDGER');}}>明细</Button>}</div>)}</div>:<Empty description="当前范围暂无在职员工"/>}<Pagination current={rankPage} total={overview.total} pageSize={10} showSizeChanger={false} onChange={setRankPage}/></section>:
-    <section className="points-panel"><header><h3>{canManage?'积分明细':'我的积分明细'}</h3>{canManage&&<Select aria-label="筛选积分员工" allowClear showSearch optionFilterProp="label" placeholder="全部员工" value={ledgerMember} options={overview.members?.map(m=>({value:m.id,label:`${m.name} · ${m.teamName}`}))} onChange={value=>{setLedgerMember(value);setLedgerPage(1);setLedger(undefined);}} style={{minWidth:200}}/>}</header>
+    view==='LEDGER'?<section className="points-panel"><header><h3>{canManage?'积分明细':'我的积分明细'}</h3>{canManage&&<Select aria-label="筛选积分员工" allowClear showSearch optionFilterProp="label" placeholder="全部员工" value={ledgerMember} options={overview.members?.map(m=>({value:m.id,label:`${m.name} · ${m.teamName}`}))} onChange={value=>{setLedgerMember(value);setLedgerPage(1);setLedger(undefined);}} style={{minWidth:200}}/>}</header>
      {ledgerError&&<Alert type="error" showIcon message="明细暂时无法读取" description={ledgerError} action={<Button onClick={()=>setRefresh(v=>v+1)}>重试</Button>}/>}
      {ledger?.items.length?<div className="points-ledger">{ledger.items.map(item=><article key={item.id}><div className="points-ledger-head"><b>{canManage?`${item.memberName} · `:''}{labels[item.kind]}</b><strong className={item.delta>0?'is-plus':'is-minus'}>{item.delta>0?'+':''}{item.delta}</strong></div><p>{item.reason}</p><div className="points-ledger-meta"><span>业务日期 {item.businessDate}</span><span>登记于 {dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</span><span>操作人 {item.actorName}</span><span>变动后 {item.balanceAfter} 分</span></div></article>)}</div>:!ledgerError&&!loading&&<Empty description="暂无积分变动记录"/>}
-     <Pagination current={ledgerPage} total={ledger?.total??0} pageSize={10} showSizeChanger={false} onChange={setLedgerPage}/></section>}</>}
+     <Pagination current={ledgerPage} total={ledger?.total??0} pageSize={10} showSizeChanger={false} onChange={setLedgerPage}/></section>:<Suspense fallback={<Spin/>}><PointsShop key={overview.brand} brand={overview.brand} canManage={canManage} balance={overview.me?.balance??null} onPointsChanged={()=>setRefresh(v=>v+1)}/></Suspense>}</>}
    </Spin>
   </Drawer>
   <Modal title="登记积分" open={editing} confirmLoading={saving} okText={submitted.current?'重试本次登记':'确认登记'} cancelText="取消" onOk={()=>void submit()} onCancel={()=>{if(!saving)setEditing(false);}} cancelButtonProps={{disabled:saving}} destroyOnHidden>

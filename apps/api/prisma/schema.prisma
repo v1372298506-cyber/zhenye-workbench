@@ -711,3 +711,44 @@ model PointEntry {
   @@index([brand, memberId, createdAt])
   @@index([brand, businessDate])
 }
+
+model PointGift {
+  id String @id
+  brand String
+  name String
+  cost Int
+  stock Int
+  enabled Boolean @default(true)
+  version Int @default(1)
+  imageBytes Bytes
+  imageMime String
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  requests PointRedemption[]
+  @@index([brand, enabled, createdAt])
+}
+
+// Member and reviewer fields are snapshots, independent of the configuration
+// store's replacement of Member rows. Gifts are archived by disabling them.
+model PointRedemption {
+  id String @id
+  brand String
+  giftId String
+  gift PointGift @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  giftName String
+  cost Int
+  memberId String
+  memberName String
+  requestKey String
+  status String @default("PENDING")
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  reviewerId String?
+  reviewerName String?
+  note String?
+  entryId String? @unique
+  @@unique([memberId, requestKey])
+  @@index([brand, status, createdAt])
+  @@index([brand, memberId, createdAt])
+}
