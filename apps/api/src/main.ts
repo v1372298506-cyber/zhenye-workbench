@@ -842,13 +842,13 @@ export class ApiController {
     if (actor.role === 'OPERATOR') return { error: 'FORBIDDEN' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.month))) return {error:'INVALID_MONTH'};
     const scope=body.scope === 'TEAM' ? 'TEAM' : 'USER';
+    if(scope==='TEAM'&&!isAdmin(actor))return {error:'TEAM_GOAL_ADMIN_REQUIRED',message:'小组月目标由全局超管或本品牌超管设置。'};
     const targetIds:string[]=Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(scope==='TEAM'?body.teamId:body.userId)].filter(Boolean);
     const metricTargets:Array<{metricCode:string;target:number}>=Array.isArray(body.metricTargets) ? body.metricTargets : [{metricCode:String(body.metricCode),target:Number(body.target)}];
     if (!targetIds.length || !metricTargets.length || metricTargets.some((item)=>!store.metrics.some((metric)=>metric.code===item.metricCode)||!Number.isFinite(Number(item.target))||Number(item.target)<0)) return { error:'INVALID_GOAL_BATCH' };
     const allowedIds=new Set(scope==='TEAM'?store.teams.map((team)=>team.id):store.members.filter((member)=>member.active).map((member)=>member.id));
     if (targetIds.some((targetId)=>!allowedIds.has(targetId))) return { error:'INVALID_GOAL_TARGET' };
-    if(isBrandScopedAdmin(actor)&&targetIds.some((targetId)=>scope==='TEAM'?!canAccessTeamScope(actor,targetId):!canAccessMemberScope(actor,store.members.find(member=>member.id===targetId))))return {error:'OUTSIDE_SCOPE'};
-    if(targetIds.some(targetId=>!canWriteGoal(actor,scope,targetId,store.members)))return {error:'OUTSIDE_SCOPE'};
+    if(targetIds.some(targetId=>!canWriteGoal(actor,scope,targetId,store.members,store.teams)))return {error:'OUTSIDE_SCOPE'};
     const results:any[]=[];
     for (const targetId of targetIds) for (const item of metricTargets) {
       const existing=store.goals.find((goal)=>goal.month===String(body.month)&&goal.scope===scope&&goal.metricCode===item.metricCode&&(scope==='TEAM'?goal.teamId===targetId:goal.userId===targetId));
@@ -861,13 +861,16 @@ export class ApiController {
   @Patch('admin/goals/:id') async updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
     const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
     const goal = store.goals.find((item) => item.id === goalId); if (!goal) return { error: 'NOT_FOUND' };
-    if(isBrandScopedAdmin(actor)&&!(goal.scope==='TEAM'?canAccessTeamScope(actor,goal.teamId):canAccessMemberScope(actor,store.members.find(member=>member.id===goal.userId))))return {error:'OUTSIDE_SCOPE'};
+    if(!canWriteGoal(actor,goal.scope,goal.scope==='TEAM'?goal.teamId:goal.userId,store.members,store.teams))return {error:'OUTSIDE_SCOPE'};
+    if((['scope','teamId','userId'] as const).some(key=>body[key]!==undefined&&body[key]!==goal[key]))return {error:'GOAL_OWNER_IMMUTABLE'};
     Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); await store.save(); await this.audit(id,'GOAL_UPDATE','GOAL',goal.id,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return goal;
   }
   @Delete('admin/goals/:id') async deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
     const actor=currentUser(id);if (!isAdmin(actor)) return { error:'FORBIDDEN' };
     const index=store.goals.findIndex((goal)=>goal.id===goalId); if(index<0)return { error:'NOT_FOUND' };
-    const goal=store.goals[index];if(isBrandScopedAdmin(actor)&&!(goal.scope==='TEAM'?canAccessTeamScope(actor,goal.teamId):canAccessMemberScope(actor,store.members.find(member=>member.id===goal.userId))))return {error:'OUTSIDE_SCOPE'};store.goals.splice(index,1); await store.save(); await this.audit(id,'GOAL_DELETE','GOAL',goalId,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return { success:true };
+    const goal=store.goals[index];
+    if(!canWriteGoal(actor,goal.scope,goal.scope==='TEAM'?goal.teamId:goal.userId,store.members,store.teams))return {error:'OUTSIDE_SCOPE'};
+    store.goals.splice(index,1); await store.save(); await this.audit(id,'GOAL_DELETE','GOAL',goalId,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return { success:true };
   }
   @Get('metric-definitions') metricDefinitions() { return store.metrics.filter((m) => m.enabled); }
   @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
