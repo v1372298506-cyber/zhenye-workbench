@@ -1,6 +1,7 @@
-import {Controller,Get,Post,Headers,Query,Body,ForbiddenException,BadRequestException} from '@nestjs/common';
+import {Controller,Get,Post,Header,Headers,Query,Body,ForbiddenException,BadRequestException} from '@nestjs/common';
 import {WorkbenchStore} from '../store';
 import {canManage,eligible,ledgerMember,mutation,pageNumber,rank,scopeBrand} from './policy';
+import {q4PointsPolicy} from './q4-policy';
 @Controller('api/points')
 export class PointsController{
  constructor(private readonly store:WorkbenchStore){}
@@ -11,6 +12,12 @@ export class PointsController{
   const accounts=await this.store.points.accounts(brand),rows=rank(this.store.members,this.store.teams,accounts,brand);
   return {brand,canManage:canManage(actor.role),canSwitchBrand:actor.role==='SUPER_ADMIN',page:number,pageSize:10,total:rows.length,ranking:rows.slice((number-1)*10,number*10),me:rows.find(row=>row.memberId===actor.id)??null,
    ...(canManage(actor.role)?{members:rows.map(m=>({id:m.memberId,name:m.name,teamName:m.teamName,balance:m.balance}))}:{})};
+ }
+ @Get('policy')
+ @Header('Cache-Control', 'private, no-store')
+ policy(@Headers('x-demo-user') id?:string,@Query('brand') requested?:string){
+  const brand=scopeBrand(this.actor(id),this.store.teams,requested);
+  return {policy:brand==='ZHENYAN'?q4PointsPolicy:null};
  }
  @Get('ledger')
  async ledger(@Headers('x-demo-user') id?:string,@Query('brand') requested?:string,@Query('memberId') target?:string,@Query('page') page?:string){

@@ -2,6 +2,7 @@ import {createShopPreview} from './points-shop-preview';
 /** Local demonstration data only. This module is never loaded by production. */
 import type {User,Team} from '../types';
 import type {PointEntry} from '../features/points/types';
+import {q4PointsPolicy} from '../../../api/src/points/q4-policy';
 export function createPointsPreview(user:User,people:User[],teams:Team[]){
  const brandFor=(member:User)=>member.role==='ZHENYAN_ADMIN'?'ZHENYAN':member.role==='YEMEI_ADMIN'?'YEMEI':teams.find(t=>t.id===member.teamId)?.brand;
  const employees=user.role==='SUPER_ADMIN'||people.some(p=>p.id===user.id)?people:[...people,user];
@@ -12,6 +13,10 @@ export function createPointsPreview(user:User,people:User[],teams:Team[]){
   const manage=['SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(user.role);
   const brand=user.role==='SUPER_ADMIN'?(body.brand??q.get('brand')??'ZHENYAN'):brandFor(user);
   if(!brand)return {error:'尚未分配团队，无法查看积分'};
+  if(path==='/points/policy'){
+   if(q.has('brand')&&q.get('brand')!==brand)return {error:'无权查看该积分范围'};
+   return {policy:brand==='ZHENYAN'?q4PointsPolicy:null};
+  }
   if(path.startsWith('/points/shop/'))return shop(path,method,q,body,brand,manage);
   const members=employees.filter(m=>m.active&&m.employmentStatus!=='LEFT'&&brandFor(m)===brand);
   if(path==='/points/entries'&&method==='POST'){

@@ -14,7 +14,7 @@ const statusText={PENDING:'待审批',APPROVED:'已通过',REJECTED:'已驳回'}
 const statusColor={PENDING:'orange',APPROVED:'green',REJECTED:'red'};
 const failure=(e:unknown)=>e instanceof Error?e.message:'暂时无法完成，请重试';
 type Action={kind:'REQUEST';gift:Gift;requestKey:string}|{kind:'APPROVE'|'REJECT';request:Redemption};
-export function PointsShop({brand,canManage,balance,onPointsChanged}:{brand:PointBrand;canManage:boolean;balance:number|null;onPointsChanged:()=>void}){
+export function PointsShop({brand,canManage,balance,onPointsChanged,onOpenPolicy}:{brand:PointBrand;canManage:boolean;balance:number|null;onPointsChanged:()=>void;onOpenPolicy?:()=>void}){
  const [tab,setTab]=useState<'GIFTS'|'REQUESTS'>('GIFTS'),[page,setPage]=useState(1),[requestPage,setRequestPage]=useState(1),[pendingOnly,setPendingOnly]=useState(canManage);
  const [catalog,setCatalog]=useState<GiftPage>(),[requests,setRequests]=useState<RedemptionPage>();
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(false),[listError,setListError]=useState(''),[requestsError,setRequestsError]=useState('');
@@ -52,7 +52,7 @@ export function PointsShop({brand,canManage,balance,onPointsChanged}:{brand:Poin
   catch(e){setOperationError(failure(e));}finally{busy.current=false;setWorking(false);}
  };
  return <section className="points-shop">
-  {context}<header className="points-shop-header"><div><h3><GiftOutlined/> 积分商城</h3><p>提交申请不扣积分和库存，审批通过后扣减。</p></div><Space wrap><Button icon={<ReloadOutlined/>} onClick={reload} loading={loading}>刷新</Button>{canManage&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>setEditor({})}>上传礼品</Button>}</Space></header>
+  {context}<header className="points-shop-header"><div><h3><GiftOutlined/> 积分商城</h3><p>提交申请不扣积分和库存，审批通过后扣减。</p></div><Space wrap>{onOpenPolicy&&<Button onClick={onOpenPolicy}>兑换说明</Button>}<Button icon={<ReloadOutlined/>} onClick={reload} loading={loading}>刷新</Button>{canManage&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>setEditor({})}>上传礼品</Button>}</Space></header>
   <Segmented value={tab} onChange={value=>setTab(value as typeof tab)} options={[{label:'礼品列表',value:'GIFTS'},{label:canManage?`兑换审批${requests?.pendingCount?`（${requests.pendingCount} 待审批）`:''}`:'我的申请',value:'REQUESTS'}]}/>
   {operationError&&<Alert type="error" showIcon message={operationError} action={<Button onClick={reload}>刷新礼品</Button>}/>}
   <Spin spinning={loading}>

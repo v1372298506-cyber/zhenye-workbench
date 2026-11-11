@@ -14,6 +14,22 @@ describe('points permission and business rules',()=>{
   expect(scopeBrand({...actor,role:'SUPER_ADMIN'},teams,'YEMEI')).toBe('YEMEI');
   expect(ledgerMember(member)).toBe(member.id);expect(()=>ledgerMember({...member,role:'MANAGER'},other.id)).toThrow();
  });
+ it('serves the Q4 announcement only in the authorized brand scope',()=>{
+  const manager={...member,id:'manager-a',role:'MANAGER'};
+  const otherAdmin={...other,id:'admin-b',role:'YEMEI_ADMIN'};
+  const globalAdmin={...actor,id:'admin',role:'SUPER_ADMIN',teamId:null};
+  const api=new PointsController({members:[member,manager,actor,other,otherAdmin,globalAdmin],teams} as any);
+
+  for(const id of [member.id,manager.id,actor.id,globalAdmin.id]){
+   expect(api.policy(id,'ZHENYAN').policy?.redemption[0]).toMatchObject({points:'40 积分'});
+  }
+  for(const id of [other.id,otherAdmin.id]){
+   expect(api.policy(id)).toEqual({policy:null});
+   expect(()=>api.policy(id,'ZHENYAN')).toThrow('无权查看该积分范围');
+  }
+  expect(api.policy(globalAdmin.id,'YEMEI')).toEqual({policy:null});
+  expect(()=>api.policy(undefined,'ZHENYAN')).toThrow('请先登录工作台');
+ });
  it('ranks only current employees and keeps missing accounts at a true initial zero',()=>{
   const rows=rank([member,other,{...member,id:'left',active:false},{...member,id:'resigned',employmentStatus:'LEFT'}],teams,[{memberId:'one',balance:50}], 'ZHENYAN');
   expect(rows).toEqual([{memberId:'one',name:'员工甲',teamName:'甲组',balance:50,rank:1}]);
