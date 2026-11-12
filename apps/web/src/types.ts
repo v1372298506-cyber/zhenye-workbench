@@ -1,9 +1,10 @@
 export type Role = 'OPERATOR' | 'MANAGER' | 'SUPER_ADMIN' | 'ZHENYAN_ADMIN' | 'YEMEI_ADMIN';
 export type NewcomerStatus={isNewcomer:boolean;dayNumber:number;label:string};
-export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[];joinedAt:string;joinedAtSource:'CRM'|'MANUAL';employmentStatus:'IN_SERVICE'|'LEFT';leftAt:string|null;managerAssignedAt:string|null };
+export type User = { id:string; name:string; username:string; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; mustChangePassword:boolean;permissions:string[];joinedAt:string;joinedAtSource:'CRM'|'MANUAL';employmentStatus:'IN_SERVICE'|'LEFT';leftAt:string|null;managerAssignedAt:string|null;departmentLead?:boolean;departmentTeamId?:string|null };
 export type LeaveRequest = { id:string;memberId:string;teamId:string;requestedBy:string;leaveDate:string;status:'PENDING'|'APPROVED'|'REJECTED';submittedAt:string;reviewerId:string|null;reviewedAt:string|null;reviewNote:string|null;memberName:string;memberUsername:string;requesterName:string;reviewerName:string|null };
 export type MemberVacation = {id:string;memberId:string;teamId:string;startDate:string;endDate:string;note:string|null;createdBy:string;createdAt:string;memberName:string;memberUsername:string};
-export type Team = { id:string; companyId:string; name:string; brand:'ZHENYAN'|'YEMEI' };
+export type Team = { id:string; companyId:string; name:string; brand:'ZHENYAN'|'YEMEI'; departmentId?:string|null };
+export type Department = {id:string;name:string;brand:Team['brand'];headMemberId:string|null};
 export type WorkApp = { id:string; name:string; description:string; icon:string; url:string; openMode:'EMBED'|'NEW_TAB'; roles:Role[]; teamIds:string[]; sort:number; enabled:boolean };
 export type Goal = { id:string; month:string; scope:'TEAM'|'USER'; userId:string|null; teamId:string|null; metricCode:string; target:number };
 export type Metric = { id:string; code:string; name:string; unit:string };

@@ -1,5 +1,8 @@
 import {PointsCenter} from './features/points/PointsCenter';
 import {AppsAdminPage} from './features/apps-admin/AppsAdminPage';
+import {OrganizationEditor,type OrganizationEdit} from './features/organization/OrganizationEditor';
+import {DepartmentTeamSwitcher} from './features/organization/DepartmentTeamSwitcher';
+import './features/organization/organization.css';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import {startRefreshLoop} from './refresh-schedule';
@@ -102,6 +105,7 @@ import type {
   Task,
   TodayData,
   Team,
+  Department,
   TeamRanking,
   TeamPerformance,
   User,
@@ -835,7 +839,10 @@ function EmbeddedApp({ apps }: { apps: WorkApp[] }) {
   );
 }
 function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
-  const [open, setOpen] = useState<"team" | "member">();
+  const [open, setOpen] = useState(false);
+  const [organizationEdit,setOrganizationEdit]=useState<OrganizationEdit>();
+  const [departments,setDepartments]=useState<Department[]>();
+  const [departmentError,setDepartmentError]=useState(false);
   const [resetting, setResetting] = useState<User>();
   const [editing, setEditing] = useState<User>();
   const [batchRole,setBatchRole]=useState<'MANAGER'|'OPERATOR'>();
@@ -874,6 +881,18 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const newMemberBrand=roleBrand(Form.useWatch('role',form));
   const isGlobalAdmin=data.user?.role==='SUPER_ADMIN';
   const memberRoleLabel=isGlobalAdmin?globalMemberRoleLabel:roleLabel;
+  const canEditOrganization=isAdminRole(data.user?.role);
+  const loadDepartments=async(signal?:AbortSignal)=>{
+    try{
+      const result=await api<Department[]>('/departments',{signal});
+      if(!signal?.aborted){setDepartments(result);setDepartmentError(false);}
+    }catch{if(!signal?.aborted)setDepartmentError(true);}
+  };
+  useEffect(()=>{
+    const controller=new AbortController();
+    void loadDepartments(controller.signal);
+    return()=>controller.abort();
+  },[data.user?.id,data.user?.teamId,data.user?.role]);
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
   const loadLeaveRequests=async()=>{if(data.user?.role==='OPERATOR')return;try{setLeaveRequests(await api<LeaveRequest[]>('/admin/leave-requests'));}catch{setLeaveRequests([]);}};
@@ -886,15 +905,15 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       const v = await form.validateFields();
       if(v.joinedAt?.format)v.joinedAt=v.joinedAt.format('YYYY-MM-DD');
       if(v.role==='MANAGER'||v.role==='OPERATOR')v.permissions=[...(v.pagePermissions??[]),...(v.homeModules??[])];
-      if(open==='member'&&roleBrand(v.role))v.teamId=null;
+      if(roleBrand(v.role))v.teamId=null;
       delete v.pagePermissions;delete v.homeModules;
-      await api(open === "team" ? "/admin/teams" : "/admin/members", {
+      await api("/admin/members", {
         method: "POST",
         body: JSON.stringify(v),
       });
       await data.refreshDirectory();
-      msg.success(open === "team" ? "团队已创建" : "成员已创建");
-      setOpen(undefined);
+      msg.success("成员已创建");
+      setOpen(false);
       setUsernameAutoFill(true);
       form.resetFields();
     } catch (error) {
@@ -1026,34 +1045,20 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       left:members.filter(member=>member.leftAt&&beijingDay(member.leftAt).format('YYYY-MM')===currentMonth),
     };
   };
-  return (
-    <div className="page">
-      {ctx}
-      <Flex justify="space-between" align="center">
-        <div>
-          <Typography.Title level={2}>团队管理</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            当前账号只展示权限范围内的团队成员。
-          </Typography.Paragraph>
-        </div>
-        {data.user?.role !== "OPERATOR" && (
-          <Space>
-            {isAdminRole(data.user?.role)&&<Button onClick={() => setOpen("team")}>新增团队</Button>}
-            {isAdminRole(data.user?.role)&&<Button danger={pendingLeaveRequests.length>0} onClick={() => setLeaveApprovalOpen(true)}>离职审批{pendingLeaveRequests.length?` (${pendingLeaveRequests.length})`:''}</Button>}
-            <Button onClick={()=>{setVacationOpen(true);setVacationMemberId(undefined);setVacationDays([]);setVacationNote('');setVacationWeekOffset(0);void loadVacations();}}>休假排班</Button>
-            <Button type="primary" onClick={() => {setUsernameAutoFill(true);form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen("member");}}>
-              新增成员
-            </Button>
-          </Space>
-        )}
-      </Flex>
-      <Row gutter={[16, 16]} className="team-summary desktop-scroll-list" tabIndex={0} aria-label="团队列表">
-        {scopedTeams.map((t) => {
+  const visibleDepartments=(departments??[]).map(department=>({
+    department,teams:scopedTeams.filter(team=>team.departmentId===department.id),
+  })).filter(section=>canEditOrganization||section.teams.length>0);
+  const visibleDepartmentIds=new Set(visibleDepartments.map(section=>section.department.id));
+  const unassignedTeams=scopedTeams.filter(team=>!team.departmentId||!visibleDepartmentIds.has(team.departmentId));
+  const renderTeam=(t:Team)=>{
           const movement=teamStaffMovement(t.id), movementOpen=staffMovementOpenTeamId===t.id;
           return <Col xs={24} md={8} key={t.id}>
-            <Card className="team-overview-card" extra={isAdminRole(data.user?.role)?<Space>{data.user?.role==='SUPER_ADMIN'&&<Select size="small" value={t.brand??'ZHENYAN'} style={{width:90}} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]} onChange={async brand=>{await api(`/admin/teams/${t.id}`,{method:'PATCH',body:JSON.stringify({brand})});await data.refreshDirectory();msg.success('团队品牌归属已更新');}}/>}<Button danger type="link" onClick={()=>setDeletingTeam(t)}>删除团队</Button></Space>:<Tag color="purple">当前范围</Tag>}>
+            <Card className="team-overview-card" title={t.name} extra={canEditOrganization?<Space>
+              <Button type="link" size="small" disabled={!departments} onClick={()=>setOrganizationEdit({kind:'TEAM',team:t})}>编辑小组</Button>
+              <Button danger type="link" size="small" onClick={()=>setDeletingTeam(t)}>删除</Button>
+            </Space>:undefined}>
               <Statistic
-                title={<span>{t.name}<br/><Typography.Text type="secondary">组长：{scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></span>}
+                title={<Space wrap>{isGlobalAdmin&&<Tag>{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}<Typography.Text type="secondary">组长 {scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></Space>}
                 value={scopedMembers.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT').length}
                 suffix="人"
               />
@@ -1075,8 +1080,55 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               </div>}
             </Card>
           </Col>;
-        })}
-      </Row>
+  };
+  return (
+    <div className="page">
+      {ctx}
+      <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
+        <div>
+          <Typography.Title level={2}>团队管理</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            当前账号只展示权限范围内的团队成员。
+          </Typography.Paragraph>
+        </div>
+        {data.user?.role !== "OPERATOR" && (
+          <Space wrap>
+            {canEditOrganization&&<>
+              <Button disabled={!departments} onClick={()=>setOrganizationEdit({kind:'DEPARTMENT'})}>新增部门</Button>
+              <Button disabled={!departments} onClick={()=>setOrganizationEdit({kind:'TEAM'})}>新增小组</Button>
+            </>}
+            {isAdminRole(data.user?.role)&&<Button danger={pendingLeaveRequests.length>0} onClick={() => setLeaveApprovalOpen(true)}>离职审批{pendingLeaveRequests.length?` (${pendingLeaveRequests.length})`:''}</Button>}
+            <Button onClick={()=>{setVacationOpen(true);setVacationMemberId(undefined);setVacationDays([]);setVacationNote('');setVacationWeekOffset(0);void loadVacations();}}>休假排班</Button>
+            <Button type="primary" onClick={() => {setUsernameAutoFill(true);form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen(true);}}>
+              新增成员
+            </Button>
+          </Space>
+        )}
+      </Flex>
+      {departmentError&&<Alert type="warning" showIcon message="部门列表暂时无法读取" action={<Button onClick={()=>void loadDepartments()}>重试</Button>}/>}
+      <div className="team-summary desktop-scroll-list" tabIndex={0} aria-label="组织架构">
+        {visibleDepartments.map(({department,teams})=><section className="team-organization-section" key={department.id}>
+          <Flex align="center" justify="space-between" wrap="wrap" gap={8}>
+            <Space wrap><Typography.Title level={4}>{department.name}</Typography.Title>
+              {isGlobalAdmin&&<Tag>{department.brand==='YEMEI'?'野美':'帧颜'}</Tag>}
+              {canEditOrganization&&<Typography.Text type="secondary">{teams.length} 个小组{department.headMemberId&&scopedMembers.find(member=>member.id===department.headMemberId)?.name?` · 负责人 ${scopedMembers.find(member=>member.id===department.headMemberId)?.name}`:''}</Typography.Text>}
+            </Space>
+            {canEditOrganization&&<Button onClick={()=>setOrganizationEdit({kind:'DEPARTMENT',department})}>编辑部门</Button>}
+          </Flex>
+          {teams.length?<Row gutter={[16,16]}>{teams.map(renderTeam)}</Row>:<Typography.Text type="secondary">暂无小组</Typography.Text>}
+        </section>)}
+        {unassignedTeams.length>0&&<section className="team-organization-section">
+          {canEditOrganization&&departments&&<Typography.Title level={4}>未分配部门</Typography.Title>}
+          <Row gutter={[16,16]}>{unassignedTeams.map(renderTeam)}</Row>
+        </section>}
+      </div>
+      {organizationEdit&&data.user&&departments&&<OrganizationEditor edit={organizationEdit} user={data.user}
+        teams={scopedTeams} members={scopedMembers} departments={departments} onClose={()=>setOrganizationEdit(undefined)}
+        onSaved={async()=>{
+          const results=await Promise.allSettled([data.refreshDirectory(),loadDepartments()]);
+          if(results[0].status==='rejected')msg.warning('已保存，团队列表暂未更新，请刷新页面。');
+          else msg.success('已保存');
+        }}/>}
       <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>} extra={isAdminRole(data.user?.role)?<Space wrap><Button onClick={()=>openBatchPermissions('MANAGER')}>批量设置组长模块</Button><Button type="primary" onClick={()=>openBatchPermissions('OPERATOR')}>批量设置组员模块</Button></Space>:null}>
       <div className="team-member-toolbar">
         <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${roleCounts.MANAGER+roleCounts.OPERATOR})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
@@ -1107,9 +1159,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </Drawer>
       </Card>
       <Modal
-        title={open === "team" ? "新增团队" : "新增成员"}
-        open={!!open}
-        onCancel={() => {setOpen(undefined);setUsernameAutoFill(true);}}
+        title="新增成员"
+        open={open}
+        onCancel={() => {setOpen(false);setUsernameAutoFill(true);}}
         onOk={create}
         okText="保存"
         confirmLoading={saving}
@@ -1117,15 +1169,12 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       >
         <Form form={form} layout="vertical">
           <Form.Item
-            label={open === "team" ? "团队名称" : "成员姓名"}
+            label="成员姓名"
             name="name"
             rules={[{ required: true }]}
           >
-            <Input onChange={event=>{const name=event.target.value;if(open==='member'&&usernameAutoFill)void usernameFromName(name).then(username=>{if(usernameAutoFill&&form.getFieldValue('name')===name)form.setFieldValue('username',username);});}} />
+            <Input onChange={event=>{const name=event.target.value;if(usernameAutoFill)void usernameFromName(name).then(username=>{if(usernameAutoFill&&form.getFieldValue('name')===name)form.setFieldValue('username',username);});}} />
           </Form.Item>
-          {open==='team'&&<Form.Item label="所属品牌父类" name="brand" initialValue="ZHENYAN" rules={[{required:true,message:'请选择品牌'}]} extra="团队及组长、组员将自动归入该品牌，并使用对应品牌大盘作为对标。"><Select options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/></Form.Item>}
-          {open === "member" && (
-            <>
               <Form.Item
                 label="登录账号"
                 name="username"
@@ -1167,8 +1216,6 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               >
                 <Switch />
               </Form.Item>
-            </>
-          )}
         </Form>
       </Modal>
       <Modal title={`重置密码·${resetting?.name ?? ""}`} open={!!resetting} onCancel={() => setResetting(undefined)} onOk={resetPassword} okText="确认重置">
@@ -1707,13 +1754,14 @@ export default function App() {
           </div>
         </div>
         <Space className="user-actions" size={12}>
+          <DepartmentTeamSwitcher user={data.user!} teamName={data.teams.find(team=>team.id===data.user?.departmentTeamId)?.name}/>
           {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR'||isAdminRole(data.user!.role))&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
           <NotificationCenter user={data.user!} onChanged={data.refreshDirectory}/>
           <PointsCenter user={data.user!}/>
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
-            <small>{roleLabel[data.user!.role]}</small>
+            <small>{data.user!.departmentLead?'部门负责人':roleLabel[data.user!.role]}</small>
           </div>
           {!standalone&&<Button className="install-button" onClick={()=>void install()}>安装到桌面</Button>}
           <Button

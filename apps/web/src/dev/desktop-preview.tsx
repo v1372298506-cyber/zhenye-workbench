@@ -2,7 +2,7 @@ import {createPointsPreview} from './points-preview';
 /** Development-only, in-memory fixtures. No server, CRM request or persistent business data. */
 import dayjs from 'dayjs';
 import './visual-skins.css';
-import type {Role,User,Team,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter} from '../types';
+import type {Role,User,Team,Department,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter} from '../types';
 export const previewRoles:Role[]=['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'];
 const date=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 export function installDesktopPreview(){
@@ -15,7 +15,8 @@ export function installDesktopPreview(){
   const skinUrl=(value:string)=>{const next=new URL(location.href);next.searchParams.set('preview','desktop');next.searchParams.set('role',role);next.searchParams.set('skin',value);return `${next.pathname}${next.search}`;};
   const scenario=params.get('scenario')??'normal';
   const currentDate=date(),yesterday=dayjs(currentDate).subtract(1,'day').format('YYYY-MM-DD'),month=currentDate.slice(0,7),now=new Date().toISOString();
-  const teams:Team[]=[{id:'demo-t1',companyId:'demo',name:'示例进取组',brand:'ZHENYAN'},{id:'demo-t2',companyId:'demo',name:'示例向阳组',brand:'YEMEI'}];
+  const teams:Team[]=[{id:'demo-t1',companyId:'demo',name:'示例进取组',brand:'ZHENYAN',departmentId:'demo-department'},{id:'demo-t2',companyId:'demo',name:'示例向阳组',brand:'YEMEI'}];
+  const departments:Department[]=[{id:'demo-department',name:'示例一部',brand:'ZHENYAN',headMemberId:null}];
   const base={active:true,mustChangePassword:false,permissions:[],joinedAt:'2026-07-01T00:00:00Z',joinedAtSource:'MANUAL' as const,employmentStatus:'IN_SERVICE' as const,leftAt:null,managerAssignedAt:null};
   const names=['陈桐','林夏','周宁','许晴','唐辰','沈禾','宋悦','叶青','方圆','苏黎','陆遥','季安'];
   const members:User[]=teams.flatMap((team,ti)=>[{...base,id:`demo-m${ti}`,name:ti?'示例组长乙':'示例组长甲',username:`demo-manager-${ti}`,crmEmployeeId:`demo-crm-m${ti}`,role:'MANAGER' as const,teamId:team.id},...names.map((name,index)=>({...base,id:`demo-u${ti}-${index}`,name:`示例${name}`,username:`demo-member-${ti}-${index}`,crmEmployeeId:`demo-crm-${ti}-${index}`,role:'OPERATOR' as const,teamId:team.id,joinedAt:index===11?`${month}-08T00:00:00Z`:base.joinedAt}))]);
@@ -47,6 +48,21 @@ export function installDesktopPreview(){
     let payload:unknown;
     const submitted=typeof init?.body==='string'?JSON.parse(init.body):init?.body instanceof FormData?Object.fromEntries(init.body.entries()):{};
     if(path.startsWith('/points'))payload=pointPreview(path,method,q,submitted);
+    else if(path==='/departments')payload=departments.filter(item=>role==='SUPER_ADMIN'||allowedTeams.some(team=>team.departmentId===item.id)||item.brand===role.replace('_ADMIN',''));
+    else if(role==='SUPER_ADMIN'&&((method==='POST'&&path==='/admin/departments')||(method==='PATCH'&&path.startsWith('/admin/departments/')))){
+      const existing=departments.find(item=>item.id===path.split('/')[3]);
+      const department:Department={id:existing?.id??crypto.randomUUID(),brand:existing?.brand??submitted.brand,name:submitted.name,headMemberId:submitted.headMemberId??null};
+      if(existing)Object.assign(existing,department);else departments.push(department);
+      const selected=new Set<string>(submitted.teamIds??[]);
+      for(const team of teams)if(selected.has(team.id))team.departmentId=department.id;else if(team.departmentId===department.id)team.departmentId=null;
+      payload=department;
+    }
+    else if(role==='SUPER_ADMIN'&&((method==='POST'&&path==='/admin/teams')||(method==='PATCH'&&path.startsWith('/admin/teams/')))){
+      const existing=teams.find(item=>item.id===path.split('/')[3]);
+      const team:Team={id:existing?.id??crypto.randomUUID(),companyId:'demo',brand:submitted.brand??existing?.brand,name:submitted.name,departmentId:submitted.departmentId??null};
+      if(existing)Object.assign(existing,team);else teams.push(team);
+      payload=team;
+    }
     else if(path==='/admin/apps'&&method==='GET')payload=demoApps;
     else if(path.startsWith('/admin/apps/')&&method==='DELETE'){demoApps=demoApps.filter(item=>item.id!==path.split('/').pop());payload={success:true};}
     else if(method==='PATCH'&&/^\/daily-reports\/[^/]+\/review$/.test(path)){const id=path.split('/')[2];let found:DailyReport|undefined;for(const list of reportDays.values()){const item=list.find(row=>row.id===id);if(item){item.status=submitted.status;item.reviewNote=submitted.reviewNote;item.reviewedAt=new Date().toISOString();found=item;}}payload=found??{error:'REPORT_NOT_FOUND'};}

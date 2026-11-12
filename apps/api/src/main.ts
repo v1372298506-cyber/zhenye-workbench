@@ -22,7 +22,8 @@ import { personalBenchmark } from './personal-benchmark';
 import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} from './crm-read-plan';
 import {managerRecords} from './manager-records';
 import {ManagementRefreshes} from './management-refresh';
-import { WorkbenchStore } from './store';
+import { WorkbenchStore, type StoredDepartment, type StoredTeam } from './store';
+import { belongsToDepartmentBrand, canViewDepartment, departmentContext, leadsDepartment, managedDepartmentTeams } from './department-access';
 import { DispatchReferenceController } from './dispatch-reference/api';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
@@ -32,7 +33,7 @@ import { yesterdayLeadCompletion } from './yesterday-lead-completion';
 import { newcomerStatus, onboardingLeadTarget } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
 import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope';
-import { canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
+import { adminBrand, canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
 import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue, historicalValueAverage } from './historical-dispatch-value';
 import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
@@ -48,7 +49,12 @@ import { LocalLibraryStorage, verifyLocalToken } from './learning-library/storag
 import { createLibraryStorage } from './learning-library/create-storage';
 
 const store = new WorkbenchStore();
-const currentUser = (id?: string) => measureQueryStage('actorLookup',()=>store.members.find((m) => m.id === id && m.active) ?? store.members.find((m) => m.role === 'OPERATOR' && m.active) ?? store.members[0]);
+const accountUser = (id?: string) => store.members.find(m=>m.id===id&&m.active)??store.members.find(m=>m.role==='OPERATOR'&&m.active)??store.members[0];
+const currentUser = (id?: string) => measureQueryStage('actorLookup',()=>{
+  const actor=accountUser(id),scope=departmentContext.getStore();
+  // Reuse the selected team's manager permissions without changing the account or reviewer identity.
+  return scope&&scope.actorId===id?{...actor,role:'MANAGER' as const,teamId:scope.teamId,permissions:[]}:actor;
+});
 const canManage = (role: Role) => role === 'MANAGER' || isAdmin({role});
 const canManagerEditMember = (actor:any, member:any) => actor.role==='MANAGER'&&!!actor.teamId&&member.teamId===actor.teamId&&member.role==='OPERATOR';
 const teamsForActor = (actor:any) => visibleTeamsFor(actor,store.teams);
@@ -56,6 +62,8 @@ const scopedTeamIds = (actor:any) => new Set(teamsForActor(actor).map(team=>team
 const canAccessTeamScope = (actor:any,teamId:string|null|undefined) => measureQueryStage('scopeCheck',()=>canAccessTeam(actor,teamId,store.teams));
 const canAccessMemberScope = (actor:any,member:any) => measureQueryStage('scopeCheck',()=>canAccessMember(actor,member,store.teams));
 const isBrandScopedAdmin = (actor:any) => isBrandAdmin(actor);
+const validOrganizationBrand = (brand:unknown):brand is StoredTeam['brand']=>brand==='ZHENYAN'||brand==='YEMEI';
+const organizationName = (name:unknown)=>typeof name==='string'?name.trim():'';
 const libraryStorage = createLibraryStorage();
 const libraryActorOf = (member:any) => ({id:member.id,role:member.role,teamId:member.teamId??null});
 /**
@@ -109,7 +117,7 @@ const snapshotCacheMs = (endDate:string) => endDate<shanghaiDate()?Math.max(300_
 const evidenceDirectory = () => resolve(process.env.EVIDENCE_DIR ?? resolve(dirname(resolve(process.env.DATA_FILE ?? '../../data/workbench.json')), 'evidence'));
 const issueToken = (member:any) => new SignJWT({ username:member.username, role:member.role, version:member.tokenVersion??0 }).setProtectedHeader({alg:'HS256'}).setSubject(member.id).setIssuedAt().setExpirationTime('12h').sign(sessionSecret());
 
-class AuthMiddleware implements NestMiddleware {
+export class AuthMiddleware implements NestMiddleware {
   private jwks?: ReturnType<typeof createRemoteJWKSet>;
   private async getJwks(issuer:string) {
     if (this.jwks) return this.jwks;
@@ -119,6 +127,14 @@ class AuthMiddleware implements NestMiddleware {
     if (!metadata.jwks_uri) throw new Error('OIDC_JWKS_MISSING');
     this.jwks = createRemoteJWKSet(new URL(metadata.jwks_uri));
     return this.jwks;
+  }
+  private accept(req:Request,res:Response,next:NextFunction,member:ReturnType<typeof accountUser>){
+    req.headers['x-demo-user']=member.id;
+    const selected=req.headers['x-workbench-department-team'];
+    if(selected===undefined)return next();
+    const team=typeof selected==='string'&&managedDepartmentTeams(member,store.departments,store.teams).find(item=>item.id===selected);
+    if(!team)return res.status(403).json({error:'DEPARTMENT_TEAM_FORBIDDEN'});
+    return departmentContext.run({actorId:member.id,teamId:team.id},next);
   }
   async use(req: Request, res: Response, next: NextFunction) {
     const mode = process.env.AUTH_MODE ?? 'local';
@@ -130,8 +146,7 @@ class AuthMiddleware implements NestMiddleware {
         const { payload } = await jwtVerify(token, sessionSecret(), { algorithms:['HS256'] });
         const member = store.members.find((item) => item.id === payload.sub && item.active);
         if (!member || Number(payload.version) !== (member.tokenVersion??0)) return res.status(401).json({ error:'SESSION_REVOKED' });
-        req.headers['x-demo-user'] = member.id;
-        return next();
+        return this.accept(req,res,next,member);
       } catch { return res.status(401).json({ error:'INVALID_TOKEN' }); }
     }
     if (mode !== 'oidc') return res.status(503).json({ error:'AUTH_NOT_CONFIGURED' });
@@ -144,8 +159,7 @@ class AuthMiddleware implements NestMiddleware {
       const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && normalizeUsername(item.username) === username)));
       if (!member) return res.status(403).json({ error:'ACCOUNT_NOT_BOUND' });
       if (!member.authSubject) { member.authSubject = payload.sub ?? null; await store.save(); }
-      req.headers['x-demo-user'] = member.id;
-      return next();
+      return this.accept(req,res,next,member);
     } catch {
       return res.status(401).json({ error:'INVALID_TOKEN' });
     }
@@ -216,14 +230,26 @@ export class ApiController {
     this.loginAttempts.delete(attemptKey); return { token:await issueToken(member), user:publicMember(member) };
   }
   @Post('auth/change-password') async changePassword(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
-    const member=currentUser(id); const current=String(body.currentPassword??''); const next=String(body.newPassword??'');
+    const member=accountUser(id); const current=String(body.currentPassword??''); const next=String(body.newPassword??'');
     if (!validPassword(member,current)) return { error:'CURRENT_PASSWORD_INCORRECT' };
     if (next.length<8) return { error:'PASSWORD_TOO_SHORT' };
     setPassword(member,next,false); await store.save(); await this.audit(id,'PASSWORD_CHANGE','MEMBER',member.id); return { token:await issueToken(member), user:publicMember(member) };
   }
-  @Get('me') me(@Headers('x-demo-user') id?: string) { return publicMember(currentUser(id)); }
+  @Get('me') me(@Headers('x-demo-user') id?: string) {
+    const user=currentUser(id),account=accountUser(id);
+    return {...publicMember(user),departmentLead:store.departments?.some(department=>leadsDepartment(account,department,store.teams))??false,
+      departmentTeamId:departmentContext.getStore()?.teamId??null};
+  }
   @Get('companies') companies() { return [company]; }
   @Get('teams') listTeams(@Headers('x-demo-user') id?: string) { return visibleTeams(currentUser(id),store.teams); }
+  @Get('departments') listDepartments(@Headers('x-demo-user') id?:string) {
+    const actor=currentUser(id);
+    const ownDepartment=store.teams.find(team=>team.id===actor.teamId)?.departmentId;
+    return store.departments.filter(department=>canViewDepartment(actor,department,store.teams)||department.id===ownDepartment);
+  }
+  @Get('departments/managed-teams') listManagedDepartmentTeams(@Headers('x-demo-user') id?:string) {
+    return managedDepartmentTeams(accountUser(id),store.departments,store.teams);
+  }
   @Get('members') listMembers(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
     return (isGlobalAdmin(user) ? store.members : isBrandScopedAdmin(user) ? store.members.filter((member)=>canAccessMemberScope(user,member)) : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
@@ -293,7 +319,7 @@ export class ApiController {
     const issueSummary=String(body.issueSummary??'').trim(),actions=String(body.actions??'').trim(),tomorrowPlan=String(body.tomorrowPlan??'').trim();const followUpMemberIds:string[]=[...new Set<string>((Array.isArray(body.followUpMemberIds)?body.followUpMemberIds:[]).map((value:unknown)=>String(value)))];
     if(date!==shanghaiDate())return {error:'ONLY_TODAY_ALLOWED'};if(!issueSummary||!actions||!tomorrowPlan)return {error:'REVIEW_FIELDS_REQUIRED'};
     const teamMemberIds=new Set(store.members.filter((member)=>member.active&&member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN').map((member)=>member.id));if(followUpMemberIds.some((memberId)=>!teamMemberIds.has(memberId)))return {error:'OUTSIDE_TEAM'};
-    const review=await store.upsertManagementReview({id:`${date}:${actor.id}`,date,managerId:actor.id,teamId:actor.teamId,issueSummary,actions,followUpMemberIds,tomorrowPlan,submittedAt:new Date()});await this.audit(id,'MANAGEMENT_REVIEW_SAVE','MANAGEMENT_REVIEW',review.id,{date,teamId:actor.teamId,followUpCount:followUpMemberIds.length});return review;
+    const review=await store.upsertManagementReview({id:`${date}:${actor.id}:${actor.teamId}`,date,managerId:actor.id,teamId:actor.teamId,issueSummary,actions,followUpMemberIds,tomorrowPlan,submittedAt:new Date()});await this.audit(id,'MANAGEMENT_REVIEW_SAVE','MANAGEMENT_REVIEW',review.id,{date,teamId:actor.teamId,followUpCount:followUpMemberIds.length});return review;
   }
   @Get('apps') listApps(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
@@ -731,18 +757,75 @@ export class ApiController {
     Object.assign(app, { ...body, id: app.id, sort: body.sort === undefined ? app.sort : Number(body.sort) }); await store.save(); await this.audit(userId,'APP_UPDATE','APP',app.id,{name:app.name,enabled:app.enabled}); return app;
   }
   @Delete('admin/apps/:id') async deleteApp(@Headers('x-demo-user') id:string|undefined,@Param('id') appId:string) {if(currentUser(id).role!=='SUPER_ADMIN')return {error:'FORBIDDEN'};const index=store.apps.findIndex((app)=>app.id===appId);if(index<0)return {error:'NOT_FOUND'};const [app]=store.apps.splice(index,1);await store.save();await this.audit(id,'APP_DELETE','APP',appId,{name:app.name});return {success:true};}
+  private async saveDepartment(actor:ReturnType<typeof currentUser>,body:Record<string,unknown>,department?:StoredDepartment) {
+    const ownBrand=adminBrand(actor);
+    const brand=department?.brand??body.brand??ownBrand;
+    if(!validOrganizationBrand(brand))return {error:'INVALID_BRAND'};
+    if((ownBrand&&ownBrand!==brand)||(body.brand!==undefined&&body.brand!==brand))return {error:'OUTSIDE_SCOPE'};
+    const name=body.name===undefined?department?.name??'':organizationName(body.name);
+    if(!name||name.length>80)return {error:'INVALID_DEPARTMENT_NAME'};
+    if(store.departments.some(item=>item.id!==department?.id&&item.brand===brand&&item.name===name))return {error:'DUPLICATE_DEPARTMENT_NAME'};
+    const headMemberId=body.headMemberId===undefined?department?.headMemberId??null:body.headMemberId;
+    if(headMemberId!==null&&typeof headMemberId!=='string')return {error:'INVALID_DEPARTMENT_HEAD'};
+    if(body.headMemberId!==undefined&&headMemberId!==null){
+      const head=store.members.find(member=>member.id===headMemberId);
+      if(!head||!belongsToDepartmentBrand(head,{brand},store.teams))return {error:'INVALID_DEPARTMENT_HEAD'};
+    }
+    const teamIds=body.teamIds;
+    if(teamIds!==undefined&&(!Array.isArray(teamIds)||teamIds.some(id=>typeof id!=='string'||!store.teams.some(team=>team.id===id&&team.brand===brand))))return {error:'INVALID_DEPARTMENT_TEAMS'};
+
+    const saved={id:department?.id??randomUUID(),name,brand,headMemberId};
+    if(department)Object.assign(department,saved);
+    else store.departments.push(saved);
+    if(Array.isArray(teamIds)){
+      const selected=new Set(teamIds);
+      for(const team of store.teams){
+        if(selected.has(team.id))team.departmentId=saved.id;
+        else if(team.departmentId===saved.id)team.departmentId=null;
+      }
+    }
+    await store.save();
+    await this.audit(actor.id,department?'DEPARTMENT_UPDATE':'DEPARTMENT_CREATE','DEPARTMENT',saved.id,{name,brand,headMemberId,teamIds});
+    return saved;
+  }
+  @Post('admin/departments') async createDepartment(@Headers('x-demo-user') id:string|undefined,@Body() body:Record<string,unknown>) {
+    const actor=currentUser(id);
+    if(!isAdmin(actor))return {error:'FORBIDDEN'};
+    return this.saveDepartment(actor,body);
+  }
+  @Patch('admin/departments/:id') async updateDepartment(@Headers('x-demo-user') id:string|undefined,@Param('id') departmentId:string,@Body() body:Record<string,unknown>) {
+    const actor=currentUser(id);
+    if(!isAdmin(actor))return {error:'FORBIDDEN'};
+    const department=store.departments.find(item=>item.id===departmentId);
+    if(!department||!canViewDepartment(actor,department,store.teams))return {error:'NOT_FOUND'};
+    return this.saveDepartment(actor,body,department);
+  }
   @Post('admin/teams') async createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
-    const brand=['ZHENYAN','YEMEI'].includes(body.brand)?body.brand:'ZHENYAN';const team = { id: `team-${Date.now()}`, companyId: company.id, name: String(body.name ?? '').trim(),brand };
-    if(isBrandScopedAdmin(actor)&&brand!==(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'))return {error:'OUTSIDE_SCOPE'};
-    store.teams.push(team); await store.save(); await this.audit(id,'TEAM_CREATE','TEAM',team.id,{name:team.name,brand}); return team;
+    const ownBrand=adminBrand(actor),brand=body.brand??ownBrand??'ZHENYAN';
+    if(!validOrganizationBrand(brand))return {error:'INVALID_BRAND'};
+    if(ownBrand&&brand!==ownBrand)return {error:'OUTSIDE_SCOPE'};
+    const name=organizationName(body.name);
+    if(!name||name.length>80)return {error:'INVALID_TEAM_NAME'};
+    const departmentId=body.departmentId??null;
+    if(departmentId!==null&&!store.departments.some(item=>item.id===departmentId&&item.brand===brand))return {error:'INVALID_TEAM_DEPARTMENT'};
+    const team:StoredTeam={id:`team-${randomUUID()}`,companyId:company.id,name,brand,departmentId};
+    store.teams.push(team);
+    await store.save(); await this.audit(id,'TEAM_CREATE','TEAM',team.id,{name,brand,departmentId}); return team;
   }
   @Patch('admin/teams/:id') async updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
     const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
     const team = store.teams.find((item) => item.id === teamId); if (!team) return { error: 'NOT_FOUND' };
     if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
     if(isBrandScopedAdmin(actor)&&body.brand!==undefined)return {error:'BRAND_CHANGE_FORBIDDEN'};
-    if (body.name) team.name = String(body.name).trim();if(['ZHENYAN','YEMEI'].includes(body.brand))team.brand=body.brand; await store.save(); await this.audit(id,'TEAM_UPDATE','TEAM',team.id,{name:team.name,brand:team.brand}); return team;
+    const name=body.name===undefined?team.name:organizationName(body.name);
+    if(!name||name.length>80)return {error:'INVALID_TEAM_NAME'};
+    const brand=body.brand===undefined?team.brand:body.brand;
+    if(!validOrganizationBrand(brand))return {error:'INVALID_BRAND'};
+    const departmentId=body.departmentId===undefined?(brand===team.brand?team.departmentId??null:null):body.departmentId;
+    if(departmentId!==null&&!store.departments.some(item=>item.id===departmentId&&item.brand===brand))return {error:'INVALID_TEAM_DEPARTMENT'};
+    Object.assign(team,{name,brand,departmentId});
+    await store.save(); await this.audit(id,'TEAM_UPDATE','TEAM',team.id,{name,brand,departmentId}); return team;
   }
   @Delete('admin/teams/:id') async deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
     const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
@@ -1456,7 +1539,7 @@ export class ApiController {
   @Post('tasks') async createTask(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const user = currentUser(id);
     if (!canManage(user.role)) return { error: 'FORBIDDEN' };
-    const assignee = currentUser(body.assigneeId);
+    const assignee = accountUser(body.assigneeId);
     if (user.role === 'MANAGER' && assignee.teamId !== user.teamId) return { error: 'OUTSIDE_TEAM' };
     if(isBrandScopedAdmin(user)&&!canAccessMemberScope(user,assignee))return {error:'OUTSIDE_SCOPE'};
     const followUpId=body.followUpId?String(body.followUpId):undefined;if(followUpId){const followUp=(await store.managementFollowUps({teamId:assignee.teamId??undefined})).find((item)=>item.id===followUpId&&item.memberId===assignee.id&&item.status!=='GREEN');if(!followUp)return {error:'INVALID_FOLLOW_UP'};}

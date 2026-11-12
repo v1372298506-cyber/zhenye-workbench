@@ -67,11 +67,23 @@ enum ResourceForm {
   VIDEO
 }
 
+model Department {
+  id           String @id
+  name         String
+  brand        String
+  headMemberId String?
+  teams        Team[]
+  @@unique([brand, name])
+}
+
 model Team {
-  id        String @id
-  companyId String
-  name      String
-  brand     String @default("ZHENYAN")
+  id           String @id
+  companyId    String
+  name         String
+  brand        String @default("ZHENYAN")
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  @@index([departmentId])
 }
 
 model Member {
@@ -674,7 +686,7 @@ model ManagementReview {
   submittedAt       DateTime
   updatedAt         DateTime @updatedAt
 
-  @@unique([date, managerId])
+  @@unique([date, managerId, teamId])
   @@index([date])
   @@index([teamId, date])
 }

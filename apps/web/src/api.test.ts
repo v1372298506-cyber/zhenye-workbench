@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { api,apiUrl, isAbsoluteUrl,setAccessToken, uploadToTicket } from './api';
+import { api,apiUrl, isAbsoluteUrl,setAccessToken,setDepartmentTeam, uploadToTicket } from './api';
 
 describe('在途 GET 隔离',()=>{
   it('不缓存完成结果，也不合并写入请求',async()=>{
@@ -9,6 +9,21 @@ describe('在途 GET 隔离',()=>{
   it('账号切换不会共用结果，延迟启动也保留调用时的身份',async()=>{
     const fetchMock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({ok:true})});vi.stubGlobal('fetch',fetchMock);
     try{setAccessToken(undefined);const anonymous=api('/identity');setAccessToken('test-account-a');const first=api('/identity');setAccessToken('test-account-b');const second=api('/identity');await Promise.all([anonymous,first,second]);expect(fetchMock).toHaveBeenCalledTimes(3);const headers=fetchMock.mock.calls.map(call=>call[1].headers.Authorization);expect(headers).toEqual([undefined,'Bearer test-account-a','Bearer test-account-b']);}finally{setAccessToken(undefined);vi.unstubAllGlobals();}
+  });
+  it('按小组隔离在途查询，授权撤回后重新读取个人工作台身份',async()=>{
+    const fetchMock=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({ok:true})});
+    vi.stubGlobal('fetch',fetchMock);
+    vi.stubGlobal('sessionStorage',{setItem:vi.fn(),removeItem:vi.fn()});
+    try {
+      setAccessToken('test-department-lead');
+      setDepartmentTeam('team-a');const first=api('/members');
+      setDepartmentTeam('team-b');const second=api('/members');
+      await Promise.all([first,second]);
+      expect(fetchMock.mock.calls.map(call=>call[1].headers['X-Workbench-Department-Team'])).toEqual(['team-a','team-b']);
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({error:'DEPARTMENT_TEAM_FORBIDDEN'}),{status:403}));
+      await api('/me');
+      expect(fetchMock.mock.calls.slice(-2).map(call=>call[1].headers['X-Workbench-Department-Team'])).toEqual(['team-b',undefined]);
+    } finally {setAccessToken(undefined);vi.unstubAllGlobals();}
   });
 });
 

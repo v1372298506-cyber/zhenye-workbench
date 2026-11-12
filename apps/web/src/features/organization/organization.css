@@ -1,0 +1,27 @@
+.team-organization-section {
+  margin-bottom: 16px;
+}
+
+.team-organization-section > .ant-flex {
+  margin-bottom: 10px;
+}
+
+.team-organization-section .ant-typography h4,
+.team-organization-section h4.ant-typography {
+  margin: 0;
+}
+
+.department-team-switch {
+  max-width: 170px;
+}
+
+.department-team-switch > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 600px) {
+  .department-team-switch > span:not(.anticon) {
+    display: none;
+  }
+}

@@ -1,6 +1,6 @@
 /** Registered GET query templates only. Never log actual IDs or query strings. */
 export const GET_QUERY_ROUTES=[
-  'health','evidence-files/:fileId','me','companies','teams','members','admin/leave-requests','member-vacations',
+  'health','evidence-files/:fileId','me','companies','teams','departments','departments/managed-teams','members','admin/leave-requests','member-vacations',
   'management-reviews','management-alert-rules','apps','battle-steps','admin/battle-steps','learning/modules',
   'learning/submissions','admin/learning/modules','learning-library/options','learning-library/collections',
   'learning-library/resources','learning-library/my-submissions','learning-library/resources/:id',
