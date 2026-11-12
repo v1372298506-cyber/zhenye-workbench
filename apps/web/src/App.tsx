@@ -2,6 +2,7 @@ import {PointsCenter} from './features/points/PointsCenter';
 import {AppsAdminPage} from './features/apps-admin/AppsAdminPage';
 import {OrganizationEditor,type OrganizationEdit} from './features/organization/OrganizationEditor';
 import {DepartmentTeamSwitcher} from './features/organization/DepartmentTeamSwitcher';
+import {ALL_TEAMS,UNASSIGNED_TEAMS,TeamDirectory,departmentChoices,teamsInDepartment,type DirectoryTab} from './features/organization/TeamDirectory';
 import './features/organization/organization.css';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
@@ -859,7 +860,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [memberEmploymentFilter,setMemberEmploymentFilter]=useState<'IN_SERVICE'|'LEFT'|'ALL'>('IN_SERVICE');
   const [memberBrandFilter,setMemberBrandFilter]=useState<BrandKey>('ALL');
   const [memberTeamFilter,setMemberTeamFilter]=useState('ALL');
-  const [staffMovementOpenTeamId,setStaffMovementOpenTeamId]=useState<string>();
+  const [directoryTab,setDirectoryTab]=useState<DirectoryTab>('TEAMS');
+  const [departmentFilter,setDepartmentFilter]=useState(ALL_TEAMS);
   const [leaveRequests,setLeaveRequests]=useState<LeaveRequest[]>([]);
   const [leaveRequesting,setLeaveRequesting]=useState<User>();
   const [leaveApprovalOpen,setLeaveApprovalOpen]=useState(false);
@@ -1015,20 +1017,39 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const vacationWeekDays=useMemo(()=>Array.from({length:7},(_,index)=>vacationWeekStart.add(index,'day')), [vacationWeekStart]);
   const isVacationScheduled=(memberId:string,date:string)=>vacations.some(item=>item.memberId===memberId&&item.startDate<=date&&item.endDate>=date);
   const toggleVacationDay=(date:string)=>setVacationDays(days=>days.includes(date)?days.filter(item=>item!==date):[...days,date]);
-  const visibleTeamOptions=scopedTeams.filter(team=>memberBrandFilter==='ALL'||(team.brand??'ZHENYAN')===memberBrandFilter);
-  const visibleMembers=useMemo(()=>{
-    const keyword=memberQuery.trim().toLowerCase();
-    return scopedMembers.filter(member=>{
-      const team=scopedTeams.find(item=>item.id===member.teamId);
-      const brand=roleBrand(member.role)??team?.brand??'ZHENYAN';
-      return (memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)
-        &&(memberRoleFilter==='ALL'||member.role===memberRoleFilter)
-        &&(memberBrandFilter==='ALL'||brand===memberBrandFilter)
-        &&(memberTeamFilter==='ALL'||member.teamId===memberTeamFilter)
-        &&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));
-    });
-  },[scopedMembers,scopedTeams,memberEmploymentFilter,memberQuery,memberRoleFilter,memberBrandFilter,memberTeamFilter]);
-  const roleCounts={MANAGER:scopedMembers.filter(member=>member.role==='MANAGER'&&member.employmentStatus==='IN_SERVICE').length,OPERATOR:scopedMembers.filter(member=>member.role==='OPERATOR'&&member.employmentStatus==='IN_SERVICE').length};
+  const departmentOptions=departmentChoices(scopedTeams,departments,canEditOrganization);
+  const departmentId=departmentOptions.some(choice=>choice.id===departmentFilter)?departmentFilter:ALL_TEAMS;
+  const selectedDepartment=departments?.find(department=>department.id===departmentId);
+  const departmentTeams=teamsInDepartment(scopedTeams,departmentId);
+  const departmentTeamIds=new Set(departmentTeams.map(team=>team.id));
+  const visibleTeamOptions=departmentTeams.filter(team=>memberBrandFilter==='ALL'||(team.brand??'ZHENYAN')===memberBrandFilter);
+  const selectedMemberTeam=visibleTeamOptions.some(team=>team.id===memberTeamFilter)?memberTeamFilter:ALL_TEAMS;
+  const keyword=memberQuery.trim().toLowerCase();
+  const matchingMembers=scopedMembers.filter(member=>{
+    const team=scopedTeams.find(item=>item.id===member.teamId);
+    const brand=roleBrand(member.role)??team?.brand??'ZHENYAN';
+    return (departmentId===ALL_TEAMS||!!member.teamId&&departmentTeamIds.has(member.teamId))
+      &&(memberEmploymentFilter==='ALL'||member.employmentStatus===memberEmploymentFilter)
+      &&(memberBrandFilter==='ALL'||brand===memberBrandFilter)
+      &&(selectedMemberTeam===ALL_TEAMS||member.teamId===selectedMemberTeam)
+      &&(!keyword||`${member.name} ${member.username} ${member.crmEmployeeId??''}`.toLowerCase().includes(keyword));
+  });
+  const visibleMembers=matchingMembers.filter(member=>memberRoleFilter==='ALL'||member.role===memberRoleFilter);
+  const roleCounts={MANAGER:matchingMembers.filter(member=>member.role==='MANAGER').length,OPERATOR:matchingMembers.filter(member=>member.role==='OPERATOR').length};
+  const selectDepartment=(id:string)=>{
+    setDepartmentFilter(id);
+    setMemberBrandFilter('ALL');
+    setMemberTeamFilter(ALL_TEAMS);
+    setDetailMemberId(undefined);
+  };
+  const viewTeamMembers=(team:Team)=>{
+    selectDepartment(team.departmentId??UNASSIGNED_TEAMS);
+    setMemberTeamFilter(team.id);
+    setMemberQuery('');
+    setMemberRoleFilter('ALL');
+    setMemberEmploymentFilter('IN_SERVICE');
+    setDirectoryTab('MEMBERS');
+  };
   const openBatchPermissions=(role:'MANAGER'|'OPERATOR')=>{const targets=visibleMembers.filter(member=>member.role===role);if(!targets.length){msg.info(`当前筛选条件下没有可配置的${role==='MANAGER'?'组长':'组员'}`);return;}const featureOptions=role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;batchForm.setFieldsValue({pagePermissions:featureOptions.map(item=>item.value),homeModules:homeOptions.map(item=>item.value)});setBatchMemberIds(targets.map(member=>member.id));setBatchRole(role);};
   const saveBatchPermissions=async()=>{if(!batchRole||!batchMemberIds.length)return;try{const values=await batchForm.validateFields();setBatchSaving(true);const result=await api<{updated:number}>('/admin/members/batch-permissions',{method:'POST',body:JSON.stringify({role:batchRole,memberIds:batchMemberIds,permissions:[...(values.pagePermissions??[]),...(values.homeModules??[])]})});await data.refreshDirectory();msg.success(`已批量更新 ${result.updated} 名${batchRole==='MANAGER'?'组长':'组员'}的模块配置`);setBatchRole(undefined);setBatchMemberIds([]);}catch(error){const code=error instanceof Error?error.message:'';msg.error(code.includes('HOME_MODULE_REQUIRED')?'请至少保留一个首页模块':'批量保存失败，请稍后重试');}finally{setBatchSaving(false);}};
   const canEditMember=(member:User)=>isAdminRole(data.user?.role)||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
@@ -1038,59 +1059,11 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const memberModuleSummary=(member:User)=>{if(member.role==='SUPER_ADMIN')return <Typography.Text type="secondary">全局权限</Typography.Text>;const featureOptions=member.role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;const hasConfigured=member.permissions?.length>0;const features=hasConfigured?member.permissions.filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS'):featureOptions.map(item=>item.value);const homes=hasConfigured?member.permissions.filter(item=>item.startsWith('HOME_')):homeOptions.map(item=>item.value);return <Space size={4} wrap><Tag color={hasConfigured?'purple':'default'}>{hasConfigured?'已配置':'默认配置'}</Tag><Typography.Text type="secondary">功能 {features.length} · 首页 {homes.length}</Typography.Text></Space>;};
   const detailMember=scopedMembers.find(member=>member.id===detailMemberId);
   const currentMonth=beijingDay().format('YYYY-MM');
-  const teamStaffMovement=(teamId:string)=>{
-    const members=scopedMembers.filter(member=>member.teamId===teamId);
-    return {
-      joined:members.filter(member=>beijingDay(member.joinedAt).format('YYYY-MM')===currentMonth),
-      left:members.filter(member=>member.leftAt&&beijingDay(member.leftAt).format('YYYY-MM')===currentMonth),
-    };
-  };
-  const visibleDepartments=(departments??[]).map(department=>({
-    department,teams:scopedTeams.filter(team=>team.departmentId===department.id),
-  })).filter(section=>canEditOrganization||section.teams.length>0);
-  const visibleDepartmentIds=new Set(visibleDepartments.map(section=>section.department.id));
-  const unassignedTeams=scopedTeams.filter(team=>!team.departmentId||!visibleDepartmentIds.has(team.departmentId));
-  const renderTeam=(t:Team)=>{
-          const movement=teamStaffMovement(t.id), movementOpen=staffMovementOpenTeamId===t.id;
-          return <Col xs={24} md={8} key={t.id}>
-            <Card className="team-overview-card" title={t.name} extra={canEditOrganization?<Space>
-              <Button type="link" size="small" disabled={!departments} onClick={()=>setOrganizationEdit({kind:'TEAM',team:t})}>编辑小组</Button>
-              <Button danger type="link" size="small" onClick={()=>setDeletingTeam(t)}>删除</Button>
-            </Space>:undefined}>
-              <Statistic
-                title={<Space wrap>{isGlobalAdmin&&<Tag>{t.brand==='YEMEI'?'野美':'帧颜'}</Tag>}<Typography.Text type="secondary">组长 {scopedMembers.find((m)=>m.teamId===t.id&&m.role==='MANAGER'&&m.active)?.name??'暂未设置'}</Typography.Text></Space>}
-                value={scopedMembers.filter((m) => m.teamId === t.id && m.active && m.employmentStatus!=='LEFT').length}
-                suffix="人"
-              />
-              <div className="team-staff-movement" aria-label={`${t.name}本月人员流动`}>
-                <button type="button" onClick={()=>setStaffMovementOpenTeamId(movementOpen?undefined:t.id)} aria-expanded={movementOpen}>
-                  本月入职 <b>{movement.joined.length}</b> 人
-                </button>
-                <button type="button" onClick={()=>setStaffMovementOpenTeamId(movementOpen?undefined:t.id)} aria-expanded={movementOpen}>
-                  本月离职 <b>{movement.left.length}</b> 人
-                </button>
-              </div>
-              {movementOpen&&<div className="team-staff-movement-detail" aria-label={`${t.name}本月人员明细`}>
-                <div className="team-staff-movement-detail-head"><span>本月人员变动</span><button type="button" onClick={()=>setStaffMovementOpenTeamId(undefined)}>收起</button></div>
-                <div className="team-staff-movement-detail-list">
-                  {movement.joined.map(member=><div className="team-staff-movement-item joined" key={`joined-${member.id}`}><Tag color="green">入职</Tag><b>{member.name}</b><span>{dayjs(member.joinedAt).format('YYYY年M月D日')}</span><Typography.Text type="secondary">{member.username}</Typography.Text></div>)}
-                  {movement.left.map(member=><div className="team-staff-movement-item left" key={`left-${member.id}`}><Tag>离职</Tag><b>{member.name}</b><span>{dayjs(member.leftAt).format('YYYY年M月D日')}</span><Typography.Text type="secondary">{member.username}</Typography.Text></div>)}
-                  {!movement.joined.length&&!movement.left.length&&<Typography.Text type="secondary">本月暂无人员入离职记录</Typography.Text>}
-                </div>
-              </div>}
-            </Card>
-          </Col>;
-  };
   return (
     <div className="page">
       {ctx}
-      <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
-        <div>
-          <Typography.Title level={2}>团队管理</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            当前账号只展示权限范围内的团队成员。
-          </Typography.Paragraph>
-        </div>
+      <Flex className="team-page-header" justify="space-between" align="center" wrap="wrap" gap={12}>
+        <Typography.Title level={2}>团队管理</Typography.Title>
         {data.user?.role !== "OPERATOR" && (
           <Space wrap>
             {canEditOrganization&&<>
@@ -1106,22 +1079,6 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         )}
       </Flex>
       {departmentError&&<Alert type="warning" showIcon message="部门列表暂时无法读取" action={<Button onClick={()=>void loadDepartments()}>重试</Button>}/>}
-      <div className="team-summary desktop-scroll-list" tabIndex={0} aria-label="组织架构">
-        {visibleDepartments.map(({department,teams})=><section className="team-organization-section" key={department.id}>
-          <Flex align="center" justify="space-between" wrap="wrap" gap={8}>
-            <Space wrap><Typography.Title level={4}>{department.name}</Typography.Title>
-              {isGlobalAdmin&&<Tag>{department.brand==='YEMEI'?'野美':'帧颜'}</Tag>}
-              {canEditOrganization&&<Typography.Text type="secondary">{teams.length} 个小组{department.headMemberId&&scopedMembers.find(member=>member.id===department.headMemberId)?.name?` · 负责人 ${scopedMembers.find(member=>member.id===department.headMemberId)?.name}`:''}</Typography.Text>}
-            </Space>
-            {canEditOrganization&&<Button onClick={()=>setOrganizationEdit({kind:'DEPARTMENT',department})}>编辑部门</Button>}
-          </Flex>
-          {teams.length?<Row gutter={[16,16]}>{teams.map(renderTeam)}</Row>:<Typography.Text type="secondary">暂无小组</Typography.Text>}
-        </section>)}
-        {unassignedTeams.length>0&&<section className="team-organization-section">
-          {canEditOrganization&&departments&&<Typography.Title level={4}>未分配部门</Typography.Title>}
-          <Row gutter={[16,16]}>{unassignedTeams.map(renderTeam)}</Row>
-        </section>}
-      </div>
       {organizationEdit&&data.user&&departments&&<OrganizationEditor edit={organizationEdit} user={data.user}
         teams={scopedTeams} members={scopedMembers} departments={departments} onClose={()=>setOrganizationEdit(undefined)}
         onSaved={async()=>{
@@ -1129,12 +1086,27 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           if(results[0].status==='rejected')msg.warning('已保存，团队列表暂未更新，请刷新页面。');
           else msg.success('已保存');
         }}/>}
-      <Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>} extra={isAdminRole(data.user?.role)?<Space wrap><Button onClick={()=>openBatchPermissions('MANAGER')}>批量设置组长模块</Button><Button type="primary" onClick={()=>openBatchPermissions('OPERATOR')}>批量设置组员模块</Button></Space>:null}>
+      <TeamDirectory choices={departmentOptions} departmentId={departmentId} department={selectedDepartment}
+        headName={scopedMembers.find(member=>member.id===selectedDepartment?.headMemberId)?.name}
+        teams={departmentTeams} members={scopedMembers} month={currentMonth} tab={directoryTab}
+        onTabChange={setDirectoryTab} onDepartmentChange={selectDepartment} showBrands={isGlobalAdmin}
+        onEditDepartment={canEditOrganization&&selectedDepartment?()=>setOrganizationEdit({kind:'DEPARTMENT',department:selectedDepartment}):undefined}
+        onEditTeam={canEditOrganization&&departments?team=>setOrganizationEdit({kind:'TEAM',team}):undefined}
+        onDeleteTeam={canEditOrganization?setDeletingTeam:undefined} onViewMembers={viewTeamMembers}
+        membersPanel={<Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>} extra={isAdminRole(data.user?.role)?<Space wrap><Button onClick={()=>openBatchPermissions('MANAGER')}>批量设置组长模块</Button><Button type="primary" onClick={()=>openBatchPermissions('OPERATOR')}>批量设置组员模块</Button></Space>:null}>
       <div className="team-member-toolbar">
-        <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${roleCounts.MANAGER+roleCounts.OPERATOR})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
-        <Space wrap><Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/><Select value={memberBrandFilter} onChange={value=>{setMemberBrandFilter(value);if(memberTeamFilter!=='ALL'&&!scopedTeams.some(team=>team.id===memberTeamFilter&&(value==='ALL'||(team.brand??'ZHENYAN')===value)))setMemberTeamFilter('ALL');}} options={[{label:data.user?.role==='SUPER_ADMIN'?'全部品牌':'当前范围',value:'ALL'},...([...new Set(scopedTeams.map(team=>team.brand??'ZHENYAN'))]).map(brand=>({label:data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':'帧颜'):'当前范围',value:brand}))]}/><Select value={memberTeamFilter} onChange={setMemberTeamFilter} options={[{label:'全部小组',value:'ALL'},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/><Select value={memberEmploymentFilter} onChange={value=>setMemberEmploymentFilter(value)} options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/></Space>
+        <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${matchingMembers.length})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
+        <Space wrap>
+          <Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/>
+          {isGlobalAdmin&&!selectedDepartment&&<Select aria-label="筛选品牌" value={memberBrandFilter}
+            onChange={value=>{setMemberBrandFilter(value);setMemberTeamFilter(ALL_TEAMS);}}
+            options={[{label:'全部品牌',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>}
+          <Select aria-label="筛选小组" value={selectedMemberTeam} onChange={setMemberTeamFilter}
+            options={[{label:'全部小组',value:ALL_TEAMS},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/>
+          <Select aria-label="筛选在职状态" value={memberEmploymentFilter} onChange={setMemberEmploymentFilter}
+            options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/>
+        </Space>
       </div>
-      <Typography.Paragraph className="team-member-toolbar-note" type="secondary">默认展示在职成员；可按品牌、小组、身份和状态筛选，搜索会同时匹配姓名、登录账号和 CRM 员工 ID。</Typography.Paragraph>
       <Table
         rowKey="id"
         dataSource={visibleMembers}
@@ -1150,6 +1122,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'操作',fixed:'right' as const,width:140,render:(_:unknown,member:User)=><Space size={4}>{canEditMember(member)&&<Button type="link" onClick={()=>openEdit(member)}>编辑</Button>}<Button type="link" onClick={()=>setDetailMemberId(member.id)}>更多</Button></Space>},
         ]}
       />
+      </Card>}/>
       <Drawer title={detailMember?`${detailMember.name} · 成员资料`:'成员资料'} open={!!detailMemberId} onClose={()=>setDetailMemberId(undefined)} width={480}>
         {detailMember&&<div className="team-member-detail">
           <dl><dt>登录账号</dt><dd>{detailMember.username}</dd><dt>CRM 员工 ID</dt><dd>{detailMember.crmEmployeeId||'待绑定 CRM 员工 ID'}</dd><dt>身份 / 团队</dt><dd>{memberRoleLabel[detailMember.role]} · {memberTeamName(detailMember)}</dd><dt>模块配置</dt><dd>{memberModuleSummary(detailMember)}</dd><dt>入职时间</dt><dd>{dayjs(detailMember.joinedAt).format('YYYY年M月D日')} · {detailMember.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</dd><dt>在职天数</dt><dd>第 {employmentDays(detailMember)} 天{detailMember.employmentStatus==='LEFT'?'（截至离职）':''}</dd><dt>在职状态</dt><dd>{detailMember.employmentStatus==='LEFT'?`离职${detailMember.leftAt?` · ${dayjs(detailMember.leftAt).format('YYYY年M月D日')}`:''}`:'在职'}{pendingLeaveFor(detailMember.id)&&<Tag color="gold">离职待审批 · {dayjs(pendingLeaveFor(detailMember.id)!.leaveDate).format('M月D日')}</Tag>}</dd><dt>登录状态</dt><dd>{detailMember.active?'正常':'停用'}</dd></dl>
@@ -1157,7 +1130,6 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {isAdminRole(data.user?.role)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
         </div>}
       </Drawer>
-      </Card>
       <Modal
         title="新增成员"
         open={open}

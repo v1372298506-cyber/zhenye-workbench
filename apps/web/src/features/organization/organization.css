@@ -1,14 +1,226 @@
-.team-organization-section {
+.team-page-header {
   margin-bottom: 16px;
 }
 
-.team-organization-section > .ant-flex {
+.team-page-header h2.ant-typography,
+.team-directory-heading h4.ant-typography {
+  margin: 0;
+}
+
+.team-directory-layout {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  margin-block: 14px 20px;
+}
+
+.team-directory-nav,
+.team-directory-content {
+  min-width: 0;
+  border: 1px solid #eae7f2;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.team-directory-nav {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  max-height: min(620px, 70vh);
+  overflow-y: auto;
+}
+
+.team-directory-nav-title {
+  padding: 4px 8px;
+  color: #5f596f;
+}
+
+.team-directory-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  text-align: left;
+  color: #39354b;
+  font: inherit;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease;
+}
+
+.team-directory-nav-item:hover {
+  background: #f7f5fc;
+}
+
+.team-directory-nav-item[aria-pressed="true"] {
+  color: #5942c0;
+  background: #f1edff;
+  font-weight: 600;
+}
+
+.team-directory-nav-item:focus-visible {
+  outline: 2px solid #6d5dfc;
+  outline-offset: -2px;
+}
+
+.team-directory-nav-label {
+  overflow-wrap: anywhere;
+}
+
+.team-directory-nav-label small {
+  display: block;
+  margin-top: 2px;
+  color: #655e75;
+}
+
+.team-directory-nav-count {
+  color: #655e75;
+  font-variant-numeric: tabular-nums;
+}
+
+.team-directory-content {
+  padding: 14px 16px;
+}
+
+.team-directory-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 4px;
+}
+
+.team-directory-content .ant-tabs-nav {
   margin-bottom: 10px;
 }
 
-.team-organization-section .ant-typography h4,
-.team-organization-section h4.ant-typography {
+.team-directory-content .team-member-directory {
+  margin-top: 0;
+  border: 0 !important;
+  background: transparent;
+}
+
+.team-directory-content .team-member-directory .ant-card-head {
+  padding-inline: 0;
+}
+
+.team-directory-content .team-member-directory .ant-card-body {
+  padding: 10px 0 0;
+}
+
+.team-directory-content .team-member-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+
+.team-directory-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.team-directory-team-link.ant-btn {
+  max-width: 100%;
+  height: auto;
+  padding: 2px 0;
+  font-weight: 600;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.team-directory-actions {
+  white-space: nowrap;
+}
+
+.team-movement-count.ant-btn {
+  padding-inline: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.team-movement-joined { color: #237849; }
+.team-movement-left { color: #ab4e43; }
+
+.team-movement-drawer {
+  display: flex;
+}
+
+.team-movement-drawer ul {
   margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-movement-drawer li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #f0edf5;
+}
+
+.team-movement-drawer li > div > span {
+  display: block;
+}
+
+.team-directory-mobile-picker,
+.team-directory-mobile-stats {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .team-directory-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .team-directory-nav {
+    display: none;
+  }
+
+  .team-directory-mobile-picker {
+    display: block;
+  }
+
+  .team-directory-mobile-picker .ant-select {
+    width: 100%;
+  }
+}
+
+@media (max-width: 575px) {
+  .team-directory-content {
+    padding: 10px;
+  }
+
+  .team-directory-mobile-stats {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+    color: #625c71;
+    font-size: 12px;
+  }
+
+  .team-directory-content .team-member-directory .ant-card-head-wrapper {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-block: 6px;
+  }
+
+  .team-directory-content .team-member-toolbar > .ant-space > .ant-space-item:first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .department-team-switch {
