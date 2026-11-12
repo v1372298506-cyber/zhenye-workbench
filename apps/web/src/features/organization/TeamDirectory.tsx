@@ -1,6 +1,6 @@
 import {useState,type ReactNode} from 'react';
-import {EllipsisOutlined} from '@ant-design/icons';
-import {Button,Drawer,Dropdown,Select,Space,Table,Tabs,Tag,Typography} from 'antd';
+import {EllipsisOutlined,SearchOutlined} from '@ant-design/icons';
+import {Button,Drawer,Dropdown,Input,Select,Space,Table,Tabs,Tag,Typography} from 'antd';
 import type {TableColumnsType} from 'antd';
 import type {Department,Team,User} from '../../types';
 
@@ -63,27 +63,35 @@ export function TeamDirectory({
   onEditTeam?:(team:Team)=>void;onDeleteTeam?:(team:Team)=>void;onViewMembers:(team:Team)=>void;membersPanel:ReactNode;
 }){
   const [movementTeamId,setMovementTeamId]=useState<string>();
+  const [search,setSearch]=useState({departmentId,value:''});
   const rows=tab==='TEAMS'||movementTeamId?teamRows(teams,members,month):[];
+  const query=search.departmentId===departmentId?search.value:'';
+  const keyword=query.trim().toLowerCase();
+  const matchingRows=rows.filter(row=>`${row.team.name} ${row.leader??''}`.toLowerCase().includes(keyword));
+  const teamIds=new Set(teams.map(team=>team.id));
+  const activeMembers=members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.teamId&&teamIds.has(member.teamId)).length;
   const movement=rows.find(row=>row.team.id===movementTeamId);
   const activeChoice=choices.find(choice=>choice.id===departmentId)??choices[0];
   const showTeamBrand=showBrands&&!department;
   const movementButton=(row:TeamRow)=><Button type="link" size="small" className="team-movement-count"
     aria-label={`查看${row.team.name}本月入职 ${row.joined.length} 人、离职 ${row.left.length} 人`}
     onClick={()=>setMovementTeamId(row.team.id)}>
-    <span className={row.joined.length?'team-movement-joined':undefined}>{row.joined.length}</span>
-    <span aria-hidden="true">/</span>
-    <span className={row.left.length?'team-movement-left':undefined}>{row.left.length}</span>
+    {row.joined.length||row.left.length?<>
+      <span className={row.joined.length?'team-movement-joined':undefined}>{row.joined.length}</span>
+      <span aria-hidden="true">/</span>
+      <span className={row.left.length?'team-movement-left':undefined}>{row.left.length}</span>
+    </>:<span className="team-movement-empty">无变动</span>}
   </Button>;
 
   const columns:TableColumnsType<TeamRow>=[
     {title:'小组',key:'name',render:(_,row)=><div className="team-directory-name">
       <Button type="link" className="team-directory-team-link" onClick={()=>onViewMembers(row.team)}>{row.team.name}</Button>
-      {showTeamBrand&&<Tag>{brandNames[row.team.brand??'ZHENYAN']}</Tag>}
+      {showTeamBrand&&<span className="team-directory-brand">{brandNames[row.team.brand??'ZHENYAN']}</span>}
       <div className="team-directory-mobile-stats"><span>组长 {row.leader??'待设置'}</span><span>在职 {row.activeCount} 人</span>
-        <span>入职 / 离职 {movementButton(row)}</span></div>
+        <span>本月 {movementButton(row)}</span></div>
     </div>},
     {title:'组长',key:'leader',responsive:['sm'],render:(_,row)=>row.leader??'待设置'},
-    {title:'在职人数',key:'active',align:'right',responsive:['sm'],render:(_,row)=>row.activeCount},
+    {title:'在职人数',key:'active',align:'center',responsive:['sm'],render:(_,row)=><b className="team-directory-number">{row.activeCount}</b>},
     {title:'本月入职 / 离职',key:'movement',align:'center',responsive:['sm'],render:(_,row)=>movementButton(row)},
   ];
   if(onEditTeam||onDeleteTeam)columns.push({
@@ -97,7 +105,7 @@ export function TeamDirectory({
 
   return <div className="team-directory-layout">
     <aside className="team-directory-nav" aria-label="按部门筛选">
-      <Typography.Text strong className="team-directory-nav-title">部门</Typography.Text>
+      <Typography.Text strong className="team-directory-nav-title">组织架构</Typography.Text>
       {choices.map(choice=><button key={choice.id} type="button" className="team-directory-nav-item"
         aria-pressed={choice.id===departmentId} onClick={()=>onDepartmentChange(choice.id)}>
         <span className="team-directory-nav-label">{choice.name}
@@ -113,15 +121,21 @@ export function TeamDirectory({
     <section className="team-directory-content" aria-label="小组和成员">
       <div className="team-directory-heading">
         <div><Typography.Title level={4}>{activeChoice.name}</Typography.Title>
-          {headName&&<Typography.Text type="secondary">负责人 {headName}</Typography.Text>}
+          <div className="team-directory-summary">
+            <span>{teams.length} 个小组</span><span>{activeMembers} 人在职</span>
+            {headName&&<span>负责人 {headName}</span>}
+          </div>
         </div>
         {onEditDepartment&&<Button onClick={onEditDepartment}>编辑部门</Button>}
       </div>
-      <Tabs activeKey={tab} destroyOnHidden onChange={key=>onTabChange(key as DirectoryTab)} items={[
-        {key:'TEAMS',label:`小组 ${teams.length}`,children:<Table<TeamRow> size="small" className="team-directory-table"
-          rowKey={row=>row.team.id} columns={columns} dataSource={rows}
-          locale={{emptyText:'当前部门暂无小组'}}
-          pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}/>},
+      <Tabs className="team-directory-tabs" activeKey={tab} destroyOnHidden onChange={key=>onTabChange(key as DirectoryTab)}
+        tabBarExtraContent={tab==='TEAMS'?<Input allowClear aria-label="搜索小组或组长" placeholder="搜索小组或组长"
+          prefix={<SearchOutlined/>} value={query} onChange={event=>setSearch({departmentId,value:event.target.value})}
+          className="team-directory-search"/>:null} items={[
+        {key:'TEAMS',label:'小组',children:<Table<TeamRow> key={departmentId} size="small" className="team-directory-table"
+            rowKey={row=>row.team.id} columns={columns} dataSource={matchingRows}
+            locale={{emptyText:keyword?'未找到匹配的小组':'当前部门暂无小组'}}
+            pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false,showTotal:total=>`共 ${total} 个小组`}}/>},
         {key:'MEMBERS',label:'成员',children:membersPanel},
       ]}/>
     </section>

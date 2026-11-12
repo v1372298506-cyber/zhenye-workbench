@@ -1,3 +1,4 @@
+import {BulkSelect} from '../../shared/components/BulkSelect';
 import {useState} from 'react';
 import {Alert,Form,Input,Modal,Select} from 'antd';
 import {api} from '../../api';
@@ -79,7 +80,7 @@ export function OrganizationEditor({edit,user,teams,departments,members,onClose,
           <Select showSearch optionFilterProp="label" allowClear disabled={!brand} placeholder="选择同品牌在职成员（可选）" options={headOptions}/>
         </Form.Item>
         <Form.Item name="teamIds" label="所属小组" extra="勾选已有小组即可移入，取消勾选后将移出本部门。">
-          <Select mode="multiple" disabled={!brand} optionFilterProp="label" placeholder="选择同品牌已有小组（可多选）"
+          <BulkSelect disabled={!brand} optionFilterProp="label" placeholder="选择同品牌已有小组（可多选）"
             options={sameBrandTeams.map(item=>({label:item.name,value:item.id}))}/>
         </Form.Item>
       </>}

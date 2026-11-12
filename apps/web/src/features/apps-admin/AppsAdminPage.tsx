@@ -1,14 +1,16 @@
 import {useEffect,useRef,useState} from 'react';
 import {Alert,Button,Col,Flex,Form,Input,InputNumber,Modal,Row,Select,Space,Switch,Tag,Typography,message} from 'antd';
 import {BoundedTable as Table} from '../../shared/components/BoundedTable';
+import {BulkSelect} from '../../shared/components/BulkSelect';
 import {api} from '../../api';
-import type {WorkApp,Role} from '../../types';
+import type {WorkApp,Role,Team} from '../../types';
 const roleLabel:Record<Role,string>={OPERATOR:'业务专员',MANAGER:'组长',SUPER_ADMIN:'超级管理员',ZHENYAN_ADMIN:'品牌超管',YEMEI_ADMIN:'品牌超管'};
 const errorText=(error:unknown)=>error instanceof Error?(error.message==='FORBIDDEN'?'当前账号没有应用管理权限。':error.message==='NOT_FOUND'?'该应用已不存在，请刷新列表。':error.message):'请求未完成，请重试。';
 export function AppsAdminPage({
-  reloadWorkspace,
+  reloadWorkspace,teams=[],
 }: {
   reloadWorkspace: () => Promise<void>;
+  teams?:Team[];
 }) {
   const [items, setItems] = useState<WorkApp[]>([]);
   const [open, setOpen] = useState(false);
@@ -209,8 +211,7 @@ export function AppsAdminPage({
             name="roles"
             rules={[{ required: true, message: "至少选择一种身份" }]}
           >
-            <Select
-              mode="multiple"
+            <BulkSelect
               options={Object.entries(roleLabel).map(([value, label]) => ({
                 value,
                 label,
@@ -218,13 +219,7 @@ export function AppsAdminPage({
             />
           </Form.Item>
           <Form.Item label="限制团队（留空代表全部团队）" name="teamIds">
-            <Select
-              mode="multiple"
-              options={[
-                { label: "增长一组", value: "team-1" },
-                { label: "增长二组", value: "team-2" },
-              ]}
-            />
+            <BulkSelect options={teams.map(team=>({label:team.name,value:team.id}))}/>
           </Form.Item>
           <Form.Item label="立即启用" name="enabled" valuePropName="checked">
             <Switch />

@@ -1,5 +1,5 @@
 .team-page-header {
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .team-page-header h2.ant-typography,
@@ -9,31 +9,34 @@
 
 .team-directory-layout {
   display: grid;
-  grid-template-columns: 188px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
+  grid-template-columns: 198px minmax(0, 1fr);
+  align-items: stretch;
   margin-block: 14px 20px;
+  overflow: hidden;
+  border: 1px solid #e6e1f0;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 5px 20px #29213e08;
 }
 
 .team-directory-nav,
 .team-directory-content {
   min-width: 0;
-  border: 1px solid #eae7f2;
-  border-radius: 16px;
-  background: #fff;
 }
 
 .team-directory-nav {
   display: grid;
+  align-content: start;
   gap: 4px;
-  padding: 10px;
-  max-height: min(620px, 70vh);
+  padding: 15px 12px;
   overflow-y: auto;
+  border-inline-end: 1px solid #ede9f4;
+  background: #faf9fd;
 }
 
 .team-directory-nav-title {
-  padding: 4px 8px;
-  color: #5f596f;
+  padding: 4px 10px 9px;
+  color: #514a65;
 }
 
 .team-directory-nav-item {
@@ -41,7 +44,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px;
+  padding: 9px 10px;
   text-align: left;
   color: #39354b;
   font: inherit;
@@ -79,11 +82,17 @@
 
 .team-directory-nav-count {
   color: #655e75;
+  min-width: 23px;
+  padding: 1px 5px;
+  border-radius: 12px;
+  background: #eeebf5;
+  font-size: 11px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .team-directory-content {
-  padding: 14px 16px;
+  padding: 18px 20px 8px;
 }
 
 .team-directory-heading {
@@ -92,7 +101,76 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 16px;
-  margin-bottom: 4px;
+  margin-bottom: 11px;
+}
+
+.team-directory-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 5px;
+  color: #6f687f;
+  font-size: 12px;
+}
+
+.team-directory-tabs .ant-tabs-nav::before {
+  border-bottom: 0;
+}
+
+.team-directory-tabs .ant-tabs-nav-list {
+  padding: 3px;
+  border-radius: 9px;
+  background: #f3eff8;
+}
+
+.team-directory-tabs .ant-tabs-nav .ant-tabs-tab {
+  justify-content: center;
+  min-width: 54px;
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+
+.team-directory-tabs .ant-tabs-tab-active {
+  background: #fff;
+  box-shadow: 0 1px 4px #34265318;
+}
+
+.team-directory-tabs .ant-tabs-ink-bar {
+  display: none;
+}
+
+.team-directory-tabs .ant-tabs-tab + .ant-tabs-tab {
+  margin-inline-start: 3px;
+}
+
+.team-directory-search.ant-input-affix-wrapper {
+  width: 218px;
+  margin: 0 0 4px 8px;
+}
+
+.team-directory-table .ant-table-thead > tr > th {
+  background: #f7f5fa;
+  color: #605972;
+  font-size: 12px;
+}
+
+.team-directory-table .ant-table-tbody > tr > td {
+  border-bottom-color: #f0edf4;
+}
+
+.team-directory-table .ant-table-tbody > tr:hover > td {
+  background: #fbf9ff;
+}
+
+.team-directory-table .ant-pagination.ant-table-pagination {
+  margin-block: 10px;
+}
+
+.team-directory-table .ant-pagination-total-text {
+  margin-inline-end: auto;
+  color: #6c6579;
+  font-size: 12px;
 }
 
 .team-directory-content .ant-tabs-nav {
@@ -135,6 +213,24 @@
   white-space: normal;
   text-align: left;
   overflow-wrap: anywhere;
+  color: #2e293c;
+}
+
+.team-directory-team-link.ant-btn:hover {
+  color: #5c45ce;
+}
+
+.team-directory-brand {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: #f1edf8;
+  color: #6b597d;
+  font-size: 11px;
+}
+
+.team-directory-number {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .team-directory-actions {
@@ -148,6 +244,7 @@
 
 .team-movement-joined { color: #237849; }
 .team-movement-left { color: #ab4e43; }
+.team-movement-empty { color: #766e82; font-size: 12px; }
 
 .team-movement-drawer {
   display: flex;
@@ -180,7 +277,6 @@
 @media (max-width: 900px) {
   .team-directory-layout {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
   }
 
   .team-directory-nav {
@@ -189,6 +285,9 @@
 
   .team-directory-mobile-picker {
     display: block;
+    padding: 10px 12px;
+    border-bottom: 1px solid #ede9f4;
+    background: #faf9fd;
   }
 
   .team-directory-mobile-picker .ant-select {
@@ -199,6 +298,10 @@
 @media (max-width: 575px) {
   .team-directory-content {
     padding: 10px;
+  }
+
+  .team-directory-search.ant-input-affix-wrapper {
+    width: clamp(125px, 44vw, 190px);
   }
 
   .team-directory-mobile-stats {

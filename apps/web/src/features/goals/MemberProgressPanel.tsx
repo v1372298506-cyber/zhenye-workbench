@@ -1,3 +1,4 @@
+import {BulkSelect} from '../../shared/components/BulkSelect';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
 import { BoundedTable as Table } from '../../shared/components/BoundedTable';
@@ -129,6 +130,6 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
     ]}/>
 
     </Card>
-    {editable&&<Modal title="设置组员月目标" open={open} confirmLoading={saving} onCancel={()=>setOpen(false)} onOk={save} okText="保存目标"><Form form={form} layout="vertical"><Form.Item name="month" label="目标月份" rules={[{required:true}]}><DatePicker picker="month" format="YYYY年MM月"/></Form.Item><Form.Item name="targetIds" label="选择组员（可多选）" rules={[{required:true}]}><Select mode="multiple" options={operators.map(m=>({value:m.id,label:m.name}))}/></Form.Item>{metrics.slice(1).map(m=><Form.Item key={m.code} name={m.code} label={`${m.name}目标（${m.unit}）`}><InputNumber min={0} precision={m.code==='gmv'?2:0} style={{width:'100%'}} placeholder="留空则保留原目标"/></Form.Item>)}<p>批量设置时，每位选中组员使用相同目标值；留空的指标保持不变。</p></Form></Modal>}
+    {editable&&<Modal title="设置组员月目标" open={open} confirmLoading={saving} onCancel={()=>setOpen(false)} onOk={save} okText="保存目标"><Form form={form} layout="vertical"><Form.Item name="month" label="目标月份" rules={[{required:true}]}><DatePicker picker="month" format="YYYY年MM月"/></Form.Item><Form.Item name="targetIds" label="选择组员（可多选）" rules={[{required:true}]}><BulkSelect options={operators.map(m=>({value:m.id,label:m.name}))}/></Form.Item>{metrics.slice(1).map(m=><Form.Item key={m.code} name={m.code} label={`${m.name}目标（${m.unit}）`}><InputNumber min={0} precision={m.code==='gmv'?2:0} style={{width:'100%'}} placeholder="留空则保留原目标"/></Form.Item>)}<p>批量设置时，每位选中组员使用相同目标值；留空的指标保持不变。</p></Form></Modal>}
   </>;
 }

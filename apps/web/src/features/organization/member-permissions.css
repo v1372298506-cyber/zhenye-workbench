@@ -1,0 +1,50 @@
+.permission-checklist {
+  border: 1px solid #e9e5f2;
+  border-radius: 12px;
+  background: #fbfaff;
+  padding: 8px 12px 12px;
+}
+
+.permission-checklist-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  margin-bottom: 8px;
+}
+
+.permission-checklist-toolbar > span {
+  margin-inline-end: auto;
+  color: #6b647b;
+  font-size: 12px;
+}
+
+.permission-checklist-grid.ant-checkbox-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.permission-checklist-grid .ant-checkbox-wrapper {
+  min-width: 0;
+  align-items: flex-start;
+}
+
+.permission-checklist-legacy {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #ebe7f3;
+  color: #6a6478;
+  font-size: 12px;
+}
+
+.permission-checklist-legacy summary {
+  cursor: pointer;
+}
+
+.permission-checklist-legacy > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 6px;
+}
