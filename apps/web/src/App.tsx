@@ -49,6 +49,11 @@ import {
   DeleteOutlined,
   ReadOutlined,
   MailOutlined,
+  CalendarOutlined,
+  DownOutlined,
+  EllipsisOutlined,
+  PlusOutlined,
+  SearchOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -59,6 +64,7 @@ import {
   Col,
   DatePicker,
   Drawer,
+  Dropdown,
   Empty,
   Flex,
   Form,
@@ -668,7 +674,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'排名',dataIndex:'rank',width:64,render:(value:number)=><span className={`rank-badge rank-${value}`}>{value}</span>},{title:'团队',fixed:'left',width:150,render:(_,row)=><div><b>{row.teamName}</b><br/><Typography.Text type="secondary">组长：{row.managerName}</Typography.Text></div>},{title:'状态',width:100,render:(_,row)=><Tag color={row.status==='RISK'?'red':row.status==='ATTENTION'?'orange':'green'}>{row.status==='RISK'?'风险':row.status==='ATTENTION'?'关注':'正常'}</Tag>},{title:'今日目标',width:180,render:(_,row)=><div><b>{row.goalCompletionRate}%</b><Progress percent={Math.min(100,Math.round(row.goalCompletionRate))} size="small" status={row.goalCompletionRate<80?'exception':'normal'}/></div>},{title:'成员',dataIndex:'memberCount',render:(value:number)=>`${value}人`},{title:'总客资',dataIndex:'totalCustomers',sorter:(a,b)=>a.totalCustomers-b.totalCustomers},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'有效率',dataIndex:'validRate',render:(value:number)=>`${value}%`,sorter:(a,b)=>a.validRate-b.validRate},{title:'派单客户',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'派单率',dataIndex:'dispatchRate',render:(value:number|null)=>value==null?'—':`${value}%`,sorter:(a,b)=>(a.dispatchRate??-1)-(b.dispatchRate??-1)},{title:'成交客户',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`,sorter:(a,b)=>a.gmv-b.gmv},{title:'待处理',dataIndex:'pendingTasks',render:(value:number)=><Tag color={value?'orange':'green'}>{value}项</Tag>}
         ]}/></Card>
         <div className="section-title"><div><Typography.Title level={3}>小组经营下钻</Typography.Title><Typography.Text type="secondary">切换团队查看组员表现和经营趋势</Typography.Text></div><Select value={adminTeamId} style={{minWidth:180}} onChange={setAdminTeamId} options={adminTeams.map((team)=>({value:team.teamId,label:`${team.teamName} · ${team.managerName}`}))}/></div>
-        <Row gutter={[18,18]}><Col xs={24} xl={14}><Card className="panel" title="成员表现"><Table rowKey="memberId" size="small" pagination={false} dataSource={adminRanking?.rows??[]} columns={[{title:'排名',dataIndex:'rank',width:60},{title:'成员',dataIndex:'name',render:(value,row)=><span>{value} <NewcomerTag value={row.newcomer}/></span>},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'成交',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} /></Card></Col><Col xs={24} xl={10}><Card className="panel trend-card" title="近6个月有效客资趋势">{adminPerformance?.trend?.length?<TrendChart data={adminPerformance.trend}/>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}/>}</Card></Col></Row>
+        <Row gutter={[18,18]}><Col xs={24} xl={14}><Card className="panel" title="成员表现"><Table rowKey="memberId" size="small" pagination={false} dataSource={adminRanking?.rows??[]} columns={[{title:'排名',dataIndex:'rank',width:60},{title:'成员',dataIndex:'name',className:'team-directory-member-column',render:(value,row)=><span>{value} <NewcomerTag value={row.newcomer}/></span>},{title:'有效客资',dataIndex:'validLeads',sorter:(a,b)=>a.validLeads-b.validLeads},{title:'派单',dataIndex:'dispatchCustomers',sorter:(a,b)=>a.dispatchCustomers-b.dispatchCustomers},{title:'成交',dataIndex:'dealCustomers',sorter:(a,b)=>a.dealCustomers-b.dealCustomers},{title:'GMV',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} /></Card></Col><Col xs={24} xl={10}><Card className="panel trend-card" title="近6个月有效客资趋势">{adminPerformance?.trend?.length?<TrendChart data={adminPerformance.trend}/>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}/>}</Card></Col></Row>
       </>}
       {selfEffectiveness&&<>
         <div className="section-title"><div><Typography.Title level={3}>我的成长进度 <NewcomerTag value={selfEffectiveness.newcomer}/></Typography.Title><Typography.Text type="secondary">用本月有效客资、派单和成交对比团队人均水平</Typography.Text></div><Space><Segmented size="small" value={effectDays} onChange={(value)=>setEffectDays(value as 7|30)} options={[{label:'近7天',value:7},{label:'近30天',value:30}]}/><Tag color={effectivenessStatus(selfEffectiveness.status).color}>{effectivenessStatus(selfEffectiveness.status).label}</Tag></Space></div>
@@ -1066,19 +1072,16 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const detailMember=scopedMembers.find(member=>member.id===detailMemberId);
   const currentMonth=beijingDay().format('YYYY-MM');
   return (
-    <div className="page">
+    <div className="page team-management-page">
       {ctx}
       <Flex className="team-page-header" justify="space-between" align="center" wrap="wrap" gap={12}>
         <Typography.Title level={2}>团队管理</Typography.Title>
         {data.user?.role !== "OPERATOR" && (
-          <Space wrap>
-            {canEditOrganization&&<>
-              <Button disabled={!departments} onClick={()=>setOrganizationEdit({kind:'DEPARTMENT'})}>新增部门</Button>
-              <Button disabled={!departments} onClick={()=>setOrganizationEdit({kind:'TEAM'})}>新增小组</Button>
-            </>}
-            {isAdminRole(data.user?.role)&&<Button danger={pendingLeaveRequests.length>0} onClick={() => setLeaveApprovalOpen(true)}>离职审批{pendingLeaveRequests.length?` (${pendingLeaveRequests.length})`:''}</Button>}
-            <Button onClick={()=>{setVacationOpen(true);setVacationMemberId(undefined);setVacationDays([]);setVacationNote('');setVacationWeekOffset(0);void loadVacations();}}>休假排班</Button>
-            <Button type="primary" onClick={() => {setUsernameAutoFill(true);resetPermissions(form,'OPERATOR');form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen(true);}}>
+          <Space wrap size={8}>
+            {isAdminRole(data.user?.role)&&<Button className="team-page-secondary" danger={pendingLeaveRequests.length>0}
+              onClick={()=>setLeaveApprovalOpen(true)}>离职审批{pendingLeaveRequests.length?` (${pendingLeaveRequests.length})`:''}</Button>}
+            <Button className="team-page-secondary" icon={<CalendarOutlined/>} onClick={()=>{setVacationOpen(true);setVacationMemberId(undefined);setVacationDays([]);setVacationNote('');setVacationWeekOffset(0);void loadVacations();}}>休假排班</Button>
+            <Button type="primary" icon={<PlusOutlined/>} onClick={()=>{setUsernameAutoFill(true);resetPermissions(form,'OPERATOR');form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen(true);}}>
               新增成员
             </Button>
           </Space>
@@ -1096,39 +1099,71 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         headName={scopedMembers.find(member=>member.id===selectedDepartment?.headMemberId)?.name}
         teams={departmentTeams} members={scopedMembers} month={currentMonth} tab={directoryTab}
         onTabChange={setDirectoryTab} onDepartmentChange={selectDepartment} showBrands={isGlobalAdmin}
+        onCreateDepartment={canEditOrganization&&departments?()=>setOrganizationEdit({kind:'DEPARTMENT'}):undefined}
+        onCreateTeam={canEditOrganization&&departments?()=>setOrganizationEdit({kind:'TEAM'}):undefined}
         onEditDepartment={canEditOrganization&&selectedDepartment?()=>setOrganizationEdit({kind:'DEPARTMENT',department:selectedDepartment}):undefined}
         onEditTeam={canEditOrganization&&departments?team=>setOrganizationEdit({kind:'TEAM',team}):undefined}
         onDeleteTeam={canEditOrganization?setDeletingTeam:undefined} onViewMembers={viewTeamMembers}
-        membersPanel={<Card className="team-member-directory" title={<Space size={10}><span>成员名录</span><Typography.Text type="secondary">{visibleMembers.length} 人</Typography.Text></Space>} extra={isAdminRole(data.user?.role)?<Space wrap><Button onClick={()=>openBatchPermissions('MANAGER')}>批量设置组长模块</Button><Button type="primary" onClick={()=>openBatchPermissions('OPERATOR')}>批量设置组员模块</Button></Space>:null}>
-      <div className="team-member-toolbar">
-        <Segmented value={memberRoleFilter} onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')} options={[{label:`全部 (${matchingMembers.length})`,value:'ALL'},{label:`组长 (${roleCounts.MANAGER})`,value:'MANAGER'},{label:`组员 (${roleCounts.OPERATOR})`,value:'OPERATOR'}]}/>
-        <Space wrap>
-          <Input allowClear value={memberQuery} onChange={event=>setMemberQuery(event.target.value)} placeholder="搜索姓名 / 登录账号 / CRM ID"/>
-          {isGlobalAdmin&&!selectedDepartment&&<Select aria-label="筛选品牌" value={memberBrandFilter}
-            onChange={value=>{setMemberBrandFilter(value);setMemberTeamFilter(ALL_TEAMS);}}
-            options={[{label:'全部品牌',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>}
-          <Select aria-label="筛选小组" value={selectedMemberTeam} onChange={setMemberTeamFilter}
-            options={[{label:'全部小组',value:ALL_TEAMS},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/>
-          <Select aria-label="筛选在职状态" value={memberEmploymentFilter} onChange={setMemberEmploymentFilter}
-            options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/>
-        </Space>
-      </div>
-      <Table
-        rowKey="id"
-        dataSource={visibleMembers}
-        pagination={{pageSize:12,showSizeChanger:true,showTotal:total=>`共 ${total} 人`}}
-        scroll={{x:780}}
-        locale={{emptyText:'当前筛选条件下暂无成员'}}
-        columns={[
-          {title:'成员',dataIndex:'name',fixed:'left' as const,width:200,render:(_:string,member:User)=><div><Button type="link" className="team-member-name" onClick={()=>setDetailMemberId(member.id)}>{member.name}</Button><NewcomerTag value={newcomerInfo(member.joinedAt)}/><div className="team-member-account">{member.username}</div></div>},
-          {title:'身份',dataIndex:'role',width:110,render:(role:Role)=><Tag>{memberRoleLabel[role]}</Tag>},
-          {title:'团队',dataIndex:'teamId',width:140,render:(_:string|null,member:User)=>memberTeamName(member)},
-          {title:'在职状态',dataIndex:'employmentStatus',width:165,filters:[{text:'在职',value:'IN_SERVICE'},{text:'离职',value:'LEFT'}],onFilter:(value,member:User)=>member.employmentStatus===value,render:(value:string,member:User)=><Space size={4} wrap><Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>{pendingLeaveFor(member.id)&&<Tag color="gold">离职待审批</Tag>}</Space>},
-          {title:'登录状态',dataIndex:'active',width:110,render:(active:boolean)=><Tag color={active?'green':'red'}>{active?'正常':'停用'}</Tag>},
-          {title:'操作',fixed:'right' as const,width:140,render:(_:unknown,member:User)=><Space size={4}>{canEditMember(member)&&<Button type="link" onClick={()=>openEdit(member)}>编辑</Button>}<Button type="link" onClick={()=>setDetailMemberId(member.id)}>更多</Button></Space>},
-        ]}
-      />
-      </Card>}/>
+        membersPanel={<div className="team-member-directory">
+          <div className="team-directory-member-controls">
+            <Input aria-label="搜索成员" allowClear prefix={<SearchOutlined/>} value={memberQuery}
+              onChange={event=>setMemberQuery(event.target.value)} placeholder="姓名 / 登录账号 / CRM ID"/>
+            <div className="team-directory-member-filters">
+              {isGlobalAdmin&&!selectedDepartment&&<Select aria-label="筛选品牌" value={memberBrandFilter}
+                onChange={value=>{setMemberBrandFilter(value);setMemberTeamFilter(ALL_TEAMS);}}
+                options={[{label:'全部品牌',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>}
+              <Select aria-label="筛选小组" value={selectedMemberTeam} onChange={setMemberTeamFilter}
+                options={[{label:'全部小组',value:ALL_TEAMS},...visibleTeamOptions.map(team=>({label:team.name,value:team.id}))]}/>
+              <Select aria-label="筛选在职状态" value={memberEmploymentFilter} onChange={setMemberEmploymentFilter}
+                options={[{label:'在职成员',value:'IN_SERVICE'},{label:'已离职成员',value:'LEFT'},{label:'全部状态',value:'ALL'}]}/>
+            </div>
+          </div>
+          <div className="team-directory-member-actions">
+            <Segmented size="small" aria-label="筛选成员身份" value={memberRoleFilter}
+              onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')}
+              options={[{label:`全部 ${matchingMembers.length}`,value:'ALL'},{label:`组长 ${roleCounts.MANAGER}`,value:'MANAGER'},{label:`组员 ${roleCounts.OPERATOR}`,value:'OPERATOR'}]}/>
+            {isAdminRole(data.user?.role)&&<Dropdown trigger={['click']} menu={{items:[
+              {key:'MANAGER',label:'批量设置组长模块'},
+              {key:'OPERATOR',label:'批量设置组员模块'},
+            ],onClick:({key})=>openBatchPermissions(key as 'MANAGER'|'OPERATOR')}}>
+              <Button size="small" className="team-directory-batch">批量设置模块 <DownOutlined/></Button>
+            </Dropdown>}
+          </div>
+          <Table
+            className="team-directory-table team-directory-members-table"
+            size="small"
+            rowKey="id"
+            dataSource={visibleMembers}
+            pagination={{pageSize:12,showSizeChanger:true,showTotal:total=>`共 ${total} 人`}}
+            locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选条件下暂无成员"/>}}
+            columns={[
+              {title:'成员',dataIndex:'name',render:(_:string,member:User)=><div className="team-directory-name">
+                <span className="team-directory-member-avatar" aria-hidden="true">{Array.from(member.name)[0]}</span>
+                <div className="team-directory-row-info">
+                  <div className="team-directory-member-identity">
+                    <Button type="text" className="team-directory-team-link" onClick={()=>setDetailMemberId(member.id)}>{member.name}</Button>
+                    <NewcomerTag value={newcomerInfo(member.joinedAt)}/>
+                  </div>
+                  <div className="team-member-account" title={member.username}>{member.username}</div>
+                  <div className="team-directory-mobile-stats">
+                    <span>{memberRoleLabel[member.role]}</span><span>{memberTeamName(member)}</span>
+                    <span>{member.employmentStatus==='LEFT'?'离职':'在职'}</span>
+                    <span>{member.active?'登录正常':'登录停用'}</span>
+                    {pendingLeaveFor(member.id)&&<span>离职待审批</span>}
+                  </div>
+                </div>
+              </div>},
+              {title:'身份',dataIndex:'role',className:'team-directory-wide-column',render:(role:Role)=><span className="team-directory-role">{memberRoleLabel[role]}</span>},
+              {title:'团队',dataIndex:'teamId',className:'team-directory-wide-column',render:(_:string|null,member:User)=>memberTeamName(member)},
+              {title:'在职状态',dataIndex:'employmentStatus',className:'team-directory-wide-column',render:(value:string,member:User)=><Space size={4} wrap><Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>{pendingLeaveFor(member.id)&&<Tag color="gold">离职待审批</Tag>}</Space>},
+              {title:'登录状态',dataIndex:'active',className:'team-directory-wide-column',render:(active:boolean)=><span className={`team-directory-login ${active?'is-active':'is-inactive'}`}>{active?'正常':'停用'}</span>},
+              {title:'操作',className:'team-directory-actions-column',align:'right' as const,render:(_:unknown,member:User)=><Space size={4}>
+                {canEditMember(member)&&<Button size="small" type="text" onClick={()=>openEdit(member)}>编辑</Button>}
+                <Button size="small" type="text" icon={<EllipsisOutlined/>} aria-label={`${member.name}更多操作`} onClick={()=>setDetailMemberId(member.id)}/>
+              </Space>},
+            ]}
+          />
+        </div>}/>
       <Drawer title={detailMember?`${detailMember.name} · 成员资料`:'成员资料'} open={!!detailMemberId} onClose={()=>setDetailMemberId(undefined)} width={480}>
         {detailMember&&<div className="team-member-detail">
           <dl><dt>登录账号</dt><dd>{detailMember.username}</dd><dt>CRM 员工 ID</dt><dd>{detailMember.crmEmployeeId||'待绑定 CRM 员工 ID'}</dd><dt>身份 / 团队</dt><dd>{memberRoleLabel[detailMember.role]} · {memberTeamName(detailMember)}</dd><dt>模块配置</dt><dd>{memberModuleSummary(detailMember)}</dd><dt>入职时间</dt><dd>{dayjs(detailMember.joinedAt).format('YYYY年M月D日')} · {detailMember.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</dd><dt>在职天数</dt><dd>第 {employmentDays(detailMember)} 天{detailMember.employmentStatus==='LEFT'?'（截至离职）':''}</dd><dt>在职状态</dt><dd>{detailMember.employmentStatus==='LEFT'?`离职${detailMember.leftAt?` · ${dayjs(detailMember.leftAt).format('YYYY年M月D日')}`:''}`:'在职'}{pendingLeaveFor(detailMember.id)&&<Tag color="gold">离职待审批 · {dayjs(pendingLeaveFor(detailMember.id)!.leaveDate).format('M月D日')}</Tag>}</dd><dt>登录状态</dt><dd>{detailMember.active?'正常':'停用'}</dd></dl>

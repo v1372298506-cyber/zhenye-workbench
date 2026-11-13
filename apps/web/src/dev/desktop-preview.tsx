@@ -17,12 +17,39 @@ export function installDesktopPreview(){
   const currentDate=date(),yesterday=dayjs(currentDate).subtract(1,'day').format('YYYY-MM-DD'),month=currentDate.slice(0,7),now=new Date().toISOString();
   const teams:Team[]=[{id:'demo-t1',companyId:'demo',name:'示例进取组',brand:'ZHENYAN',departmentId:'demo-department'},{id:'demo-t2',companyId:'demo',name:'示例向阳组',brand:'YEMEI'}];
   const departments:Department[]=[{id:'demo-department',name:'示例一部',brand:'ZHENYAN',headMemberId:null}];
+  if(scenario==='team-directory'){
+    departments[0].headMemberId='demo-m0';
+    departments.push(
+      {id:'demo-department-2',name:'示例二部',brand:'ZHENYAN',headMemberId:'demo-m4'},
+      {id:'demo-department-3',name:'示例运营部',brand:'YEMEI',headMemberId:'demo-m6'},
+    );
+    const moreTeams=[
+      {name:'星火运营组',brand:'ZHENYAN',departmentId:'demo-department'},
+      {name:'新程内容组',brand:'ZHENYAN',departmentId:'demo-department'},
+      {name:'启航增长组',brand:'ZHENYAN',departmentId:'demo-department-2'},
+      {name:'青禾拓展组',brand:'ZHENYAN',departmentId:'demo-department-2'},
+      {name:'远山项目组',brand:'YEMEI',departmentId:'demo-department-3'},
+      {name:'飞鸟内容组',brand:'YEMEI',departmentId:'demo-department-3'},
+      {name:'拾光运营组',brand:'ZHENYAN'},
+    ] satisfies Array<Pick<Team,'name'|'brand'|'departmentId'>>;
+    teams.push(...moreTeams.map((team,index)=>({...team,id:`demo-t${index+3}`,companyId:'demo'})));
+  }
   const base={active:true,mustChangePassword:false,permissions:[],joinedAt:'2026-07-01T00:00:00Z',joinedAtSource:'MANUAL' as const,employmentStatus:'IN_SERVICE' as const,leftAt:null,managerAssignedAt:null};
   const names=['陈桐','林夏','周宁','许晴','唐辰','沈禾','宋悦','叶青','方圆','苏黎','陆遥','季安'];
-  const members:User[]=teams.flatMap((team,ti)=>[{...base,id:`demo-m${ti}`,name:ti?'示例组长乙':'示例组长甲',username:`demo-manager-${ti}`,crmEmployeeId:`demo-crm-m${ti}`,role:'MANAGER' as const,teamId:team.id},...names.map((name,index)=>({...base,id:`demo-u${ti}-${index}`,name:`示例${name}`,username:`demo-member-${ti}-${index}`,crmEmployeeId:`demo-crm-${ti}-${index}`,role:'OPERATOR' as const,teamId:team.id,joinedAt:index===11?`${month}-08T00:00:00Z`:base.joinedAt}))]);
+  const managerNames=['甲','乙','丙','丁','戊','己','庚','辛','壬'];
+  const members:User[]=teams.flatMap((team,ti)=>[{...base,id:`demo-m${ti}`,name:`示例组长${managerNames[ti]}`,username:`demo-manager-${ti}`,crmEmployeeId:`demo-crm-m${ti}`,role:'MANAGER' as const,teamId:team.id},...names.map((name,index)=>({...base,id:`demo-u${ti}-${index}`,name:`示例${name}`,username:`demo-member-${ti}-${index}`,crmEmployeeId:`demo-crm-${ti}-${index}`,role:'OPERATOR' as const,teamId:team.id,joinedAt:index===11?`${month}-08T00:00:00Z`:base.joinedAt}))]);
+  if(scenario==='team-directory'){
+    for(const index of [0,1,2,3]){
+      const member=members.find(item=>item.id===`demo-u${index}-9`)!;
+      member.active=false;
+      member.employmentStatus='LEFT';
+      member.leftAt=`${month}-05T00:00:00Z`;
+    }
+  }
   const user:User=role==='OPERATOR'?members[1]:role==='MANAGER'?members[0]:{...base,id:'demo-admin',name:role==='SUPER_ADMIN'?'示例超级管理员':'示例管理员',username:'demo-admin',crmEmployeeId:null,teamId:null,role};
   if(scenario==='limited')user.permissions=['HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL','HOME_REPORTS'];
-  const allowedTeams=role==='SUPER_ADMIN'?teams:role==='YEMEI_ADMIN'?[teams[1]]:[teams[0]];
+  const allowedTeams=role==='SUPER_ADMIN'?teams:role==='YEMEI_ADMIN'?teams.filter(team=>team.brand==='YEMEI'):
+    role==='ZHENYAN_ADMIN'?teams.filter(team=>team.brand==='ZHENYAN'):[teams[0]];
   const allowedMembers=role==='OPERATOR'?[user]:members.filter(member=>allowedTeams.some(team=>team.id===member.teamId));
   const values=(factor=1)=>({total_customers:Math.round(936*factor),valid_leads:Math.round(828*factor),dispatch_customers:Math.round(564*factor),first_dispatch_customers:Math.round(450*factor),dispatch_rate:Math.round(450/936*10000)/100,new_customer_dispatch_customers:Math.round(462*factor),deal_customers:Math.max(1,Math.round(36*factor)),dispatch_deal_customers:Math.round(23*factor),deal_orders:Math.max(1,Math.round(42*factor)),gmv:Math.round(596400*factor)});
   const summary=(m=month,factor=1):Summary=>({month:m,source:'CRM_GATEWAY',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',syncedAt:now,warning:scenario==='crm-error'?'演示：CRM 暂时无法读取，其他工作台记录仍可使用。':undefined,values:values(factor)});
@@ -122,5 +149,10 @@ export function installDesktopPreview(){
     if(payload instanceof Response)return payload;
     return new Response(JSON.stringify(payload),{status:200,headers:{'Content-Type':'application/json'}});
   };
-  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>#269 积分商城与兑换审批预览 · 演示数据</b> · 操作仅当前预览有效</span><span>配色：{Object.entries(skins).map(([value,label])=><a key={value} style={{marginLeft:10,color:skin===value?'#373047':'#756d60',fontWeight:skin===value?700:400}} href={skinUrl(value)}>{label}</a>)}</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:10,color:role===value?'#373047':'#756d60',fontWeight:role===value?700:400}} key={value} href={`/?preview=desktop&role=${value}&skin=${skin}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
+  const roleUrl=(value:Role)=>{
+    const next=new URL(location.href);
+    next.searchParams.set('role',value);
+    return `${next.pathname}${next.search}`;
+  };
+  return function PreviewBanner(){return <div style={{padding:'8px 20px',background:'#fff5db',borderBottom:'1px solid #edddb7',color:'#947029',fontSize:12,display:'flex',justifyContent:'space-between',gap:16,alignItems:'center',position:'relative',zIndex:900}}><span><b>{scenario==='team-directory'?'#276 团队管理预览':'#269 积分商城与兑换审批预览'} · 演示数据</b> · 操作仅当前预览有效</span><span>配色：{Object.entries(skins).map(([value,label])=><a key={value} style={{marginLeft:10,color:skin===value?'#373047':'#756d60',fontWeight:skin===value?700:400}} href={skinUrl(value)}>{label}</a>)}</span><span>{(['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const).map((value,index)=><a style={{marginLeft:10,color:role===value?'#373047':'#756d60',fontWeight:role===value?700:400}} key={value} href={scenario==='team-directory'?roleUrl(value):`/?preview=desktop&role=${value}&skin=${skin}`}>{['组员','组长','超管','帧颜管理员','野美管理员'][index]}</a>)}</span></div>;};
 }
