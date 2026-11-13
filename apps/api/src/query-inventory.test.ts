@@ -4,8 +4,6 @@ import {GET_QUERY_ROUTES,queryRoute} from './query-inventory';
 describe('query performance inventory',()=>{
   it('covers every registered GET query so additions require a conscious performance entry',()=>{
     const routes=[...readFileSync('src/main.ts','utf8').matchAll(/@Get\('([^']+)'\)/g)].map(match=>match[1]);
-    const model=readFileSync('src/dispatch-reference/api.ts','utf8');
-    expect(model).toContain("@Get('model')");routes.push('dispatch-reference/model');
     expect([...GET_QUERY_ROUTES].sort()).toEqual(routes.sort());
     expect(new Set(GET_QUERY_ROUTES).size).toBe(GET_QUERY_ROUTES.length);
   });

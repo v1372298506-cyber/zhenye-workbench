@@ -5,18 +5,18 @@ export const managerHomeModuleOptions=[{value:'HOME_TEAM_PROGRESS',label:'团队
 export const operatorFeatureOptions=[{value:'APPS',label:'应用中心'},{value:'LEARNING',label:'学习地图'},{value:'TASKS',label:'任务中心'},{value:'DATA_CENTER',label:'数据中心（我的周报）'}];
 export const operatorHomeModuleOptions=[{value:'HOME_PERSONAL_DIMENSIONS',label:'我的三维看板'},{value:'HOME_PERSONAL_GOALS',label:'我的目标与进度'},{value:'HOME_LEARNING',label:'学习地图'}];
 
-managerFeatureOptions.push({value:'DISPATCH_REFERENCE',label:'派单成交参考'});
-operatorFeatureOptions.push({value:'DISPATCH_REFERENCE',label:'派单成交参考'});
-const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:managerFeatureOptions.filter(item=>item.value!=='DISPATCH_REFERENCE').map(item=>item.value),OPERATOR:operatorFeatureOptions.filter(item=>item.value!=='DISPATCH_REFERENCE').map(item=>item.value)};
+const defaultFeaturesByRole:Partial<Record<Role,string[]>>={MANAGER:managerFeatureOptions.map(item=>item.value),OPERATOR:operatorFeatureOptions.map(item=>item.value)};
+
+// Old records can explicitly grant only the retired module. Keep their feature scope empty.
+export const isRetiredFeature=(code:string)=>code==='DISPATCH_REFERENCE';
+const isOptionalFeature=(code:string)=>!code.startsWith('HOME_')&&code!=='DAILY_REPORTS';
+export const hasOnlyRetiredFeature=(permissions:string[]=[])=>{
+  const features=permissions.filter(isOptionalFeature);
+  return features.length>0&&features.every(isRetiredFeature);
+};
 const defaultHomeModulesByRole:Partial<Record<Role,string[]>>={MANAGER:managerHomeModuleOptions.map(item=>item.value),OPERATOR:operatorHomeModuleOptions.map(item=>item.value)};
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 
 /** A configured list replaces the role default; admins retain complete access. */
-export const canViewFeature=(user:User|undefined,feature:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS');return configured.length?configured.includes(feature):(defaultFeaturesByRole[user.role]??[]).includes(feature);};
+export const canViewFeature=(user:User|undefined,feature:string)=>{if(isRetiredFeature(feature))return false;if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(isOptionalFeature);return configured.length?configured.includes(feature):(defaultFeaturesByRole[user.role]??[]).includes(feature);};
 export const canViewHomeModule=(user:User|undefined,module:string)=>{if(!user||isAdminRole(user.role))return true;const configured=(user.permissions??[]).filter(item=>item.startsWith('HOME_'));return configured.length?configured.includes(module):(defaultHomeModulesByRole[user.role]??[]).includes(module);};
-
-export const canViewDispatchReference=(user:User|undefined,teams:{id:string;brand?:string}[])=>{
-  if(!user?.active)return false;
-  if(user.role==='SUPER_ADMIN'||user.role==='ZHENYAN_ADMIN')return true;
-  return ['MANAGER','OPERATOR'].includes(user.role)&&user.permissions?.includes('DISPATCH_REFERENCE')&&teams.some(team=>team.id===user.teamId&&team.brand==='ZHENYAN');
-};

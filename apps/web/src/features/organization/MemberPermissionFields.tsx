@@ -1,5 +1,5 @@
 import {Button,Checkbox,Form} from 'antd';
-import {managerFeatureOptions,managerHomeModuleOptions,operatorFeatureOptions,operatorHomeModuleOptions} from '../../app/access';
+import {isRetiredFeature,managerFeatureOptions,managerHomeModuleOptions,operatorFeatureOptions,operatorHomeModuleOptions} from '../../app/access';
 import type {Role} from '../../types';
 import {updateSelection,type SelectionOption} from '../../shared/components/BulkSelect';
 import './member-permissions.css';
@@ -25,7 +25,7 @@ export function memberPermissionValues(role:Role,configured:string[]=[]){
   const {features,home}=memberPermissionOptions(role);
   const homeModules=configured.filter(value=>value.startsWith('HOME_'));
   return {
-    pagePermissions:configured.length?configured.filter(value=>!value.startsWith('HOME_')):features.map(item=>item.value),
+    pagePermissions:configured.length?configured.filter(value=>!value.startsWith('HOME_')&&!isRetiredFeature(value)):features.map(item=>item.value),
     homeModules:homeModules.length?homeModules:home.map(item=>item.value),
   };
 }
@@ -52,12 +52,12 @@ function PermissionChecklist({id,label,options,value=[],onChange}:{
   </div>;
 }
 
-export function MemberPermissionFields({role}:{role:'MANAGER'|'OPERATOR'}){
+export function MemberPermissionFields({role,allowEmptyFeatures=false}:{role:'MANAGER'|'OPERATOR';allowEmptyFeatures?:boolean}){
   const {features,home}=memberPermissionOptions(role);
   const name=role==='MANAGER'?'组长':'组员';
   return <>
     <Form.Item label={`${name}可查看功能板块`} name="pagePermissions"
-      rules={[{required:true,message:'请至少选择一个板块'}]}
+      rules={[{required:!allowEmptyFeatures,message:'请至少选择一个板块'}]}
       extra="每日填报与核验固定保留。">
       <PermissionChecklist label={`${name}可查看功能板块`} options={features}/>
     </Form.Item>

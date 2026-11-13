@@ -24,7 +24,6 @@ import {managerRecords} from './manager-records';
 import {ManagementRefreshes} from './management-refresh';
 import { WorkbenchStore, type StoredDepartment, type StoredTeam } from './store';
 import { belongsToDepartmentBrand, canViewDepartment, departmentContext, leadsDepartment, managedDepartmentTeams } from './department-access';
-import { DispatchReferenceController } from './dispatch-reference/api';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
@@ -34,7 +33,7 @@ import { newcomerStatus, onboardingLeadTarget } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
 import { brandForMember, brandForMembers, brandForTeam } from './crm-brand-scope';
 import { adminBrand, canAccessMember, canAccessTeam, isAdmin, isBrandAdmin, isGlobalAdmin, visibleTeamsFor } from './access-scope';
-import { hasRequiredHomeModule, normalizedPermissions } from './permissions';
+import { hasRequiredHomeModule, normalizedPermissions, updatedMemberPermissions } from './permissions';
 import { historicalDispatchCacheId, historicalDispatchCustomerValue, historicalValueAverage } from './historical-dispatch-value';
 import { actorBrand, canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from './learning-library/visibility';
 import { canManageCollection, canReadCollection, collectionAcceptsResource, collectionReadableCounts } from './learning-library/collections';
@@ -881,7 +880,7 @@ export class ApiController {
     const employmentChanged=employmentStatus!==member.employmentStatus;const nextActive=employmentStatus==='LEFT'?false:body.active===undefined?(employmentChanged?true:member.active):body.active;
     const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active||employmentChanged;
     const joinedAt=body.joinedAt===undefined?member.joinedAt:/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():member.joinedAt;
-    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:['MANAGER','OPERATOR'].includes(role)?(body.permissions===undefined?member.permissions:normalizedPermissions(role,body.permissions)):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
+    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:['MANAGER','OPERATOR'].includes(role)?(body.permissions===undefined?member.permissions:updatedMemberPermissions(role,body.permissions,role===member.role?member.permissions:[])):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
     if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Post('admin/members/batch-permissions') async batchUpdateMemberPermissions(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
@@ -1566,7 +1565,7 @@ export class ApiController {
   @Patch('tasks/:id/reject') async reject(@Param('id') taskId:string,@Headers('x-demo-user') id?:string) {const actor=currentUser(id);const task=store.tasks.find((item)=>item.id===taskId);if(!task||!canManage(actor.role)||(actor.role==='MANAGER'&&task.teamId!==actor.teamId)||isBrandScopedAdmin(actor)&&!canAccessTeamScope(actor,task.teamId))return {error:'FORBIDDEN'};if(task.status!=='SUBMITTED')return {error:'NOT_SUBMITTED'};task.status='REJECTED';await store.save();await this.audit(id,'TASK_REJECT','TASK',task.id,{assigneeId:task.assigneeId});return task;}
 }
 
-@Module({ controllers: [ApiController, DispatchReferenceController, PointsController, PointsShopController], providers: [{ provide: WorkbenchStore, useValue: store }] })
+@Module({ controllers: [ApiController, PointsController, PointsShopController], providers: [{ provide: WorkbenchStore, useValue: store }] })
 class AppModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(AuthMiddleware).forRoutes({ path:'api/{*path}', method:RequestMethod.ALL }); }
 }

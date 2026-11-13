@@ -7,7 +7,6 @@ export const GET_QUERY_ROUTES=[
   'admin/learning-library/review-queue','learning-library/local-objects','admin/apps','admin/operations',
   'metric-definitions','goals','daily-goals','operating-accounts','daily-reports','admin/brand-goals',
   'management-follow-ups','notifications','management-follow-ups/center','management-follow-ups/manager-ranking','tasks',
-  'dispatch-reference/model',
   'metrics/daily-guidance','metrics/summary','metrics/historical-dispatch-value','metrics/historical-dispatch-values',
   'metrics/brand-summary','metrics/sales-board','metrics/member-progress','metrics/personal-dashboard',
   'metrics/personal-benchmarks','metrics/data-center','metrics/weekly-report','metrics/weekly-report/projects',

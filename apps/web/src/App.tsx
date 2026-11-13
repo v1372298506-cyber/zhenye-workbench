@@ -101,8 +101,7 @@ import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
 import {NotificationCenter} from './features/notifications/NotificationCenter';
 import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
-import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
-import { canViewDispatchReference } from './app/access';
+import { canViewFeature, canViewHomeModule, hasOnlyRetiredFeature, isRetiredFeature, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 export { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 import type {
   Goal,
@@ -155,7 +154,6 @@ const FollowUpCenterPage=lazy(()=>import('./features/follow-ups/FollowUpCenterPa
 const DailyReportsPageV2=lazy(()=>import('./features/daily-reports/DailyReportsPage').then(({DailyReportsPage})=>({default:DailyReportsPage})));
 const TeamGoalsBoard=lazy(()=>import('./features/goals/TeamGoalsBoard').then(({TeamGoalsBoard})=>({default:TeamGoalsBoard})));
 const SalesBoard=lazy(()=>import('./features/sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
-const DispatchReferenceCalculator=lazy(()=>import('./features/dispatch-reference/DispatchReferenceCalculator'));
 const PersonalBoards=lazy(()=>import('./features/personal/PersonalBoards').then(({PersonalBoards})=>({default:PersonalBoards})));
 const ManagerCoreWorkspace=lazy(()=>import('./features/manager/ManagerCoreWorkspace').then(({ManagerCoreWorkspace})=>({default:ManagerCoreWorkspace})));
 const MobileDailyBriefing=lazy(()=>import('./features/daily-briefing/MobileDailyBriefing').then(({MobileDailyBriefing})=>({default:MobileDailyBriefing})));
@@ -1068,7 +1066,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const canRequestLeave=(member:User)=>data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR'&&member.active&&member.employmentStatus==='IN_SERVICE';
   const pendingLeaveFor=(memberId:string)=>leaveRequests.find(request=>request.memberId===memberId&&request.status==='PENDING');
   const pendingLeaveRequests=leaveRequests.filter(request=>request.status==='PENDING');
-  const memberModuleSummary=(member:User)=>{if(member.role==='SUPER_ADMIN')return <Typography.Text type="secondary">全局权限</Typography.Text>;const featureOptions=member.role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;const hasConfigured=member.permissions?.length>0;const features=hasConfigured?member.permissions.filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS'):featureOptions.map(item=>item.value);const homes=hasConfigured?member.permissions.filter(item=>item.startsWith('HOME_')):homeOptions.map(item=>item.value);return <Space size={4} wrap><Tag color={hasConfigured?'purple':'default'}>{hasConfigured?'已配置':'默认配置'}</Tag><Typography.Text type="secondary">功能 {features.length} · 首页 {homes.length}</Typography.Text></Space>;};
+  const memberModuleSummary=(member:User)=>{if(member.role==='SUPER_ADMIN')return <Typography.Text type="secondary">全局权限</Typography.Text>;const featureOptions=member.role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;const hasConfigured=member.permissions?.length>0;const features=hasConfigured?member.permissions.filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS'&&!isRetiredFeature(item)):featureOptions.map(item=>item.value);const homes=hasConfigured?member.permissions.filter(item=>item.startsWith('HOME_')):homeOptions.map(item=>item.value);return <Space size={4} wrap><Tag color={hasConfigured?'purple':'default'}>{hasConfigured?'已配置':'默认配置'}</Tag><Typography.Text type="secondary">功能 {features.length} · 首页 {homes.length}</Typography.Text></Space>;};
   const detailMember=scopedMembers.find(member=>member.id===detailMemberId);
   const currentMonth=beijingDay().format('YYYY-MM');
   return (
@@ -1249,7 +1247,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate={(previous,current)=>previous.role!==current.role}>{({getFieldValue})=>{
             const role=getFieldValue('role');
-            return (role==='MANAGER'||role==='OPERATOR')?<MemberPermissionFields role={role}/>:null;
+            return (role==='MANAGER'||role==='OPERATOR')?<MemberPermissionFields role={role} allowEmptyFeatures={role===editing?.role&&hasOnlyRetiredFeature(editing?.permissions)}/>:null;
           }}</Form.Item>
           <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text></>}
         </Form>
@@ -1707,11 +1705,9 @@ export default function App() {
       ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" }]:[]),
       ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
       ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
-      ...(canViewDispatchReference(data.user,data.teams)?[{key:'/dispatch-reference',icon:<BarChartOutlined/>,label:'派单成交参考'}]:[]),
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
     ] : [
       { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
-      ...(canViewDispatchReference(data.user,data.teams)?[{key:'/dispatch-reference',icon:<BarChartOutlined/>,label:'派单成交参考'}]:[]),
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: isAdminRole(data.user?.role)?"学习中心":"学习地图" }]:[]),
       ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
@@ -1728,7 +1724,7 @@ export default function App() {
         ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
         : []),
     ],
-    [isAdmin, data.user, data.teams],
+    [isAdmin, data.user],
   );
   const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(key=>menu.some(item=>item.key===key));
   const mobilePrimaryKeys=data.user?.role==='MANAGER'?['/','/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]:['/','/daily-reports','/tasks'];
@@ -1821,7 +1817,6 @@ export default function App() {
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} />} />
-            <Route path="/dispatch-reference" element={canViewDispatchReference(data.user,data.teams)?<div className="page"><DispatchReferenceCalculator/></div>:<Navigate to="/" replace/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />

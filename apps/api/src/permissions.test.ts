@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configurablePermissionCodes, hasRequiredHomeModule, normalizedPermissions } from './permissions';
+import { configurablePermissionCodes, hasRequiredHomeModule, normalizedPermissions, updatedMemberPermissions } from './permissions';
 
 describe('可配置模块权限', () => {
   it('保留学习中心及所有首页模块编码', () => {
@@ -13,5 +13,12 @@ describe('可配置模块权限', () => {
     const permissions = normalizedPermissions('OPERATOR', ['LEARNING', 'HOME_LEARNING', 'UNKNOWN']);
     expect(permissions).toEqual(['LEARNING', 'HOME_LEARNING']);
     expect(hasRequiredHomeModule('OPERATOR', permissions)).toBe(true);
+  });
+
+  it('仅在编辑旧参考专用账号时保留原来的空功能范围', () => {
+    const legacy = ['DISPATCH_REFERENCE', 'HOME_LEARNING'];
+    expect(normalizedPermissions('OPERATOR', legacy)).toEqual(['HOME_LEARNING']);
+    expect(updatedMemberPermissions('OPERATOR', ['HOME_LEARNING'], legacy)).toEqual(['HOME_LEARNING', 'DISPATCH_REFERENCE']);
+    expect(updatedMemberPermissions('OPERATOR', ['HOME_LEARNING', 'DATA_CENTER'], legacy)).toEqual(['HOME_LEARNING', 'DATA_CENTER']);
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, newMemberRoleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './App';
 import type { User } from './types';
+import { hasOnlyRetiredFeature } from './app/access';
+import { memberPermissionValues } from './features/organization/MemberPermissionFields';
 
 const user = (role: User['role'], permissions: string[]): User => ({
   id: 'test-user', name: '测试成员', username: 'tester', crmEmployeeId: null, role, teamId: 'team-1', active: true,
@@ -13,6 +15,21 @@ describe('工作台模块配置', () => {
     expect(managerHomeModuleOptions.map(item => item.value)).toContain('HOME_LEARNING');
     expect(operatorFeatureOptions.map(item => item.value)).toContain('LEARNING');
     expect(operatorHomeModuleOptions.map(item => item.value)).toContain('HOME_LEARNING');
+  });
+
+  it('旧的参考权限不会出现在设置表单，也不会开放其他板块', () => {
+    for (const role of ['MANAGER', 'OPERATOR'] as const) {
+      const legacy = ['DISPATCH_REFERENCE', 'HOME_LEARNING'];
+      expect(hasOnlyRetiredFeature(legacy)).toBe(true);
+      expect(memberPermissionValues(role, legacy)).toEqual({pagePermissions: [], homeModules: ['HOME_LEARNING']});
+      expect(canViewFeature(user(role, legacy), 'DISPATCH_REFERENCE')).toBe(false);
+      expect(canViewFeature(user(role, legacy), 'DATA_CENTER')).toBe(false);
+      expect(canViewHomeModule(user(role, legacy), 'HOME_LEARNING')).toBe(true);
+      const withDataCenter = [...legacy, 'DATA_CENTER'];
+      expect(hasOnlyRetiredFeature(withDataCenter)).toBe(false);
+      expect(memberPermissionValues(role, withDataCenter).pagePermissions).toEqual(['DATA_CENTER']);
+      expect(canViewFeature(user(role, withDataCenter), 'DATA_CENTER')).toBe(true);
+    }
   });
 
   it('关闭功能时，导航和首页入口一并隐藏', () => {
