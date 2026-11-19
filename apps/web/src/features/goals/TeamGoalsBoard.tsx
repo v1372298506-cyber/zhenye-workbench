@@ -8,7 +8,7 @@ import { CrmDataStatus } from '../../shared/components/CrmDataStatus';
 
 const metrics = [
   { code: 'valid_leads', field: 'validLeads', name: '有效客资', unit: '人', color: '#7361e8', caption: '获客质量' },
-  { code: 'dispatch_customers', field: 'dispatchCustomers', name: '派单客户', unit: '人', color: '#169c91', caption: '客户推进' },
+  { code: 'dispatch_customers', field: 'dispatchCustomers', name: '派单客户', unit: '人', color: '#6144c9', caption: '客户推进' },
   { code: 'gmv', field: 'gmv', name: '成交金额', unit: '元', color: '#be8633', caption: '经营结果' },
 ] as const;
 type Progress = ReturnType<typeof goalProgress>;
@@ -48,9 +48,9 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
       <div className="goal-calendar-pace"><span>本月时间进度 <b>{percent(pace.percent)}</b></span><div className="goal-calendar-track"><span style={{ width: `${pace.percent}%` }} /></div><small>已过 {pace.elapsed} / {pace.days} 天 · 剩余 {pace.remaining} 天（北京时间）</small></div>
     </div>
     <div className="team-goal-cards">
-      {totals.map((metric) => <Card className="team-month-goal" key={metric.code}>
+      {totals.map((metric) => <Card className={`team-month-goal ${metric.code==='dispatch_customers'?'dispatch-emphasis':''}`} key={metric.code}>
         <div className="goal-card-top"><span><i style={{ background: metric.color }} />{metric.name}</span><Tag color={paceLabels[metric.progress.state].color}>{paceLabels[metric.progress.state].label}</Tag></div>
-        <div className="goal-card-value"><b>{number(metric.progress.current, metric.code === 'gmv')}</b><span>{metric.unit}</span></div>
+        <div className="goal-card-value"><b className={metric.code==='dispatch_customers'&&metric.progress.current!==undefined?'dispatch-value':undefined}>{number(metric.progress.current, metric.code === 'gmv')}</b><span>{metric.unit}</span></div>
         <div className="goal-card-target"><span>团队目标 {number(metric.progress.target, metric.code === 'gmv')} {metric.unit}</span><strong style={{ color: metric.color }}>{percent(metric.progress.percent)}</strong></div>
         <PaceBar progress={metric.progress} timePercent={pace.percent} color={metric.color} />
         <div className="goal-card-gap"><span>按时间应完成 <b>{number(metric.progress.expected, metric.code === 'gmv')}</b></span><span>距目标还差 <b>{number(metric.progress.target !== undefined && metric.progress.current !== undefined ? Math.max(0, metric.progress.target - metric.progress.current) : undefined, metric.code === 'gmv')}</b></span></div>

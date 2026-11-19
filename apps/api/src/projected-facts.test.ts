@@ -31,4 +31,18 @@ describe('consumer-specific necessary facts',()=>{
   expect(fetch).toHaveBeenCalledTimes(2);expect(results.map(rows=>rows[0].values.total_customers)).toEqual(Array.from({length:200},(_,index)=>index+1));
   expect(fetch.mock.calls.map(([,init])=>JSON.parse(init.body).queries.length)).toEqual([100,100]);
  });
+ it('management retains validated lifetime first dispatch independently of actual dispatch',async()=>{
+  const row={...source,first_dispatch_customers:2,dispatch_rate_basis:'first-dispatched-v2'};
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[row]}]})})));
+  const [result]=await new CrmGatewayClient().facts('management',[scope]);
+  expect(result.values).toMatchObject({dispatch_customers:7,first_dispatch_customers:2,dispatch_rate:20});
+ });
+ it('missing first dispatch preserves management customer counts without inventing the dispatch value',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})})));
+  const [result]=await new CrmGatewayClient().facts('management',[scope]);
+  expect(result.syncStatus).toBe('SUCCESS');
+  expect(result.values.total_customers).toBe(10);
+  expect(result.values.first_dispatch_customers).toBeUndefined();
+ });
+
 });

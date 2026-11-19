@@ -606,7 +606,7 @@ class SearchQueries(DirectQueries):
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
             queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline)
             addon_values={}
-            if operation in {'summary','member_progress','ranking','trend'} and set(analytics_addons.S01)<=self.analytics.supported_metrics:
+            if operation in {'summary','member_progress','ranking','trend','management'} and set(analytics_addons.S01)<=self.analytics.supported_metrics:
                 addon_plans=[];addon_owners=[]
                 for index,planned,channels,filters in owners:
                     if 'error' in queried[planned]:continue
@@ -619,7 +619,7 @@ class SearchQueries(DirectQueries):
                            and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
             # Share one request-local read across successful member scopes;
             # neither retry failed facts nor scan six unused trend months.
-            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_values and operation in {"summary", "member_progress", "ranking", "trend"} else None
+            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_values and operation in {"summary", "member_progress", "ranking", "trend", "management"} else None
             for index, planned, channels, filters in owners:
                 value = queried[planned]
                 if "error" in value:
@@ -637,7 +637,7 @@ class SearchQueries(DirectQueries):
                     except OpenPlatformError as error:
                         results[index] = {"error": {"status": error.status, "detail": error.detail}}
                         continue
-                if operation in {"summary", "member_progress", "ranking", "trend"}:
+                if operation in {"summary", "member_progress", "ranking", "trend", "management"}:
                     scope = scopes[index]
                     if rate_source is not None and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
                         value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}

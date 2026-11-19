@@ -1410,10 +1410,14 @@ export class ApiController {
       const summary=queried[index];
       const accountCount=accounts.filter((account)=>account.userId===member.id&&account.status==='NORMAL'&&['抖音','小红书'].includes(account.platform)).length;
       const crmBound=!!member.crmEmployeeId,crmReadable=crmBound&&summary.syncStatus==='SUCCESS'&&!summary.warning;
+      const firstDispatchCustomers=crmReadable
+        && Number.isSafeInteger(summary.values.first_dispatch_customers)
+        && summary.values.first_dispatch_customers>=0
+        ? summary.values.first_dispatch_customers : null;
       const privateMessages=report?.privateMessages??0,totalCustomers=Number(summary.values.total_customers??0),validLeads=Number(summary.values.valid_leads??0),dispatchCustomers=Number(summary.values.dispatch_customers??0);
       const conversionRate=privateMessages?Math.round(totalCustomers/privateMessages*10_000)/100:0;
       const newcomer=newcomerStatus(member.joinedAt,date),daysInRole=newcomer.dayNumber,stage=tenureStage(daysInRole),goal=store.dailyGoals.find((item)=>item.userId===member.id&&item.date===date)??store.dailyGoals.find((item)=>item.userId===member.id&&item.date==='LONG_TERM'),dailyLeadTarget=Math.max(onboardingLeadTarget(member.joinedAt,date).target,Number(goal?.target??0));
-      const vacation=vacationByMember.get(member.id);return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,dispatchCustomers,dailyLeadTarget,conversionRate,daysInRole,newcomer,tenureStage:stage,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,crmBound,crmReadable,crmWarning:summary.warning??(crmBound?null:'待绑定 CRM 员工 ID'),onLeave:!!vacation,vacationNote:vacation?.note??null};
+      const vacation=vacationByMember.get(member.id);return {memberId:member.id,name:member.name,accountCount,privateMessages,totalCustomers,validLeads,dispatchCustomers,firstDispatchCustomers,dailyLeadTarget,conversionRate,daysInRole,newcomer,tenureStage:stage,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,crmBound,crmReadable,crmWarning:summary.warning??(crmBound?null:'待绑定 CRM 员工 ID'),onLeave:!!vacation,vacationNote:vacation?.note??null};
     });
     const tenureBenchmarks=Object.fromEntries(['1—7天','8—30天','31—90天','90天以上'].map(stage=>{const cohort=rows.filter(row=>row.tenureStage===stage),count=Math.max(1,cohort.length),messages=cohort.reduce((sum,row)=>sum+row.privateMessages,0),customers=cohort.reduce((sum,row)=>sum+row.totalCustomers,0);return [stage,{memberCount:cohort.length,accountAverage:Math.round(cohort.reduce((sum,row)=>sum+row.accountCount,0)/count*100)/100,privateMessageAverage:Math.round(messages/count*100)/100,customerAverage:Math.round(customers/count*100)/100,conversionRate:messages?Math.round(customers/messages*10_000)/100:0}];}));
     const totalMessages=rows.reduce((sum,row)=>sum+row.privateMessages,0);const conversion=teamConversion(rows),teamAverageConversion=conversion.rate;

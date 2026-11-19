@@ -26,3 +26,24 @@ it('does not preload overall reference; failed reference never removes core data
     expect(container.textContent).toContain('整体参考 —%');
   }finally{await act(async()=>root.unmount());}
 });
+
+it('shows selected-day first dispatch instead of actual dispatch and leaves missing first dispatch unknown',async()=>{
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+  const container=document.createElement('div'),root=createRoot(container);
+  const row={memberId:'a',name:'测试组员',accountCount:5,privateMessages:10,totalCustomers:4,validLeads:4,dispatchCustomers:9,firstDispatchCustomers:3,dailyLeadTarget:4,conversionRate:40,light:'GRAY',dataStatus:'MISSING_REPORT',crmBound:true,crmReadable:true,followUps:[],alerts:[],syncStatus:'SUCCESS'};
+  const render=async(first:number|null)=>act(async()=>root.render(<ManagerCoreWorkspace view="MEMBERS" onView={()=>{}} date="2026-11-18" onDateChange={()=>{}}
+    dashboard={{teamId:'team-a',rows:[{...row,firstDispatchCustomers:first}]} as any}
+    onFollowUp={()=>{}} onAlert={()=>{}} onOpenReports={()=>{}}/>));
+  try{
+    await render(3);
+    const metric=()=>container.querySelector('.member-card-metrics .dispatch-emphasis');
+    expect(metric()?.textContent).toContain('派单客户3');
+    expect(metric()?.textContent).not.toContain('9');
+    expect(container.querySelector('.mobile-manager-feed-yesterday .dispatch-emphasis')?.textContent).toContain('所选日派单3');
+    await render(null);
+    expect(metric()?.textContent).toContain('派单客户—');
+    expect(metric()?.textContent).toContain('首次派单待确认');
+    await render(0);
+    expect(metric()?.textContent).toContain('派单客户0');
+  }finally{await act(async()=>root.unmount());}
+});

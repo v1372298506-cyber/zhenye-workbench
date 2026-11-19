@@ -39,6 +39,16 @@ class AddonsTest(unittest.TestCase):
         self.assertEqual(body['filters']['employee_ids'],['1'])
         self.assertIn('total_customers',body['metrics'])
         self.assertFalse(any('/dispatches/' in path or '/customers/' in path for _,path,_ in p.calls))
+    def test_management_first_dispatch_uses_same_native_metric_as_weekly_summary(self):
+        p=AddonProvider();r=SearchQueries(p,analytics_enabled=True)
+        scope={'date_from':'2026-10-13','date_to':'2026-10-13','brand':'ZHENYAN','crm_employee_ids':['1']}
+        with patch('dispatch_rate.rate_facts',side_effect=AssertionError('raw rate scan')):
+            value=r.projected_summaries([scope],'management')[0]['rows'][0]
+        self.assertEqual(value['first_dispatch_customers'],1)
+        self.assertEqual(value['dispatch_rate_basis'],'first-dispatched-v2')
+        self.assertIn('total_customers',value)
+        self.assertFalse(any('/dispatches/' in path or '/customers/' in path for _,path,_ in p.calls))
+
     def test_independent_unknown_metric_preserves_confirmed_counts(self):
         p=AddonProvider();r=SearchQueries(p,analytics_enabled=True)
         def alter(response,body):

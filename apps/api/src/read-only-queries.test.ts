@@ -48,6 +48,16 @@ describe('production GET write separation',()=>{
   expect(result.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertState).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).not.toHaveBeenCalled();
   const refreshed=await api.refreshManagerDashboard('manager','2026-10-26') as any;expect(refreshed.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).toHaveBeenCalled();expect(state.store.upsertManagementAlertState).toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).toHaveBeenCalled();
  });
+ it('manager rows expose first dispatch separately and preserve unknown first-dispatch data',async()=>{
+  const api=controller();
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...structuredClone(summary),values:{...summary.values,dispatch_customers:9,first_dispatch_customers:3}})));
+  const result=await api.managerDashboard('manager','2026-10-26') as any;
+  expect(result.rows[0]).toMatchObject({dispatchCustomers:9,firstDispatchCustomers:3});
+  expect((api as any).crm.facts).toHaveBeenCalledWith('management',[{date:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true}],1);
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary)));
+  const missing=await api.managerDashboard('manager','2026-10-26') as any;
+  expect(missing.rows[0]).toMatchObject({crmReadable:true,dispatchCustomers:1,firstDispatchCustomers:null});
+ });
  it('does not turn incomplete facts into a ranking, snapshot or trend; real zero facts remain valid',async()=>{
   const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,syncStatus:'STALE',values:{}})));
   expect(await api.teamRanking('manager','2026-10-26')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});

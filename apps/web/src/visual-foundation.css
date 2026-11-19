@@ -53,3 +53,40 @@
   .manager-priority-panels .manager-next-action .ant-btn,
   .manager-priority-panels .manager-checklist-row > .ant-btn {font-size:12px;}
 }
+
+/* Dispatch is a primary business metric. Preserve the status colors for alerts. */
+:root {
+  --wb-dispatch: #6144c9;
+  --wb-dispatch-soft: #f5f1ff;
+  --wb-dispatch-line: #e3d9fc;
+}
+.page .dispatch-emphasis {
+  background: var(--wb-dispatch-soft);
+  border-color: var(--wb-dispatch-line);
+}
+.page .dispatch-value,
+.page .dispatch-emphasis .dispatch-value {
+  color: var(--wb-dispatch);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.page .dispatch-emphasis .ant-statistic-title,
+.page .dispatch-emphasis > span:first-child,
+.page .dispatch-emphasis > label {
+  color: #66558b;
+}
+.page .ant-table-thead > tr > th.dispatch-column,
+.page .ant-table-tbody > tr > td.dispatch-column {
+  background: var(--wb-dispatch-soft);
+}
+.page .ant-table-thead > tr > th.dispatch-column {
+  color: var(--wb-dispatch);
+}
+.page .member-range-totals .dispatch-emphasis,
+.page .member-card-metrics .dispatch-emphasis {
+  box-shadow: inset 0 0 0 1px var(--wb-dispatch-line);
+}
+.page .overview-stat.dispatch-emphasis {
+  border-radius: 10px;
+  padding-block: 10px;
+}
