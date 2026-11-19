@@ -8,7 +8,13 @@ import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
-vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:Box,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange}:any)=>{if(placeholder==='全部成员')state.memberChange=onChange;if(placeholder==='当前范围全部团队')state.teamChange=onChange;return null;},Space:Box,Spin:Box,Skeleton:Box,Statistic:({title,value}:any)=><div>{title}:{value}</div>,Switch:Box,Tabs:Box,Tag:Box,Timeline:Box,Typography:{Title:Box,Paragraph:Box,Text:Box},message:{warning:vi.fn(),success:vi.fn(),error:vi.fn()}};});
+vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:Box,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
+  if(placeholder==='全部成员')state.memberChange=onChange;
+  if(placeholder==='当前范围全部团队')state.teamChange=onChange;
+  return <select aria-label={placeholder} value={value??''} onChange={event=>onChange(event.target.value)}>
+    {options?.map((option:any)=><option key={option.value} value={option.value}>{option.label}</option>)}
+  </select>;
+},Space:Box,Spin:Box,Skeleton:Box,Statistic:({title,value}:any)=><div>{title}:{value}</div>,Switch:Box,Tabs:Box,Tag:Box,Timeline:Box,Typography:{Title:Box,Paragraph:Box,Text:Box},message:{warning:vi.fn(),success:vi.fn(),error:vi.fn()}};});
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(yes=>{resolve=yes;});return {promise,resolve};};
 const flush=()=>act(async()=>{for(let n=0;n<12;n++)await Promise.resolve();});
 const week={syncStatus:'SUCCESS',goals:{gmv:10000,validLeads:100},week:{memberCount:2,joined:0,left:0,netGrowth:0,privateMessages:100,contentCount:2,workloadPerMember:51,totalCustomers:8,validLeads:7,validRate:87.5,customersPerMember:4,validPerMember:3.5,dispatchCustomers:4,dispatchPerMember:2,dispatchRate:50,gmv:4200,dealCustomers:1}};
@@ -33,3 +39,61 @@ it('does not restore an out-of-scope member or brand from browser state',async()
 it('switches the report and sales views while retaining the selected scope',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(container.querySelector('[data-testid="sales"]')).toBeNull();const tab=[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!;await act(async()=>tab.click());const sales=container.querySelector('[data-testid="sales"]')!;expect(sales.parentElement?.hasAttribute('hidden')).toBe(false);expect(sales.textContent).toContain('member-a');expect(container.querySelector('.weekly-metric-group')?.parentElement?.parentElement?.hasAttribute('hidden')).toBe(true);});
 
 it('restores the sales tab immediately when it was selected before leaving',async()=>{sessionStorage.setItem('workbench:data-center:manager-a:MANAGER',JSON.stringify({view:'SALES'}));vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(container.querySelector('[data-testid="sales"]')?.parentElement?.hasAttribute('hidden')).toBe(false);});
+
+
+it('returns from a person to the whole team through an explicit option and persists that scope',async()=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);
+  await render();
+  const select=()=>container.querySelector('select[aria-label="全部成员"]') as HTMLSelectElement;
+  expect(select().options[0].text).toBe('整个团队');
+  await act(async()=>state.memberChange('member-a'));
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  vi.mocked(api).mockClear();
+  await act(async()=>{
+    select().value='';
+    select().dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  expect(vi.mocked(api).mock.calls).toHaveLength(3);
+  for(const [path] of vi.mocked(api).mock.calls){
+    const query=new URL(path,'http://localhost').searchParams;
+    expect(query.get('teamId')).toBe('team-a');
+    expect(query.has('userId')).toBe(false);
+  }
+  expect(JSON.parse(sessionStorage.getItem('workbench:data-center:manager-a:MANAGER')!).userId).toBeUndefined();
+  await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());
+  expect(container.textContent).toContain('成交看板:团队:team-a:YEMEI');
+  await act(async()=>root.unmount());
+  root=createRoot(container);
+  vi.mocked(api).mockClear();
+  await render();
+  expect(select().value).toBe('');
+  expect(vi.mocked(api).mock.calls.every(([path])=>!new URL(path,'http://localhost').searchParams.has('userId'))).toBe(true);
+});
+
+it('admin can return to all authorized teams and switching teams clears the chosen person',async()=>{
+  const admin={...data,user:{id:'admin-a',role:'SUPER_ADMIN'},teams:[...data.teams,{id:'team-b',name:'乙组',brand:'ZHENYAN'}]};
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);
+  await act(async()=>root.render(<DataCenterPage data={admin}/>));
+  await act(async()=>state.teamChange('team-a'));
+  await act(async()=>state.memberChange('member-a'));
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  vi.mocked(api).mockClear();
+  const teamSelect=container.querySelector('select[aria-label="当前范围全部团队"]') as HTMLSelectElement;
+  expect(teamSelect.options[0].text).toBe('当前范围全部团队');
+  await act(async()=>{
+    teamSelect.value='';
+    teamSelect.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  expect(vi.mocked(api).mock.calls).toHaveLength(3);
+  expect(vi.mocked(api).mock.calls.every(([path])=>{
+    const query=new URL(path,'http://localhost').searchParams;
+    return !query.has('teamId')&&!query.has('userId');
+  })).toBe(true);
+  expect(container.querySelector('select[aria-label="全部成员"]')?.textContent).toContain('当前范围全部成员');
+});
