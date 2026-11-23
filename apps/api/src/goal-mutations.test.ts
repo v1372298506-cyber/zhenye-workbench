@@ -4,7 +4,7 @@ import {ApiController} from './main';
 const store=vi.hoisted(()=>({
   members:[] as Array<{id:string;role:string;teamId:string|null;active:boolean}>,
   teams:[{id:'frame-team',brand:'ZHENYAN'},{id:'other-team',brand:'YEMEI'}],
-  metrics:[{code:'valid_leads'},{code:'gmv'}],
+  metrics:[{code:'first_dispatch_customers'},{code:'gmv'}],
   goals:[] as Array<{id:string;month:string;scope:string;teamId:string|null;userId:string|null;metricCode:string;target:number}>,
   save:vi.fn(),
   audit:vi.fn(),
@@ -12,9 +12,9 @@ const store=vi.hoisted(()=>({
 vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return store;}}}));
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 
-const monthlyTeam={id:'frame-goal',month:'2026-11',scope:'TEAM',teamId:'frame-team',userId:null,metricCode:'valid_leads',target:70};
+const monthlyTeam={id:'frame-goal',month:'2026-11',scope:'TEAM',teamId:'frame-team',userId:null,metricCode:'first_dispatch_customers',target:70};
 const teamBatch={month:'2026-11',scope:'TEAM',targetIds:['frame-team'],metricTargets:[
-  {metricCode:'valid_leads',target:80},{metricCode:'gmv',target:100000},
+  {metricCode:'first_dispatch_customers',target:80},{metricCode:'gmv',target:100000},
 ]};
 
 beforeEach(()=>{
@@ -57,4 +57,12 @@ describe('monthly goal writes',()=>{
     expect(store.goals.filter(goal=>goal.teamId==='other-team')).toHaveLength(2);
     expect(await api.deleteGoal('frame-admin',monthlyTeam.id)).toEqual({success:true});
   });
+});
+
+it('retains old lead goals and refuses to reuse them as new dispatch goals',async()=>{
+ const api=new ApiController();store.goals.push({...monthlyTeam,id:'old-lead',metricCode:'valid_leads',target:7346});
+ expect(await api.createGoal('frame-admin',{...teamBatch,metricTargets:[{metricCode:'valid_leads',target:4}]})).toEqual({error:'INVALID_GOAL_BATCH'});
+ expect(await api.updateGoal('frame-admin','old-lead',{target:8})).toEqual({error:'HISTORICAL_GOAL_READ_ONLY'});
+ await api.createGoal('frame-admin',teamBatch);
+ expect(store.goals.find(g=>g.id==='old-lead')?.target).toBe(7346);
 });

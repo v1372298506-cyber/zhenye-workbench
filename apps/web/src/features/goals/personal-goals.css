@@ -8,7 +8,7 @@
 .personal-goals-pace strong { font-size:25px; font-variant-numeric:tabular-nums; color:#7160c7; }
 .personal-goals-toolbar { border-top:1px solid #f0eef5; padding:18px 0 24px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .personal-goals-toolbar>span { font-size:12px; color:#aaa5b5; }
-.personal-target-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; }
+.personal-target-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }
 .personal-target-card { padding:24px; border:1px solid #ece9f4; border-radius:18px; background:linear-gradient(150deg,#fdfcfe,#f8f7fc); }
 .personal-target-top { display:flex; align-items:center; justify-content:space-between; gap:10px; color:#777083; font-size:14px; }
 .personal-target-top .ant-tag { margin:0; font-size:11px; border:0; }

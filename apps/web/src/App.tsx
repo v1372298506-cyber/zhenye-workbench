@@ -1,3 +1,4 @@
+import {monthlyGoalMetrics,isMonthlyGoalMetric} from './monthly-goals';
 import {PointsCenter} from './features/points/PointsCenter';
 import {AppsAdminPage} from './features/apps-admin/AppsAdminPage';
 import {OrganizationEditor,type OrganizationEdit} from './features/organization/OrganizationEditor';
@@ -430,14 +431,15 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     .filter((g) => g.metric);
   const dailyGoal=data.dailyGoals.find((goal)=>goal.userId===data.user?.id);
   const todayValid=data.today?.personal.values.valid_leads??0;
+  const todayDispatch=data.today?.personal.values.first_dispatch_customers;
   const todayTarget=dailyGoal?.target??0;
-  const todayPercent=todayTarget?Math.min(100,Math.round(todayValid/todayTarget*100)):0;
+  const todayPercent=todayTarget?Math.min(100,Math.round((todayDispatch??0)/todayTarget*100)):0;
   const onboardingAdapting=dailyGoal?.source==='ONBOARDING'&&dailyGoal.onboardingStage==='FIRST_WEEK';
   const todayValues=data.today?.personal.values??{};
   const openAssignedTasks=data.tasks.filter((task)=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;
   const battleSteps=data.battleSteps.map((step)=>({
     ...step,key:step.id,
-    description:step.completionType==='DAILY_GOAL'?(onboardingAdapting?'入职首周适应期，今天不设客资要求':todayTarget?`今日需要完成 ${todayTarget} 条有效客资`:'等待组长设置今日目标'):step.completionType==='TASKS_CLOSED'?(openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环'):step.description,
+    description:step.completionType==='DAILY_GOAL'?(onboardingAdapting?'入职前两周适应期，今天不设派单要求':todayTarget?`今日需要完成 ${todayTarget} 个首次派单客户`:'等待组长设置今日目标'):step.completionType==='TASKS_CLOSED'?(openAssignedTasks?`还有 ${openAssignedTasks} 项任务需要处理`:'今日待办已经闭环'):step.description,
     done:step.completionType==='DAILY_GOAL'?onboardingAdapting||todayTarget>0:step.completionType==='TASKS_CLOSED'?openAssignedTasks===0:Number(todayValues[step.metricCode??'']??0)>=step.threshold,
     action:step.actionType==='TASKS'?'查看任务':step.actionType==='APP'?step.appId:null,
   }));
@@ -452,7 +454,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const diagnoseRow=(row:TeamRanking['rows'][number])=>row.totalCustomers<teamRowAvg.total*.8?{label:'获客量不足',color:'red'}:rate(row.validLeads,row.totalCustomers)+.05<teamRowAvg.validRate?{label:'有效率偏低',color:'orange'}:row.firstDispatchCustomers!==undefined&&rate(row.firstDispatchCustomers,row.totalCustomers)+.05<teamRowAvg.dispatchRate?{label:'派单率偏低',color:'gold'}:row.firstDispatchCustomers===undefined?{label:'派单率待确认',color:'default'}:{label:'节奏正常',color:'green'};
   const recommendedAction=(issue:string)=>issue==='获客量不足'?'完成一轮获客工具实操，并提交新增客资截图与过程复盘':issue==='有效率偏低'?'复盘10条客资判断，标记无效原因并提交3条有效沟通案例':issue==='派单率偏低'?'完成项目判断与推进话术练习，并提交3个未派单客户的下一步方案':'保持今日节奏并复盘一个成功案例';
   const managementIssues=teamRows.map((row)=>({row,issue:diagnoseRow(row)})).filter((item)=>item.issue.label!=='节奏正常');
-  const goalGaps=teamRows.filter((row)=>{if(row.role!=='OPERATOR')return false;const monthly=data.goals.filter(goal=>goal.scope==='USER'&&goal.userId===row.memberId&&goal.month===data.selectedMonth&&goal.target>0);const monthlyComplete=monthly.some(goal=>goal.metricCode==='valid_leads')&&monthly.some(goal=>goal.metricCode==='gmv');return !row.target&&!monthlyComplete;});
+  const goalGaps=teamRows.filter((row)=>{if(row.role!=='OPERATOR')return false;const monthly=data.goals.filter(goal=>goal.scope==='USER'&&goal.userId===row.memberId&&goal.month===data.selectedMonth&&goal.target>0);const monthlyComplete=monthly.some(goal=>isMonthlyGoalMetric(goal.metricCode));return !row.target&&!monthlyComplete;});
   const pendingApprovals=data.tasks.filter((task)=>task.status==='SUBMITTED'&&(task.teamId===data.user?.teamId||task.creatorId===data.user?.id));
   const todayTasks=data.tasks.filter((task)=>task.creatorId===data.user?.id&&dayjs(task.dueAt).isSame(dayjs(),'day'));
   const coveredIssues=managementIssues.filter((item)=>todayTasks.some((task)=>task.assigneeId===item.row.memberId)).length;
@@ -490,7 +492,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const saveFollowUp=async()=>{if(!followUpOpen)return;const values=await followUpForm.validateFields();if(Number(values.targetValue)<activeFollowUpMinimum){const text=`目标需高于当前${activeFollowUpBaseline}${activeFollowUpUnit}，最低为 ${activeFollowUpMinimum}${activeFollowUpUnit}`;followUpForm.setFields([{name:'targetValue',errors:[text]}]);message.error(text);return;}setFollowUpSaving(true);try{const path=followUpOpen.followUp?`/management-follow-ups/${followUpOpen.followUp.id}`:'/management-follow-ups';await api(path,{method:followUpOpen.followUp?'PATCH':'POST',body:JSON.stringify({...values,note:structuredFollowUpNote(values.problemSummary,values.agreedAction,values.memberCommitment),memberId:followUpOpen.row.memberId,alertStateId:followUpOpen.alert?.alertStateId,dueAt:values.dueAt.toISOString()})});message.success(followUpOpen.followUp?'跟进目标已更新':'管理跟进已建立，组员已在通知中心收到提醒');setFollowUpOpen(undefined);const result=await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`);setManagerDashboard(result);await data.refreshLive();}catch(error){const code=error instanceof Error?error.message:'';message.error(code==='NO_ACTIVE_ALERT'?'当前异常已变化，请刷新看板后重新建立跟进':code==='ACTIVE_FOLLOW_UP_EXISTS'?'该成员此维度已有未完成的跟进，请先更新原工单':code==='INVALID_FOLLOW_UP'?`目标需高于当前${activeFollowUpBaseline}${activeFollowUpUnit}`:'保存失败，请稍后重试');}finally{setFollowUpSaving(false);}};
   const uploadFollowUpEvidence=async(file:File)=>{setEvidenceUploading(true);try{const result=await uploadEvidence(file);followUpForm.setFieldValue('evidenceUrl',result.url);message.success('证据已安全上传');}finally{setEvidenceUploading(false);}};
   const saveAlertAction=async()=>{if(!alertAction)return;try{const values=await alertActionForm.validateFields();await api(`/management-alert-states/${alertAction.alert.alertStateId}/action`,{method:'PATCH',body:JSON.stringify({...values,snoozedUntil:values.snoozedUntil?.format('YYYY-MM-DD')})});message.success(values.disposition==='IGNORED'?'已忽略本次异常':'已暂缓跟进');setAlertAction(undefined);setManagerDashboard(await api<ManagerDashboard>(`/metrics/manager-dashboard?date=${dashboardDate}`));}catch{message.error('处理失败，请稍后重试');}};
-  const saveBrandGoals=async()=>{try{const values=await brandGoalForm.validateFields();await api('/admin/brand-goals/batch',{method:'POST',body:JSON.stringify({month:brandRange[0].format('YYYY-MM'),brand,goals:[{metricCode:'valid_leads',target:values.valid_leads},{metricCode:'dispatch_customers',target:values.dispatch_customers},{metricCode:'gmv',target:values.gmv}]})});setBrandGoalOpen(false);message.success('渠道目标已保存');const result=await api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${brandRange[0].format('YYYY-MM-DD')}&endDate=${brandRange[1].format('YYYY-MM-DD')}`);setBrandSummary(result);}catch{message.error('目标保存失败，请稍后重试');}};
+  const saveBrandGoals=async()=>{try{const values=await brandGoalForm.validateFields();await api('/admin/brand-goals/batch',{method:'POST',body:JSON.stringify({month:brandRange[0].format('YYYY-MM'),brand,goals:[{metricCode:'first_dispatch_customers',target:values.first_dispatch_customers},{metricCode:'gmv',target:values.gmv}]})});setBrandGoalOpen(false);message.success('渠道目标已保存');const result=await api<BrandSummary>(`/metrics/brand-summary?brand=${brand}&startDate=${brandRange[0].format('YYYY-MM-DD')}&endDate=${brandRange[1].format('YYYY-MM-DD')}`);setBrandSummary(result);}catch{message.error('目标保存失败，请稍后重试');}};
   const openBrandGoals=()=>{const goals=Object.fromEntries((brandSummary?.goals??[]).map((goal)=>[goal.metricCode,goal.target]));brandGoalForm.setFieldsValue(goals);setBrandGoalOpen(true);};
   useEffect(()=>{
     const gmv=data.summary?.values.gmv;if(gmv===undefined||data.selectedMonth!==dayjs().format('YYYY-MM')||!data.user)return;
@@ -622,11 +624,11 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </Row>
       {isAdminRole(data.user?.role)&&brandSummary&&<>
         <div className="section-title"><div><Typography.Title level={3}>渠道目标与今日数据</Typography.Title><Typography.Text type="secondary">{isBrandAdminRole(data.user?.role)?'当前范围':brand==='ALL'?'全部（帧颜 + 野美）':brand==='ZHENYAN'?'帧颜渠道':'野美渠道'} · {brandRange[0].format('M月D日')}—{brandRange[1].format('M月D日')}</Typography.Text></div><Button type="primary" onClick={openBrandGoals}>设置目标</Button></div>
-        <Row gutter={[18,18]}><Col xs={24} xl={15}><Card className="panel brand-goals-card" title="目标完成率"><Row gutter={[14,14]}>{[{code:'valid_leads',name:'有效客户',unit:'人'},{code:'dispatch_customers',name:'派单客户',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}].map((metric)=>{const goal=brandSummary.goals.find((item)=>item.metricCode===metric.code);const actual=Number(brandSummary.month.values[metric.code]??0);const percent=goal?.target?Math.round(actual/goal.target*100):0;return <Col xs={24} md={8} key={metric.code}><div className="brand-goal-item"><Flex justify="space-between"><Typography.Text>{metric.name}</Typography.Text><b>{goal?`${percent}%`:'未设置'}</b></Flex><Typography.Title level={4}>{actual.toLocaleString()} <small>/ {goal?goal.target.toLocaleString():'--'} {metric.unit}</small></Typography.Title><Progress percent={Math.min(100,percent)} showInfo={false}/></div></Col>})}</Row></Card></Col><Col xs={24} xl={9}><Card className="panel brand-today-card" title={`今日数据 · ${dayjs(brandSummary.today.month).format('M月D日')}`}><Row gutter={[10,12]}>{[['总客户','total_customers'],['有效客户','valid_leads'],['派单客户','dispatch_customers'],['成交客户','deal_customers'],['成交金额','gmv']].map(([name,code])=><Col span={code==='gmv'?24:12} key={code}><Statistic title={name} value={Number(brandSummary.today.values[code]??0)} suffix={code==='gmv'?'元':'人'}/></Col>)}</Row></Card></Col></Row>
+        <Row gutter={[18,18]}><Col xs={24} xl={15}><Card className="panel brand-goals-card" title="目标完成率"><Row gutter={[14,14]}>{monthlyGoalMetrics.map((metric)=>{const goal=brandSummary.goals.find((item)=>item.metricCode===metric.code);const actual=Number(brandSummary.month.values[metric.code]??0);const percent=goal?.target?Math.round(actual/goal.target*100):0;return <Col xs={24} md={8} key={metric.code}><div className="brand-goal-item"><Flex justify="space-between"><Typography.Text>{metric.name}</Typography.Text><b>{goal?`${percent}%`:'未设置'}</b></Flex><Typography.Title level={4}>{actual.toLocaleString()} <small>/ {goal?goal.target.toLocaleString():'--'} {metric.unit}</small></Typography.Title><Progress percent={Math.min(100,percent)} showInfo={false}/></div></Col>})}</Row></Card></Col><Col xs={24} xl={9}><Card className="panel brand-today-card" title={`今日数据 · ${dayjs(brandSummary.today.month).format('M月D日')}`}><Row gutter={[10,12]}>{[['总客户','total_customers'],['有效客户','valid_leads'],['派单客户','dispatch_customers'],['成交客户','deal_customers'],['成交金额','gmv']].map(([name,code])=><Col span={code==='gmv'?24:12} key={code}><Statistic title={name} value={Number(brandSummary.today.values[code]??0)} suffix={code==='gmv'?'元':'人'}/></Col>)}</Row></Card></Col></Row>
       </>}
-      {!isAdminRole(data.user?.role)&&<><div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日新增有效客资实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
+      {!isAdminRole(data.user?.role)&&<><div className="section-title"><div><Typography.Title level={3}>今日目标</Typography.Title><Typography.Text type="secondary">按 CRM 今日首次派单去重客户实时计算</Typography.Text></div><Tag color="purple">实时进度</Tag></div>
       <Row gutter={[18,18]}>
-        <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日有效客资</Typography.Text><Typography.Title level={2}>{todayValid.toLocaleString()} <small>{onboardingAdapting?'· 首周适应期':`/ ${todayTarget.toLocaleString()} 人`}</small></Typography.Title><Typography.Text>{onboardingAdapting?'入职首周不设客资要求':todayTarget?`还差 ${Math.max(0,todayTarget-todayValid)} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={onboardingAdapting?100:todayPercent} size={92} strokeWidth={9} format={()=>onboardingAdapting?'适应期':todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
+        <Col xs={24} lg={data.user?.role==='MANAGER'?12:24}><Card className="goal-card today-goal-card"><Flex justify="space-between" align="center"><div><Typography.Text>今日派单客资</Typography.Text><Typography.Title level={2}>{todayDispatch?.toLocaleString()??'—'} <small>{onboardingAdapting?'· 前两周适应期':`/ ${todayTarget.toLocaleString()} 人`}</small></Typography.Title><Typography.Text>{onboardingAdapting?'入职前两周不设派单要求':todayTarget?`还差 ${Math.max(0,todayTarget-(todayDispatch??0))} 人完成目标`:'尚未设置今日目标'}</Typography.Text></div><Progress type="circle" percent={onboardingAdapting?100:todayPercent} size={92} strokeWidth={9} format={()=>onboardingAdapting?'适应期':todayTarget?`${todayPercent}%`:'--'}/></Flex></Card></Col>
         {data.user?.role==='MANAGER'&&<Col xs={24} lg={12}><Card className="panel personal-today-card" title="个人今日数据"><Row gutter={[10,10]}>{[['总客资',data.today?.personal.values.total_customers],['有效客资',todayValid],['派单客户',data.today?.personal.values.dispatch_customers],['成交金额',data.today?.personal.values.gmv]].map(([name,value])=><Col span={12} key={String(name)}><div className="personal-stat"><Statistic title={name} value={Number(value??0)} suffix={name==='成交金额'?'元':'人'}/></div></Col>)}</Row></Card></Col>}
       </Row></>}
       {data.user?.role==='OPERATOR'&&<>
@@ -723,7 +725,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       </Row></>:null}
       <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Typography.Paragraph type="secondary">提交后才计入今日管理闭环；当天可继续修改，系统保留最后提交时间。</Typography.Paragraph><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写问题；如无异常可填写“今日无异常”'}]}><Input.TextArea rows={2} placeholder="例如：2名成员派单率低于团队平均" maxLength={300} showCount/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写今天采取的管理动作'}]}><Input.TextArea rows={2} placeholder="例如：完成一对一复盘并派发话术练习任务" maxLength={500} showCount/></Form.Item><Form.Item label="重点跟进成员（可多选）" name="followUpMemberIds"><BulkSelect allowClear placeholder="今日无重点成员可不选" options={data.members.filter((member)=>member.active&&member.teamId===data.user?.teamId&&member.role!=='SUPER_ADMIN').map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日管理计划'}]}><Input.TextArea rows={2} placeholder="例如：上午检查跟进结果，下午复核派单转化" maxLength={300} showCount/></Form.Item></Form></Modal>
       <Modal title="组长今日管理复盘" open={!!reviewDetail} onCancel={()=>setReviewDetail(undefined)} footer={<Button type="primary" onClick={()=>setReviewDetail(undefined)}>知道了</Button>}><div className="review-detail"><span>提交时间</span><b>{reviewDetail?dayjs(reviewDetail.submittedAt).format('YYYY年M月D日 HH:mm'):'--'}</b><span>今日问题</span><p>{reviewDetail?.issueSummary}</p><span>管理动作</span><p>{reviewDetail?.actions}</p><span>跟进成员</span><p>{reviewDetail?.followUpMemberIds.map((memberId)=>data.members.find((member)=>member.id===memberId)?.name??memberId).join('、')||'无重点跟进成员'}</p><span>明日计划</span><p>{reviewDetail?.tomorrowPlan}</p></div></Modal>
-      <Modal title={`设置${isBrandAdminRole(data.user?.role)?'当前范围':brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="有效客户目标" name="valid_leads" rules={[{required:true,message:'请输入有效客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="派单客户目标" name="dispatch_customers" rules={[{required:true,message:'请输入派单客户目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
+      <Modal title={`设置${isBrandAdminRole(data.user?.role)?'当前范围':brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="派单客资目标" name="first_dispatch_customers" rules={[{required:true,message:'请输入派单客资目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
       <Drawer title="团队经营深层数据" open={deepOpen} onClose={()=>setDeepOpen(false)} width={760}>
         <Spin spinning={deepLoading}>
           {deepError?<Typography.Text type="danger">{deepError}</Typography.Text>:<>
@@ -1308,7 +1310,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [goalEditForm]=Form.useForm();
   const [goalView,setGoalView]=useState<'ALL'|'USER'|'TEAM'>('ALL');
   const [goalMonth,setGoalMonth]=useState<string>(()=>dayjs().format('YYYY-MM'));
-  const [goalSection,setGoalSection]=useState<'MONTH'|'DAILY'>('MONTH');
+  const [goalSection,setGoalSection]=useState<'MONTH'|'DAILY'|'HISTORY'>('MONTH');
   const [goalMetric,setGoalMetric]=useState<string>('all');
   const [form] = Form.useForm();
   const [msg, ctx] = message.useMessage();
@@ -1330,10 +1332,10 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     try { values = await form.validateFields(); } catch { return; }
     if (kind==='TEAM'&&!canManageTeamGoals) return;
     const metricTargets=kind==='TEAM'?
-      [{metricCode:'valid_leads',target:values.validLeads},{metricCode:'gmv',target:values.gmv}]
+      [{metricCode:'first_dispatch_customers',target:values.firstDispatchCustomers},{metricCode:'gmv',target:values.gmv}]
         .filter(item=>typeof item.target==='number'):values.metricTargets;
     if (kind==='TEAM'&&!metricTargets.length) {
-      msg.warning('请至少填写有效客资目标或成交金额目标');
+      msg.warning('请至少填写派单客资目标或成交金额目标');
       return;
     }
     const payload=kind==='metric'?values:{scope:kind,month:values.month.format('YYYY-MM'),targetIds:values.targetIds,metricTargets};
@@ -1352,14 +1354,14 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     }
   };
   const metricName = (code: string) =>
-    data.metrics.find((m) => m.code === code)?.name ?? code;
+    monthlyGoalMetrics.find(m=>m.code===code)?.name ?? data.metrics.find((m) => m.code === code)?.name ?? code;
   const targetName = (goal: Goal) => {
     if (goal.scope==='USER') return data.members.find(member=>member.id===goal.userId)?.name??'成员';
     const team=goalTeams.find(item=>item.id===goal.teamId);
     if (!team) return '小组';
     return isGlobalGoalAdmin?`${brandLabels[team.brand??'ZHENYAN']} · ${team.name}`:team.name;
   };
-  const visibleGoals=data.goals.filter((goal)=>(goalView==='ALL'||goal.scope===goalView)&&(goalMonth==='all'||goal.month===goalMonth)&&(goalMetric==='all'||goal.metricCode===goalMetric));
+  const visibleGoals=data.goals.filter((goal)=>(goalSection==='HISTORY'?!isMonthlyGoalMetric(goal.metricCode):isMonthlyGoalMetric(goal.metricCode))&&(goalView==='ALL'||goal.scope===goalView)&&(goalMonth==='all'||goal.month===goalMonth)&&(goalMetric==='all'||goal.metricCode===goalMetric));
   const totalFor=(metric:string,scope:Goal['scope'])=>visibleGoals
     .filter(goal=>goal.metricCode===metric&&goal.scope===scope).reduce((sum,goal)=>sum+goal.target,0);
   const goalGroupsMap=new Map<string,Goal[]>();
@@ -1383,7 +1385,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const openGoalEdit=(goal:Goal)=>{setEditingGoal(goal);goalEditForm.setFieldsValue({target:goal.target});};
   const saveGoalEdit=async()=>{if(!editingGoal)return;try{const {target}=await goalEditForm.validateFields();await api('/admin/goals',{method:'POST',body:JSON.stringify({month:editingGoal.month,scope:editingGoal.scope,targetIds:[editingGoal.scope==='TEAM'?editingGoal.teamId:editingGoal.userId],metricTargets:[{metricCode:editingGoal.metricCode,target}]})});msg.success('目标已更新');setEditingGoal(undefined);goalEditForm.resetFields();await data.reload();}catch{msg.error('目标更新失败，请检查目标值后重试');}};
   const openDailyGoalEdit=(goal:DailyGoal)=>{setEditingDailyGoal(goal);setDailyMode(goal.date==='LONG_TERM'?'LONG_TERM':'DATE');dailyForm.setFieldsValue({dateRange:goal.date==='LONG_TERM'?undefined:[dayjs(goal.date),dayjs(goal.date)],targetIds:[goal.userId],target:goal.target});setDailyOpen(true);};
-  const saveDailyGoals=async()=>{try{const values=await dailyForm.validateFields();const [start,end]=values.dateRange??[];const result=await api<{saved:number;dates:number}>('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':undefined,startDate:dailyMode==='LONG_TERM'?undefined:start.format('YYYY-MM-DD'),endDate:dailyMode==='LONG_TERM'?undefined:end.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日客资目标已更新':`已为 ${values.targetIds.length} 位成员设置 ${result.dates} 天目标`);setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();await data.reload();}catch{msg.error('每日目标保存失败，请检查日期范围、成员和目标值后重试');}};
+  const saveDailyGoals=async()=>{try{const values=await dailyForm.validateFields();const [start,end]=values.dateRange??[];const result=await api<{saved:number;dates:number}>('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':undefined,startDate:dailyMode==='LONG_TERM'?undefined:start.format('YYYY-MM-DD'),endDate:dailyMode==='LONG_TERM'?undefined:end.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日派单目标已更新':`已为 ${values.targetIds.length} 位成员设置 ${result.dates} 天目标`);setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();await data.reload();}catch{msg.error('每日派单目标保存失败，请检查日期、权限及新人最低要求');}};
   const dailyMembers=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(isAdminRole(data.user?.role)||member.teamId===data.user?.teamId));
   return (
     <div className="page">
@@ -1391,7 +1393,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Flex className="goal-page-header" justify="space-between" align="center" wrap="wrap" gap={16}>
         <div>
           <Typography.Title level={2}>目标管理</Typography.Title>
-          <Typography.Paragraph type="secondary">{canManageTeamGoals?'按月为各小组设置有效客资与成交金额目标，也可单独设置成员的个人目标。':'团队月目标由超管设置。组长可查看本组目标，并设置自己和本组成员的个人目标。'}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{canManageTeamGoals?'按月为各小组设置派单客资与成交金额目标，也可单独设置成员的个人目标。':'团队月目标由超管设置。组长可查看本组目标，并设置自己和本组成员的个人目标。'}</Typography.Paragraph>
         </div>
         {data.user?.role !== "OPERATOR" && (
           <Space className="goal-page-actions" wrap>
@@ -1402,18 +1404,18 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           </Space>
         )}
       </Flex>
-      <Segmented className="goal-section-tabs" value={goalSection} onChange={value=>setGoalSection(value as typeof goalSection)} options={[{label:'月度目标',value:'MONTH'},{label:'每日客资目标',value:'DAILY'}]}/>
-      {goalSection==='MONTH'&&<>
-      <Row className="goal-summary-grid" gutter={[16,16]}>
+      <Segmented className="goal-section-tabs" value={goalSection} onChange={value=>{setGoalSection(value as typeof goalSection);setGoalMetric('all');}} options={[{label:'月度目标',value:'MONTH'},{label:'每日派单目标',value:'DAILY'},{label:'历史客资目标',value:'HISTORY'}]}/>
+      {goalSection!=='DAILY'&&<>
+      {goalSection==='MONTH'&&<Row className="goal-summary-grid" gutter={[16,16]}>
         <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title="已配置对象" value={groupedGoals.length} suffix="个"/><Typography.Text type="secondary">当前筛选条件下的团队或成员</Typography.Text></Card></Col>
-        <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title={goalView==='USER'?'个人有效客资目标合计':'团队有效客资目标合计'} value={totalFor('valid_leads',goalView==='USER'?'USER':'TEAM')} suffix="人"/>{goalView==='ALL'&&<Typography.Text type="secondary">个人目标合计 {totalFor('valid_leads','USER').toLocaleString()} 人</Typography.Text>}</Card></Col>
+        <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title={goalView==='USER'?'个人派单客资目标合计':'团队派单客资目标合计'} value={totalFor('first_dispatch_customers',goalView==='USER'?'USER':'TEAM')} suffix="人"/>{goalView==='ALL'&&<Typography.Text type="secondary">个人目标合计 {totalFor('first_dispatch_customers','USER').toLocaleString()} 人</Typography.Text>}</Card></Col>
         <Col xs={24} md={8}><Card className="goal-summary-card"><Statistic title={goalView==='USER'?'个人成交金额目标合计':'团队成交金额目标合计'} value={totalFor('gmv',goalView==='USER'?'USER':'TEAM')} prefix="¥" precision={0}/>{goalView==='ALL'&&<Typography.Text type="secondary">个人目标合计 ¥{totalFor('gmv','USER').toLocaleString()}</Typography.Text>}</Card></Col>
-      </Row>
-      <Card className="goal-list-card" title="月度目标" extra={<Typography.Text type="secondary">共 {groupedGoals.length} 个目标对象</Typography.Text>}>
+      </Row>}
+      <Card className="goal-list-card" title={goalSection==='HISTORY'?'历史目标（仅供查阅）':'月度目标'} extra={<Typography.Text type="secondary">共 {groupedGoals.length} 个目标对象</Typography.Text>}>
         <Flex className="goal-filter-bar" gap={12} wrap="wrap" align="center">
           <Segmented value={goalView} onChange={(value)=>setGoalView(value as typeof goalView)} options={[{label:'全部',value:'ALL'},{label:'个人',value:'USER'},{label:'团队',value:'TEAM'}]}/>
           <Select value={goalMonth} onChange={setGoalMonth} style={{width:150}} options={[{label:'全部月份',value:'all'},...[...new Set([dayjs().format('YYYY-MM'),...data.goals.map((goal)=>goal.month)])].sort().reverse().map((month)=>({label:`${month.slice(0,4)}年${Number(month.slice(5))}月`,value:month}))]}/>
-          <Select value={goalMetric} onChange={setGoalMetric} style={{width:150}} options={[{label:'全部指标',value:'all'},...data.metrics.map((metric)=>({label:metric.name,value:metric.code}))]}/>
+          <Select value={goalMetric} onChange={setGoalMetric} style={{width:150}} options={[{label:'全部指标',value:'all'},...(goalSection==='HISTORY'?data.metrics:monthlyGoalMetrics).map((metric)=>({label:metric.name,value:metric.code}))]}/>
         </Flex>
         <Table
           rowKey="id"
@@ -1422,19 +1424,20 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           pagination={{pageSize:10,showSizeChanger:true,showTotal:(total)=>`共 ${total} 个对象`}}
           columns={[
             { title: "目标对象", render: (_, row) => <Space size={8}><b>{targetName(row.goal)}</b><Tag color={row.goal.scope==='TEAM'?'purple':'default'}>{row.goal.scope==='TEAM'?'团队':'个人'}</Tag></Space>, sorter:(a,b)=>targetName(a.goal).localeCompare(targetName(b.goal),'zh-CN') },
-            { title: "目标值", render: (_,row) => <div className="goal-chip-list">{row.goals.map((goal:Goal)=><div className={`goal-chip ${goal.metricCode==='gmv'?'is-money':''}`} key={goal.id}><span>{metricName(goal.metricCode)}</span><b>{goalValue(goal)}</b>{canEditGoal(goal)&&<Button type="link" size="small" onClick={()=>openGoalEdit(goal)}>修改</Button>}{canManageTeamGoals&&<Button danger type="link" size="small" onClick={()=>setDeletingGoal(goal)}>删除</Button>}</div>)}</div> },
+            { title: "目标值", render: (_,row) => <div className="goal-chip-list">{row.goals.map((goal:Goal)=><div className={`goal-chip ${goal.metricCode==='gmv'?'is-money':''}`} key={goal.id}><span>{metricName(goal.metricCode)}</span><b>{goalValue(goal)}</b>{goalSection!=='HISTORY'&&canEditGoal(goal)&&<Button type="link" size="small" onClick={()=>openGoalEdit(goal)}>修改</Button>}{goalSection!=='HISTORY'&&canManageTeamGoals&&<Button danger type="link" size="small" onClick={()=>setDeletingGoal(goal)}>删除</Button>}</div>)}</div> },
             { title: "月份", width:150, render: (_,row) => <Tag color="purple">{row.goal.month.slice(0,4)}年{Number(row.goal.month.slice(5))}月</Tag>, sorter:(a,b)=>a.goal.month.localeCompare(b.goal.month), defaultSortOrder:'descend' as const },
           ]}
         />
       </Card>
       </>}
-      {goalSection==='DAILY'&&<Card className="goal-list-card" title="每日客资目标">
+      {goalSection==='DAILY'&&<Card className="goal-list-card" title="每日派单目标">
         <div className="goal-support-content">
-          <Typography.Title level={4}>每日客资目标</Typography.Title>
-          <Typography.Paragraph type="secondary">新人规则自动生效：入职首周 0 人、第二周每天 2 人、第三周起每天 4 人。手动目标只能提高该要求，不会降低新人标准。</Typography.Paragraph>
-          <Table rowKey="id" dataSource={data.dailyGoals.filter((goal)=>goal.source!=='ONBOARDING')} pagination={false} locale={{emptyText:'暂无额外手动目标；新人要求已由系统自动执行。'}} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'有效客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
+          <Typography.Title level={4}>每日派单目标</Typography.Title>
+          <Typography.Paragraph type="secondary">新人派单规则：前14天每天0人，第15—21天每天2人，第22天起每天4人。按当天首次派单客户去重统计，包含老客；手动目标可提高要求。</Typography.Paragraph>
+          <Table rowKey="id" dataSource={data.dailyGoals.filter((goal)=>goal.metricCode==='first_dispatch_customers'&&goal.source!=='ONBOARDING')} pagination={false} locale={{emptyText:'暂无手动派单目标；新人派单要求已自动执行。'}} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'派单客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
         </div>
       </Card>}
+      {goalSection==='HISTORY'&&<Card title="历史每日有效客资目标"><Table rowKey="id" dataSource={data.dailyGoals.filter(goal=>goal.metricCode!=='first_dispatch_customers')} columns={[{title:'成员',dataIndex:'userId',render:(id:string)=>data.members.find(m=>m.id===id)?.name??'成员'},{title:'生效日期',dataIndex:'date'},{title:'原有效客资目标',dataIndex:'target'}]} pagination={{pageSize:10}}/></Card>}
       <details className="goal-support-details"><summary>查看指标库</summary><div className="goal-support-content"><Table rowKey="id" dataSource={data.metrics} pagination={false} columns={[{title:"指标",dataIndex:"name"},{title:"编码",dataIndex:"code"},{title:"单位",dataIndex:"unit"}]}/></div></details>
       <Modal
         title={kind==='metric'?'新增指标':kind==='TEAM'?'设置团队月目标':'设置个人月目标'}
@@ -1491,7 +1494,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                     </Form.Item>;
                   }}
                 </Form.Item>
-                <Form.Item label="团队有效客资目标" name="validLeads">
+                <Form.Item label="团队派单客资目标" name="firstDispatchCustomers">
                   <InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/>
                 </Form.Item>
                 <Form.Item label="团队成交金额目标" name="gmv">
@@ -1504,15 +1507,15 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}/>
                 </Form.Item>
                 <Form.List name="metricTargets" initialValue={[{}]}>
-                {(fields,{add,remove})=><><Typography.Text strong>指标与目标值（可添加多项）</Typography.Text><div className="desktop-scroll-list">{fields.map((field,index)=><Row gutter={12} key={field.key} style={{marginTop:12}}><Col span={11}><Form.Item name={[field.name,'metricCode']} rules={[{required:true,message:'请选择指标'}]}><Select placeholder="选择指标" options={data.metrics.map((m)=>({label:m.name,value:m.code}))}/></Form.Item></Col><Col span={10}><Form.Item name={[field.name,'target']} rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} placeholder="目标值" style={{width:'100%'}}/></Form.Item></Col><Col span={3}><Button danger disabled={fields.length===1} onClick={()=>remove(field.name)}>删除</Button></Col></Row>)}</div><Button type="dashed" block onClick={()=>add()}>＋ 添加指标</Button></>}
+                {(fields,{add,remove})=><><Typography.Text strong>指标与目标值（可添加多项）</Typography.Text><div className="desktop-scroll-list">{fields.map((field,index)=><Row gutter={12} key={field.key} style={{marginTop:12}}><Col span={11}><Form.Item name={[field.name,'metricCode']} rules={[{required:true,message:'请选择指标'}]}><Select placeholder="选择指标" options={monthlyGoalMetrics.map((m)=>({label:m.name,value:m.code}))}/></Form.Item></Col><Col span={10}><Form.Item name={[field.name,'target']} rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} placeholder="目标值" style={{width:'100%'}}/></Form.Item></Col><Col span={3}><Button danger disabled={fields.length===1} onClick={()=>remove(field.name)}>删除</Button></Col></Row>)}</div><Button type="dashed" block onClick={()=>add()}>＋ 添加指标</Button></>}
                 </Form.List>
               </>}
             </>
           )}
         </Form>
       </Modal>
-      <Modal title={editingDailyGoal?'修改每日客资目标':'批量设置每日客资目标'} open={dailyOpen} onCancel={()=>{setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();}} onOk={saveDailyGoals} okText={editingDailyGoal?'保存修改':'保存目标'}>
-        <Form form={dailyForm} layout="vertical"><Form.Item label="生效方式"><Segmented disabled={!!editingDailyGoal} block value={dailyMode} onChange={(value)=>setDailyMode(value as typeof dailyMode)} options={[{label:'指定日期或区间',value:'DATE'},{label:'长期每日',value:'LONG_TERM'}]}/></Form.Item>{dailyMode==='DATE'&&<Form.Item label="日期范围" name="dateRange" rules={[{required:true,message:'请选择开始和结束日期'}]} extra="可选同一天；最多连续 31 天。"><RangePicker disabled={!!editingDailyGoal} format="YYYY年MM月DD日" style={{width:'100%'}}/></Form.Item>}<Form.Item label="选择成员（可多选）" name="targetIds" rules={[{required:true,message:'请选择成员'}]}><BulkSelect disabled={!!editingDailyGoal} maxTagCount="responsive" options={dailyMembers.map((member)=>({label:`${member.name}（${member.username}）`,value:member.id}))}/></Form.Item><Form.Item label="每人每日有效客资目标" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item><Form.Item noStyle shouldUpdate>{({getFieldValue})=>{const ids:string[]=getFieldValue("targetIds")??[];const dates=getFieldValue("dateRange");return <Alert type="info" showIcon message={`影响 ${ids.length} 位成员 · ${dailyMode==='LONG_TERM'?'长期每日':dates?.[0]&&dates?.[1]?`${dates[0].format('YYYY年M月D日')}—${dates[1].format('YYYY年M月D日')}`:'请选择日期'}`} description={ids.map(id=>dailyMembers.find(member=>member.id===id)?.name??id).join("、")||"请选择成员"}/>;}}</Form.Item></Form>
+      <Modal title={editingDailyGoal?'修改每日派单目标':'批量设置每日派单目标'} open={dailyOpen} onCancel={()=>{setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();}} onOk={saveDailyGoals} okText={editingDailyGoal?'保存修改':'保存目标'}>
+        <Form form={dailyForm} layout="vertical"><Form.Item label="生效方式"><Segmented disabled={!!editingDailyGoal} block value={dailyMode} onChange={(value)=>setDailyMode(value as typeof dailyMode)} options={[{label:'指定日期或区间',value:'DATE'},{label:'长期每日',value:'LONG_TERM'}]}/></Form.Item>{dailyMode==='DATE'&&<Form.Item label="日期范围" name="dateRange" rules={[{required:true,message:'请选择开始和结束日期'}]} extra="可选同一天；最多连续 31 天。"><RangePicker disabled={!!editingDailyGoal} format="YYYY年MM月DD日" style={{width:'100%'}}/></Form.Item>}<Form.Item label="选择成员（可多选）" name="targetIds" rules={[{required:true,message:'请选择成员'}]}><BulkSelect disabled={!!editingDailyGoal} maxTagCount="responsive" options={dailyMembers.map((member)=>({label:`${member.name}（${member.username}）`,value:member.id}))}/></Form.Item><Form.Item label="每人每日派单客资目标" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={0} style={{width:'100%'}} addonAfter="人"/></Form.Item><Form.Item noStyle shouldUpdate>{({getFieldValue})=>{const ids:string[]=getFieldValue("targetIds")??[];const dates=getFieldValue("dateRange");return <Alert type="info" showIcon message={`影响 ${ids.length} 位成员 · ${dailyMode==='LONG_TERM'?'长期每日':dates?.[0]&&dates?.[1]?`${dates[0].format('YYYY年M月D日')}—${dates[1].format('YYYY年M月D日')}`:'请选择日期'}`} description={ids.map(id=>dailyMembers.find(member=>member.id===id)?.name??id).join("、")||"请选择成员"}/>;}}</Form.Item></Form>
       </Modal>
       <Modal title={`修改${editingGoal?`${targetName(editingGoal)}的${metricName(editingGoal.metricCode)}目标`:''}`} open={!!editingGoal} onCancel={()=>{setEditingGoal(undefined);goalEditForm.resetFields();}} onOk={()=>void saveGoalEdit()} okText="保存修改"><Typography.Paragraph type="secondary">{editingGoal&&`${editingGoal.month.slice(0,4)}年${Number(editingGoal.month.slice(5))}月 · ${editingGoal.scope==='TEAM'?'团队目标':'个人目标'}`}</Typography.Paragraph><Form form={goalEditForm} layout="vertical"><Form.Item label="目标值" name="target" rules={[{required:true,message:'请输入目标值'}]}><InputNumber min={0} precision={editingGoal?.metricCode==='gmv'?2:0} style={{width:'100%'}} addonAfter={editingGoal?data.metrics.find(metric=>metric.code===editingGoal.metricCode)?.unit:''}/></Form.Item></Form></Modal>
       <Modal title="确认删除这条目标？" open={!!deletingGoal} okText="确认删除" okButtonProps={{danger:true,loading:goalDeleteLoading}} cancelText="取消" onCancel={()=>!goalDeleteLoading&&setDeletingGoal(undefined)} onOk={confirmDeleteGoal}>
@@ -1589,7 +1592,7 @@ function OperationsPage() {
   </Spin></div>;
 }
 type DataCenterResult={brand:BrandKey;startDate:string;endDate:string;teamId:string|null;userId:string|null;summary:Summary;rows:Array<{id:string;name:string;kind:'TEAM'|'MEMBER';memberCount:number;syncStatus:Summary['syncStatus'];warning?:string;syncedAt:string;total_customers?:number;valid_leads?:number;dispatch_customers?:number;new_customer_dispatch_customers?:number;first_dispatch_customers?:number;dispatch_organizations?:number;deal_customers?:number;deal_organizations?:number;gmv?:number;valid_rate?:number;dispatch_rate?:number}>};
-type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;goals:{gmv:number;validLeads:number};monthData:{gmv:number|null;validLeads:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;wechatPassRate?:number|null;arrivalCustomers?:number|null;arrivalRate?:number|null;arrivalDealRate?:number|null;gmv:number;dealCustomers:number}};
+type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;goals:{gmv:number;firstDispatchCustomers:number};monthData:{gmv:number|null;firstDispatchCustomers:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;wechatPassRate?:number|null;arrivalCustomers?:number|null;arrivalRate?:number|null;arrivalDealRate?:number|null;gmv:number;dealCustomers:number}};
 type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null}};
 type WeeklyMonth=Pick<WeeklyReport,'goals'|'monthData'>;
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
@@ -1637,7 +1640,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const values=result?.summary.values??{},crmReliable=result?.summary.syncStatus==='SUCCESS'&&!result.summary.warning,week=weekly?.week,weeklyReliable=weekly?.syncStatus==='SUCCESS'&&!weekly.warning,monthReliable=monthly?.monthData.syncStatus==='SUCCESS'&&!monthly.monthData.warning;
   const progress=(actual:number,target:number)=>target?Math.round(actual/target*10_000)/100:null;
   const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):'当前范围';
-  const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??0,unit:'元'},{label:'当月有效客资目标',target:goals?.validLeads??0,monthValue:monthly?.monthData.validLeads??null,weekValue:week?.validLeads??0,unit:'人'}];
+  const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??0,unit:'元'},{label:'当月派单客资目标',target:goals?.firstDispatchCustomers??0,monthValue:monthly?.monthData.firstDispatchCustomers??null,weekValue:week?.firstDispatchCustomers??0,unit:'人'}];
   const projectReliable=!!weekly?.coreOutcomes&&weeklyReliable;
   const frontMetrics:[string,number|null|undefined,string][]=[['本周客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
   const backMetrics:[string,number|null|undefined,string][]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元']];

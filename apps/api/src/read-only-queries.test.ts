@@ -118,3 +118,21 @@ describe('data center scoped weekly and sales views',()=>{
   expect((api as any).crm.facts).not.toHaveBeenCalled();
  });
 });
+
+describe('daily dispatch target integration',()=>{
+ it('ignores historical lead targets and compares first dispatch, not valid leads or repeat dispatch',async()=>{
+  state.store.dailyGoals=[{id:'old',date:'LONG_TERM',userId:'operator',target:99}];
+  const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,values:{...summary.values,valid_leads:100,dispatch_customers:20,first_dispatch_customers:3}})));
+  expect((api.listDailyGoals('operator','2026-10-26') as any[])[0]).toMatchObject({target:4,metricCode:'first_dispatch_customers'});
+  const result=await api.yesterdayLeadCompletion('manager') as any;
+  expect(result.rows[0]).toMatchObject({target:4,validLeads:100,firstDispatchCustomers:3,status:'BELOW_TARGET',missing:1});
+  const guidance=await api.dailyGuidance('operator') as any;
+  expect(guidance).toMatchObject({todayActual:3,requiredToday:4,remainingToday:1});
+  expect(state.store.dailyGoals[0].target).toBe(99);
+ });
+ it('keeps missing first-dispatch data unknown and out of missed-day counts',async()=>{
+  const result=await controller().yesterdayLeadCompletion('manager') as any;
+  expect(result.rows[0]).toMatchObject({firstDispatchCustomers:null,status:'UNAVAILABLE',consecutiveMissedDays:null});
+  expect(result.summary.belowTarget).toBe(0);
+ });
+});

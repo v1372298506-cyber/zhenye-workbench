@@ -8,7 +8,7 @@
 .team-goals-board .goal-calendar-pace b { color:#6054ba; font-size:15px; }
 .team-goals-board .goal-calendar-track { height:5px; margin:9px 0 7px; background:#e5e3ed; border-radius:4px; overflow:hidden; }
 .team-goals-board .goal-calendar-track span { height:100%; display:block; background:#9d91d5; }
-.team-goals-board .team-goal-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+.team-goals-board .team-goal-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .team-goals-board .team-month-goal { border:1px solid #eae9f0; border-radius:20px; box-shadow:0 6px 24px #29233c04; overflow:hidden; }
 .team-goals-board .team-month-goal .ant-card-body { padding:22px 22px 0; }
 .team-goals-board .goal-card-top { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:600; font-size:14px; }
@@ -59,7 +59,7 @@
 .team-goals-board .goal-cell-status.on_track { color:#6f66ba; }
 .team-goals-board .member-period-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; gap:14px; margin-bottom:18px; }
 .team-goals-board .member-period-toolbar .ant-input-affix-wrapper { width:220px; }
-.team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
+.team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(3,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
 .team-goals-board .member-range-totals>div { padding:0 24px; border-right:1px solid #e9e6f5; }
 .team-goals-board .member-range-totals>div:last-child { border:0; }
 .team-goals-board .member-range-totals span { color:#88879a; font-size:13px; display:block; margin-bottom:9px; }

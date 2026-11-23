@@ -12,9 +12,8 @@ export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewaySc
 export async function readWeeklySections(reader:Reader,week:GatewayScope,month:GatewayScope,section:'all'|'week'|'month'){
   if(section==='week')return {week:await reader.summary(week,8)};
   if(section==='month'){
-    // If both windows match, join the in-flight full summary. Otherwise month
-    // cards only need valid leads and GMV, so skip the first-dispatch scan.
-    const monthlyReader=summaryScopeKey(week)===summaryScopeKey(month)?reader:reader.reader?.('performance')??reader;
+    // Monthly dispatch targets require confirmed lifetime-first dispatch facts.
+    const monthlyReader=reader;
     return {monthData:await monthlyReader.summary(month,8)};
   }
   const [weekData,monthData]=await readSummaryPlan(reader,[{scope:week,seed:8},{scope:month,seed:8}]);

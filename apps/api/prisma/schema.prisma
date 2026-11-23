@@ -187,6 +187,7 @@ model BrandGoal {
 }
 
 model DailyGoal {
+  metricCode String @default("valid_leads")
   id String @id
   date String
   userId String

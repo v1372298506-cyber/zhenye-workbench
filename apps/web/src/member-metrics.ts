@@ -6,9 +6,8 @@ export function conversionMetrics(values:Record<string,number>|undefined) {
 }
 
 export function memberGoalState(items:ReturnType<typeof goalProgress>[]) {
-  const required=[items[0],items[2]];
   const configured=items.filter(item=>item.target!==undefined);
-  if(required.some(item=>item.state==='UNSET'))return 'UNSET';
+  if(!configured.length)return 'UNSET';
   if(configured.some(item=>item.state==='UNAVAILABLE'))return 'UNAVAILABLE';
   if(configured.some(item=>item.state==='BEHIND'))return 'BEHIND';
   if(configured.every(item=>item.state==='DONE'))return 'DONE';
