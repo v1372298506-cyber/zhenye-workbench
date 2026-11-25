@@ -75,7 +75,7 @@ def summary_values(row, body, meta):
     return {**values,'metric_source':'OPEN_PLATFORM_QUERY'}
 
 
-def projects(analytics, body, count, deadline):
+def projects(analytics, body, count, deadline, counts_only=False):
     rows=[];tokens=set();seen=set();stamp=None;reconciliation=None
     requested=dict(body)
     while True:
@@ -114,6 +114,9 @@ def projects(analytics, body, count, deadline):
             result={'name':name,'project_id':obj.get('project_id'),'tenant_id':obj['tenant_id']}
             fields=row.get('metrics',{})
             if dimension=='dispatch_project':
+                if counts_only:
+                    rows.append({**result,'dispatch_customers':scalar(fields.get('dispatched_customers'))})
+                    continue
                 result.update(dispatch_customers=scalar(fields.get('dispatched_customers')),
                               deal_customers=scalar(fields.get('dispatch_cohort_deal_customers')),
                               gmv=scalar(fields.get('dispatch_cohort_deal_gmv'),True))

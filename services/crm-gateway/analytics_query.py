@@ -149,6 +149,7 @@ class AnalyticsQueries:
         self.supported_metrics = set()
         self.employee_filters = False
         self.employee_group_metrics = set()
+        self.supported_dimensions = set()
 
     def available(self, deadline):
         """60s capability/permission metadata only. No records or metric results."""
@@ -169,6 +170,7 @@ class AnalyticsQueries:
             self.supported_metrics = set()
             self.employee_filters = False
             self.employee_group_metrics = set()
+            self.supported_dimensions = set()
             try:
                 with observe_stage('capabilityReadMs'):
                     response = self.statistics._request(PREFIX + "/catalog", {}, deadline)
@@ -187,6 +189,8 @@ class AnalyticsQueries:
                 declared = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"
                             and isinstance(row.get("supported_filters"), list) and "employee_ids" in row["supported_filters"]}
                 dimensions = response.get("dimensions", [])
+                self.supported_dimensions = {row['id'] for row in dimensions if isinstance(row,dict) and isinstance(row.get('id'),str)
+                    and isinstance(row.get('supported_groups'),list) and 'channel_current' in row['supported_groups']} if isinstance(dimensions,list) else set()
                 has_employee_dimension = isinstance(dimensions, list) and any(
                     isinstance(row, dict) and row.get("id") == "employee" and isinstance(row.get("supported_groups"), list) and "channel_current" in row["supported_groups"]
                     for row in dimensions)

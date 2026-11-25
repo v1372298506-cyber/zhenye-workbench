@@ -406,6 +406,19 @@ export class CrmGatewayClient {
     return this.readDeepDive(scope,true);
   }
 
+  async dispatchProjectCounts(scope:GatewayScope):Promise<Array<{project_id:string|null;tenant_id:string;name:string;dispatch_customers:number}>> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');
+    if(!url||!token)throw new Error('CRM 数据网关尚未配置');
+    return this.cached(`dispatch-project-counts:${crmPriority()}:${summaryScopeKey(scope)}`,0,async()=>{
+      const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(gatewayReadTimeout())});
+      if(!response.ok)throw await gatewayFailure(response);
+      const body=await response.json();
+      if(body.metric_source!=='OPEN_PLATFORM_QUERY'||!Array.isArray(body.dispatch_projects)||!body.dispatch_projects.every((row:any)=>row&&typeof row.name==='string'&&row.name.trim()&&typeof row.tenant_id==='string'&&(row.project_id===null||typeof row.project_id==='string'&&/^[1-9]\d*$/.test(row.project_id))&&Number.isSafeInteger(row.dispatch_customers)&&row.dispatch_customers>=0))throw new Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
+      return body.dispatch_projects;
+    });
+  }
+
   async dispatchDistribution(scope:GatewayScope):Promise<{dispatch_customers:number;new_customer_dispatch_customers:number;dispatch_projects:Array<{name:string;dispatch_customers:number;share:number}>;syncedAt:string}> {
     const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
     if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');

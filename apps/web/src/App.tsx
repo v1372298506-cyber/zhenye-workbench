@@ -20,6 +20,7 @@ import './features/manager/manager-priority-panels.css';
 import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
 import { SectionReads,type DataSection } from './features/data-center/section-reads';
+import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
 import {useFollowUpCenter} from './features/follow-ups/use-follow-up-center';
 import { scheduleBrandSummary } from './features/home/load-brand-summary';
 import { CrmDataStatus } from './shared/components/CrmDataStatus';
@@ -1672,7 +1673,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       <Row gutter={[14,14]}>{goalCards.map(item=><Col xs={24} md={12} key={item.label}><div className="weekly-goal-card"><b>{item.label}</b><div><span>月目标 <strong>{item.target?item.target.toLocaleString():'未设置'}{item.target?item.unit:''}</strong></span><span>月数据 <strong>{displayMonth(item.monthValue)}{monthReliable?item.unit:''}</strong></span></div><div><Tag color={item.target&&monthReliable?'purple':'default'}>月进度 {item.target&&monthReliable&&item.monthValue!=null?`${progress(item.monthValue,item.target)}%`:'—'}</Tag><Tag color={item.target&&weeklyReliable?'blue':'default'}>周进度 {item.target&&weeklyReliable?`${progress(item.weekValue,item.target)}%`:'—'}</Tag></div></div></Col>)}</Row>
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本周新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="周工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
-      <div className="weekly-metric-group"><h3>前端数据</h3><Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>{renderMetrics(frontMetrics)}</div>
+      <div className="weekly-metric-group"><h3>前端数据</h3><Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>{renderMetrics(frontMetrics)}<WeeklyDispatchTopFive active={centerView==='WEEK'&&(!!weekly||!!weeklyError)} refreshKey={weekly?.syncedAt} query={new URLSearchParams({teamId:teamId??'',brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(userId?{userId}:{})}).toString()}/></div>
       <div className="weekly-metric-group"><h3>后端数据</h3><Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。</Typography.Paragraph>{renderMetrics(backMetrics)}</div>
       {(week?.wechatPassRate==null||week?.arrivalCustomers==null)&&<Alert type="warning" showIcon message="微信通过与到院数据暂待确认" description="所选期间微信或到院指标暂不可用；数据缺失时显示 —，不以 0 替代。"/>}
       {weekly?.warning&&<Typography.Text type="warning">{weekly.warning}</Typography.Text>}

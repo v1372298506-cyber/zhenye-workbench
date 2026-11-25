@@ -1108,6 +1108,13 @@ export class ApiController {
     const scope={brand:effectiveBrand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:!!teamId||!!userId};
     const scopeIds=teamId||userId?ids:[];
     try {
+      if(section==='dispatch-top'){
+        const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
+        const projects=rows.filter(row=>row.dispatch_customers>0).sort((a,b)=>b.dispatch_customers-a.dispatch_customers||a.name.localeCompare(b.name,'zh-CN')||a.tenant_id.localeCompare(b.tenant_id)||String(a.project_id).localeCompare(String(b.project_id))).slice(0,5)
+          .map(row=>({id:`${row.tenant_id}:${row.project_id??'unmarked'}`,name:row.name,dispatchCustomers:row.dispatch_customers}));
+        const partial=!!(teamId||userId)&&members.some(member=>!member.crmEmployeeId);
+        return {section,teamId,brand:effectiveBrand,...period,projects,syncStatus:'SUCCESS',warning:partial?'部分成员未绑定 CRM，榜单仅覆盖已绑定成员。':undefined,updatedAt:new Date().toISOString()};
+      }
       if(section==='summary'){
         const [value]=await this.crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:scopeIds}],4);
         if(!factsReady([value],['deal_customers','gmv','deal_orders']))return {error:'CRM_QUERY_FAILED'};

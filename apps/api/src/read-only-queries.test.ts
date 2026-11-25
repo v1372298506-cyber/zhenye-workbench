@@ -136,3 +136,33 @@ describe('daily dispatch target integration',()=>{
   expect(result.summary.belowTarget).toBe(0);
  });
 });
+
+describe('weekly dispatch top-five scope and ranking',()=>{
+ beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://fixture.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});state.store.members.push({id:'other-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});});
+ it('ranks actual-dispatch project customers and requests neither deals nor the full board',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[5,40,10,0,12,20,11].map((n,i)=>({tenant_id:'1',project_id:String(i+1),name:`项目${i+1}`,dispatch_customers:n})));
+  (api as any).crm.salesAnalysis=vi.fn();
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator') as any;
+  expect(result.projects.map((row:any)=>row.dispatchCustomers)).toEqual([40,20,12,11,10]);
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledWith({brand:'ZHENYAN',bindingRequired:true,startDate:'2026-10-20',endDate:'2026-10-26',crmEmployeeIds:['123']});
+  expect((api as any).crm.salesAnalysis).not.toHaveBeenCalled();
+ });
+ it('enforces personal, team and brand scope for the added section',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[]);
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true});
+  expect(await api.salesBoard('brand-admin','','2026-10-20','2026-10-26','ZHENYAN','dispatch-top','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.salesBoard('operator','team','2026-10-20','2026-10-26','ALL','dispatch-top','other-user');
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
+  expect((api as any).crm.dispatchProjectCounts.mock.calls[0][0].crmEmployeeIds).toEqual(['123']);
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ALL','dispatch-top');
+  expect((api as any).crm.dispatchProjectCounts.mock.calls[1][0]).toMatchObject({brand:'ALL',bindingRequired:false,crmEmployeeIds:[]});
+ });
+ it('does not broaden an unbound member or disguise a failed ranking as empty',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>{throw Error('unavailable');});
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator')).toEqual({error:'CRM_QUERY_FAILED'});
+  state.store.members.find((row:any)=>row.id==='operator').crmEmployeeId=null;
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator')).toEqual({error:'CRM_BINDING_REQUIRED'});
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
+ });
+});

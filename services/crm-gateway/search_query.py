@@ -483,11 +483,16 @@ class SearchQueries(DirectQueries):
             _logger.info(json.dumps({"event": "crm_gateway_analytics_compatibility", "requestId": query_request_id.get(),
                 "reason": "v23_capability_or_permission_missing", "operation": operation}))
             budget_seconds = max(0, deadline - time.monotonic())
-        if operation == 'sales_analysis' and self.analytics_enabled:
+        if operation in {'sales_analysis','dispatch_project_counts'} and self.analytics_enabled:
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
-            if self.analytics.available(deadline) and set(analytics_addons.DISPATCH+analytics_addons.DEAL)<=self.analytics.supported_metrics:
-                return self._analytics_sales(scopes,deadline)
+            available=self.analytics.available(deadline)
+            supported=('dispatch_project' in self.analytics.supported_dimensions and 'dispatched_customers' in self.analytics.supported_metrics) if operation=='dispatch_project_counts' else available and set(analytics_addons.DISPATCH+analytics_addons.DEAL)<=self.analytics.supported_metrics
+            if supported:
+                return self._analytics_sales(scopes,deadline,counts_only=operation=='dispatch_project_counts')
             budget_seconds=max(0,deadline-time.monotonic())
+        if operation=='dispatch_project_counts':
+            # The small project ranking must not trigger legacy detail scans.
+            return [{'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE'}} for _ in scopes]
         if operation == "dispatch_distribution":
             # Explicit old-provider compatibility; do not fake outcome metrics.
             return self._distribution_compat(scopes, budget_seconds)
@@ -690,7 +695,7 @@ class SearchQueries(DirectQueries):
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
         return results
 
-    def _analytics_sales(self, scopes, deadline):
+    def _analytics_sales(self, scopes, deadline, counts_only=False):
         from app import Metrics
         source=SearchSource(self,scopes,max(0,deadline-time.monotonic()),include_details=False)
         metrics=Metrics(source);results=[]
@@ -702,6 +707,10 @@ class SearchQueries(DirectQueries):
                 filters=self._analytics_channel_filter(metrics,channels)
                 people=scope['crm_employee_ids'] if self.analytics.employee_filters else ()
                 make=lambda fields,dim=None:analytics_addons.request(scope['date_from'],scope['date_to'],filters,fields,people,dim)
+                if counts_only:
+                    rows,_=analytics_addons.projects(self.analytics,make(['dispatched_customers'],'dispatch_project'),len(channels),deadline,counts_only=True)
+                    results.append({'rows':[{'dispatch_projects':rows,'metric_source':'OPEN_PLATFORM_QUERY'}]})
+                    continue
                 dispatch,_=analytics_addons.projects(self.analytics,make(analytics_addons.DISPATCH,'dispatch_project'),len(channels),deadline)
                 deals,reconciliation=analytics_addons.projects(self.analytics,make(analytics_addons.DEAL,'deal_project'),len(channels),deadline)
                 value={'deal_orders':reconciliation['deal_orders'],'deal_customers':reconciliation['deal_customers'],'deal_amount':reconciliation['main_amount']}
@@ -972,6 +981,11 @@ class SearchQueries(DirectQueries):
         if "error" in result:
             raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
         return result["rows"][0]
+
+    def dispatch_project_counts(self, start, end, brand, employee_ids):
+        result=self._operation('dispatch_project_counts',[self.scope(start,end,brand,employee_ids)])[0]
+        if 'error' in result:raise OpenPlatformError(result['error']['status'],result['error']['detail'])
+        return result['rows'][0]
 
     def dispatch_distribution(self, start: str, end: str, brand: str, employee_ids: list[str]):
         result = self._operation("dispatch_distribution", [self.scope(start, end, brand, employee_ids)])[0]
