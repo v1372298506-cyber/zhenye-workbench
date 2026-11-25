@@ -322,13 +322,39 @@ class AnalyticsContractTest(unittest.TestCase):
 
     def test_large_scope_is_not_split_and_personal_directory_cannot_expand_to_a_category(self):
         from types import SimpleNamespace
-        channels = {str(i) for i in range(1, 1002)}
+        channels = {str(i) for i in range(1, 2002)}
         fake = SimpleNamespace(source=SimpleNamespace(global_scope=False))
         with self.assertRaises(OpenPlatformError): SearchQueries._analytics_channel_filter(fake, channels)
         fake.source.global_scope = True
         fake.channels = [{'channel_id': value, 'channel_type_id': '2000'} for value in channels]
         fake.channel_types = {'2000': {'parent_id': None}}
         self.assertEqual(SearchQueries._analytics_channel_filter(fake, channels), {'channel_type_ids': ['2000'], 'include_disabled': True})
+
+    def test_v27_explicit_channels_above_legacy_limit_preserve_exact_scope(self):
+        from types import SimpleNamespace
+        from analytics_query import query
+        for count in (1001, 2000):
+            with self.subTest(count=count):
+                channels = {str(i) for i in range(1, count+1)}
+                # The explicit scope fits v27. A personal directory must not be
+                # expanded to categories, truncated, or split into summed DISTINCTs.
+                filters = SearchQueries._analytics_channel_filter(SimpleNamespace(source=SimpleNamespace(global_scope=False)), channels)
+                body = query('2026-11-01','2026-11-24',filters,['total_customers','dispatched_customers'])
+                self.assertEqual(body['filters']['channel_ids'], sorted(channels,key=int))
+                self.assertNotIn('channel_type_ids',body['filters'])
+                self.assertEqual(body['period']['end'],'2026-11-25T00:00:00+08:00')
+
+    def test_v27_still_rejects_oversized_personal_scope_and_keeps_old_type_limit(self):
+        from types import SimpleNamespace
+        from analytics_query import query
+        oversized=[str(i) for i in range(1,2002)]
+        with self.assertRaises(OpenPlatformError) as error:
+            SearchQueries._analytics_channel_filter(SimpleNamespace(source=SimpleNamespace(global_scope=False)),set(oversized))
+        self.assertEqual(error.exception.detail,'OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT')
+        with self.assertRaises(OpenPlatformError):
+            query('2026-11-01','2026-11-24',{'channel_ids':oversized,'include_disabled':True},['total_customers'])
+        with self.assertRaises(OpenPlatformError):
+            query('2026-11-01','2026-11-24',{'channel_type_ids':oversized[:1001],'include_disabled':True},['total_customers'])
 
     def test_batch_item_failure_does_not_erase_completed_other_item_or_trigger_a_full_scan(self):
         provider = AnalyticsProvider(); reader = self.reader(provider)

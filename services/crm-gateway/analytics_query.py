@@ -12,6 +12,9 @@ from query_observation import observe_stage, record_stage
 
 PREFIX = "/analytics"  # StatisticsQueries owns the common /api/open/crm/v1 prefix.
 CONTRACT = "analytics-query-v1"
+# v27 permits up to 2,000 channel predicates; the old 1,000 limit belongs
+# to legacy aggregates/details, not explicit analytics channel_ids.
+MAX_ANALYTICS_CHANNEL_IDS = 2000
 FACTS = {
     "total_customers": "total_customers", "valid_customers": "valid_customers",
     "dispatched_customers": "dispatch_customers",
@@ -54,7 +57,7 @@ def query(start, end, filters, metrics, projects=False):
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
     field = next(iter(fields))
     selected = ids(filters[field])
-    if len(selected) > 1000:
+    if len(selected) > (MAX_ANALYTICS_CHANNEL_IDS if field == "channel_ids" else 1000):
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT")
     result = {"view": "rows", "period": period(start, end), "metrics": sorted(set(metrics)),
               "filters": {field: selected, "include_disabled": True}, "contract_version": CONTRACT}

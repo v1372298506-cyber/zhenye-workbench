@@ -23,7 +23,7 @@ from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClien
 from statistics_query import StatisticsQueries, count_query
 from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
-from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, query as analytics_query, employee_query
+from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
 from query_lifecycle import check_cancelled,remaining_budget
 import dispatch_rate
 import analytics_addons
@@ -749,7 +749,7 @@ class SearchQueries(DirectQueries):
 
     @staticmethod
     def _analytics_channel_filter(metrics, channels):
-        if len(channels) <= 1000:
+        if len(channels) <= MAX_ANALYTICS_CHANNEL_IDS:
             return {"channel_ids": sorted(channels, key=int), "include_disabled": True}
         if not metrics.source.global_scope:
             # A person's narrowed directory is NOT proof of a whole category's
