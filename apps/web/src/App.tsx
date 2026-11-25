@@ -1,5 +1,6 @@
 import {isRegenerativeProject} from './features/sales/project-display';
 import {MemberComparison} from './features/data-center/MemberComparison';
+import './features/data-center/data-center-navigation.css';
 import {monthlyGoalMetrics,isMonthlyGoalMetric} from './monthly-goals';
 import {PointsCenter} from './features/points/PointsCenter';
 import {AppsAdminPage} from './features/apps-admin/AppsAdminPage';
@@ -1666,6 +1667,24 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       value={userId??''} style={{minWidth:180}}
       options={[{value:'',label:teamId?'整个团队':'当前范围全部成员'},...members.map((member)=>({value:member.id,label:`${member.name} · ${member.username}`}))]}
       onChange={(value)=>setUserId(value||undefined)}/>}{centerView!=='COMPARE'&&<Button loading={loading} onClick={()=>void load()}>刷新</Button>}</Flex></Card>
+    <Segmented block aria-label="数据中心模块" className="data-center-tabs" value={centerView}
+      onChange={value=>{
+        if(value==='COMPARE'){
+          sectionReads.current.reset();
+          setLoading(false);
+          setWeeklyLoading(false);
+          setMonthLoading(false);
+        }else{
+          if(value==='SALES')setSalesVisited(true);
+          if(!result||!weekly||!monthly)readAll();
+        }
+        setCenterView(value as typeof centerView);
+      }}
+      options={[
+        {label:'周报',value:'WEEK',icon:<CalendarOutlined/>},
+        {label:'成员对比',value:'COMPARE',icon:<TeamOutlined/>},
+        {label:'成交分析',value:'SALES',icon:<BarChartOutlined/>},
+      ]}/>
     <div hidden={centerView==='COMPARE'}>
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
     {weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
@@ -1675,7 +1694,6 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/><Row gutter={[14,14]} className="data-summary-row">{summaryMetrics.map(([name,code,unit])=><Col xs={12} md={8} xl={4} key={code}><Card className={code==='first_dispatch_customers'||code==='dispatch_rate'?'dispatch-emphasis':undefined}><Statistic title={name} valueStyle={crmReliable&&(code==='first_dispatch_customers'||code==='dispatch_rate')?{color:'var(--wb-dispatch)',fontWeight:750}:undefined} value={crmReliable&&typeof values[code]==='number'?values[code]:'—'} suffix={crmReliable&&typeof values[code]==='number'?unit:''}/></Card></Col>)}</Row></Spin>
     </div>
-    <Segmented className="data-center-tabs" value={centerView} onChange={value=>{if(value==='COMPARE'){sectionReads.current.reset();setLoading(false);setWeeklyLoading(false);setMonthLoading(false);}else{if(value==='SALES')setSalesVisited(true);if(!result||!weekly||!monthly)readAll();}setCenterView(value as typeof centerView);}} options={[{label:'周报',value:'WEEK'},{label:'成员对比',value:'COMPARE'},{label:'成交分析',value:'SALES'}]}/>
     <MemberComparison brand={brand} startDate={range[0].format('YYYY-MM-DD')} endDate={range[1].format('YYYY-MM-DD')} active={centerView==='COMPARE'}/>
     <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新周报</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>

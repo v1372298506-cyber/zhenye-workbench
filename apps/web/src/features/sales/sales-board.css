@@ -1,4 +1,43 @@
-.sales-board{color:#272534}.sales-toolbar{display:flex;justify-content:space-between;gap:20px;align-items:center;margin:18px 0}.sales-eyebrow{font-size:11px;letter-spacing:.4px;color:#6e5fc1;font-weight:700}.sales-toolbar h3{font-size:23px;margin:7px 0}.sales-toolbar p{color:#92909e;margin:0;font-size:13px}.sales-period{display:flex;align-items:center;gap:18px;color:#625d77;font-size:13px;margin:18px 0}.sales-period span{color:#9792a4}.sales-overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.sales-kpi{background:white;border:1px solid #ece9f5;border-radius:16px;padding:20px}.sales-kpi:first-child{background:#2d293a;color:white;border:none}.sales-kpi label{font-size:13px;opacity:.65}.sales-kpi strong{display:block;font-size:27px;font-variant-numeric:tabular-nums;margin:16px 0 12px;letter-spacing:-.6px}.sales-kpi em{font-style:normal;font-size:13px;font-weight:400;opacity:.7}.sales-kpi p,.sales-kpi small{font-size:12px;opacity:.65;margin:5px 0}.sales-cycle-note{padding:15px 5px;color:#8a8599;font-size:12px;line-height:1.8}.sales-detail{background:#fff;border-radius:18px;border:1px solid #eeecf4;padding:20px}.sales-detail-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}.sales-definition{font-size:12px;color:#898496;line-height:1.8;margin:16px 0}.sales-detail td small{display:block;font-size:11px;color:#9690a7;font-weight:400;margin-top:7px}.sales-money{font-weight:650;font-variant-numeric:tabular-nums}.sales-project-name{font-weight:600}.sales-footnote{color:#9690a4;font-size:12px;line-height:1.9;margin:15px 4px}
+.sales-board{color:#272534}.sales-toolbar{display:flex;justify-content:space-between;gap:20px;align-items:center;margin:18px 0}.sales-toolbar h3{font-size:23px;margin:7px 0}.sales-toolbar p{color:#92909e;margin:0;font-size:13px}.sales-period{display:flex;align-items:center;gap:18px;color:#625d77;font-size:13px;margin:18px 0}.sales-period span{color:#9792a4}.sales-overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.sales-kpi{background:white;border:1px solid #ece9f5;border-radius:16px;padding:20px}.sales-kpi:first-child{background:#2d293a;color:white;border:none}.sales-kpi label{font-size:13px;opacity:.65}.sales-kpi strong{display:block;font-size:27px;font-variant-numeric:tabular-nums;margin:16px 0 12px;letter-spacing:-.6px}.sales-kpi em{font-style:normal;font-size:13px;font-weight:400;opacity:.7}.sales-kpi p,.sales-kpi small{font-size:12px;opacity:.65;margin:5px 0}.sales-cycle-note{padding:15px 5px;color:#8a8599;font-size:12px;line-height:1.8}.sales-detail{background:#fff;border-radius:18px;border:1px solid #eeecf4;padding:20px}.sales-detail-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}.sales-definition{font-size:12px;color:#898496;line-height:1.8;margin:16px 0}.sales-detail td small{display:block;font-size:11px;color:#9690a7;font-weight:400;margin-top:7px}.sales-money{font-weight:650;font-variant-numeric:tabular-nums}.sales-project-name{font-weight:600}.sales-footnote{color:#9690a4;font-size:12px;line-height:1.9;margin:15px 4px}
 @media(max-width:767px){.sales-toolbar{align-items:flex-start;flex-direction:column;gap:10px;margin:14px 0}.sales-toolbar h3{font-size:20px}.sales-toolbar .ant-space{width:100%}.sales-toolbar .ant-picker{width:100%}.sales-period{align-items:flex-start;flex-direction:column;gap:7px;margin:13px 0}.sales-overview{grid-template-columns:repeat(2,1fr);gap:9px}.sales-kpi{padding:15px}.sales-kpi strong{font-size:23px;margin:12px 0 8px}.sales-detail{padding:14px;border-radius:15px}.sales-detail-heading{align-items:flex-start;flex-direction:column;gap:7px}.sales-detail-heading .ant-input-affix-wrapper{width:100%!important}.sales-definition{margin:12px 0}.sales-cycle-note{padding:11px 2px}.sales-footnote{margin:12px 2px}}
 
 .sales-section-tabs{margin:0 0 18px;flex-wrap:wrap;gap:12px}.sales-section-tabs .ant-space{min-width:0}
+
+.sales-section-tabs {
+  border-bottom: 1px solid #e6e2ef;
+}
+.sales-project-tabs.ant-segmented {
+  padding: 0;
+  background: transparent;
+}
+.sales-project-tabs .ant-segmented-group { gap: 6px; }
+.sales-project-tabs .ant-segmented-item {
+  border-bottom: 3px solid transparent;
+  border-radius: 7px 7px 0 0;
+  color: #645d73;
+}
+.sales-project-tabs .ant-segmented-item-label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 18px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sales-project-tabs .ant-segmented-item:hover { background: #f1edf9; }
+.sales-project-tabs .ant-segmented-item-selected {
+  border-bottom-color: #6d55df;
+  background: #efebff;
+  color: #573ab9;
+  box-shadow: none;
+}
+.sales-project-tabs .ant-segmented-thumb { display: none; }
+.sales-project-tabs .ant-segmented-item:focus-within:has(:focus-visible) {
+  outline: 2px solid #6d55df;
+  outline-offset: -2px;
+}
+@media (max-width: 767px) {
+  .sales-section-tabs { align-items: stretch; padding-bottom: 10px; }
+  .sales-project-tabs .ant-segmented-item { flex: 1; min-width: 0; }
+  .sales-project-tabs .ant-segmented-item-label { justify-content: center; padding-inline: 7px; }
+}
