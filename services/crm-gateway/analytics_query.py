@@ -37,6 +37,7 @@ FACT_PROFILES={
     'sales_core':['current_channel_deal_customers','deal_gmv_current_channel','deal_orders'],
     'historical_value':['dispatched_customers','deal_gmv_current_channel'],
 }
+DISPATCH_GOAL_PROFILE = 'dispatch_goal'
 
 
 def invalid():
@@ -147,6 +148,7 @@ class AnalyticsQueries:
         self.employee_groups = False
         self.supported_metrics = set()
         self.employee_filters = False
+        self.employee_group_metrics = set()
 
     def available(self, deadline):
         """60s capability/permission metadata only. No records or metric results."""
@@ -164,6 +166,9 @@ class AnalyticsQueries:
             if self._capabilities_until > time.monotonic():
                 return self._capabilities
             employee_groups = False
+            self.supported_metrics = set()
+            self.employee_filters = False
+            self.employee_group_metrics = set()
             try:
                 with observe_stage('capabilityReadMs'):
                     response = self.statistics._request(PREFIX + "/catalog", {}, deadline)
@@ -182,9 +187,11 @@ class AnalyticsQueries:
                 declared = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"
                             and isinstance(row.get("supported_filters"), list) and "employee_ids" in row["supported_filters"]}
                 dimensions = response.get("dimensions", [])
-                employee_groups = available and set(FACTS).issubset(declared) and isinstance(dimensions, list) and any(
+                has_employee_dimension = isinstance(dimensions, list) and any(
                     isinstance(row, dict) and row.get("id") == "employee" and isinstance(row.get("supported_groups"), list) and "channel_current" in row["supported_groups"]
                     for row in dimensions)
+                self.employee_group_metrics = declared if has_employee_dimension else set()
+                employee_groups = available and set(FACTS).issubset(self.employee_group_metrics)
             self._capabilities = available
             self.employee_groups = employee_groups
             self._capabilities_until = time.monotonic() + 60

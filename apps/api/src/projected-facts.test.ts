@@ -6,6 +6,19 @@ afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();vi.unstubAllGlobals();});
 const source={total_customers:10,valid_customers:8,dispatch_customers:7,deal_customers:3,deal_amount:120,dispatch_deal_customers:2};
 const scope={date:'2026-10-26',brand:'ZHENYAN' as const,crmEmployeeIds:['123'],bindingRequired:true};
 describe('consumer-specific necessary facts',()=>{
+ it('daily goals request first dispatch only and preserve a confirmed zero',async()=>{
+  const fetch=vi.fn(async(_url:any,init:any)=>{
+   const body=JSON.parse(init.body);expect(body.queries[0].measures).toEqual(['first_dispatch_customers']);
+   return {ok:true,json:async()=>({results:[{rows:[{first_dispatch_customers:0,metric_source:'OPEN_PLATFORM_QUERY'}]}]})};
+  });vi.stubGlobal('fetch',fetch);
+  const [result]=await new CrmGatewayClient().facts('dispatch_goal',[scope]);
+  expect(result.syncStatus).toBe('SUCCESS');expect(result.values).toEqual({first_dispatch_customers:0});
+ });
+ it('daily goals do not substitute actual dispatch or valid leads for missing first dispatch',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})})));
+  const [result]=await new CrmGatewayClient().facts('dispatch_goal',[scope]);
+  expect(result.syncStatus).toBe('STALE');expect(result.values).toEqual({});
+ });
  it.each([
   ['customer_count',['total_customers'],['total_customers']],
   ['management',['total_customers','valid_customers','dispatch_customers'],['total_customers','valid_leads','dispatch_customers']],

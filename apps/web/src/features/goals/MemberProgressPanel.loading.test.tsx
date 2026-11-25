@@ -55,7 +55,7 @@ it('shows core progress before slow dispatch rates and uses the later matching d
   const result={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31',rows:[row]};
   vi.mocked(api).mockImplementation(path=>path.includes('includeRate=false')?Promise.resolve(result) as any:path.startsWith('/metrics/member-progress?')?slow.promise:Promise.resolve({values:[],teamAverage:base}) as any);
   await render();expect(container.textContent).not.toContain('108');expect(container.textContent).toContain('读取中');
-  slow.resolve({...result,rows:[{...row,values:{...row.values,total_customers:102,first_dispatch_customers:68}}]});await flush();
+  slow.resolve({...result,rows:[{...row,values:{...row.values,total_customers:100,rate_total_customers:102,first_dispatch_customers:68}}]});await flush();
   expect(container.textContent).toContain('66.67 %');expect(container.textContent).toContain('68');expect(container.textContent).not.toContain('108');
 });
 it('keeps core progress when the separately loaded dispatch rate fails',async()=>{

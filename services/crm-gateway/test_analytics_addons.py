@@ -1,6 +1,6 @@
 import copy,time,unittest
 from unittest.mock import patch
-from analytics_query import AnalyticsQueries,employee_query
+from analytics_query import AnalyticsQueries,employee_query,FACTS
 from analytics_addons import request,summary,projects,S01,DISPATCH,DEAL
 from test_analytics_query import AnalyticsProvider,metric
 from search_query import SearchQueries
@@ -21,7 +21,7 @@ class AddonProvider(AnalyticsProvider):
         return response
     def response(self,body):
         if not set(body['metrics'])&set(S01):return super().response(body)
-        base=super().response({**body,'metrics':['total_customers']})
+        base=super().response({**body,'metrics':[field for field in body['metrics'] if field in FACTS] or ['total_customers']})
         base['rows'][0]['metrics'].update({key:metric(1) for key in body['metrics'] if key in S01})
         base['meta']['current_state_metrics']=['filed_wechat_passed_customers']
         if body['filters'].get('employee_ids'):base['meta']['employee_scope']={'requested_employees':str(len(body['filters']['employee_ids'])),'basis':'employee_current_channels','dedup':'channel_union'}

@@ -19,4 +19,5 @@ it('keeps cross-period dispatch counts out of the dispatch rate and preserves de
 });
 it('uses the numerator and denominator from the same rate snapshot',()=>{
   expect(conversionMetrics({total_customers:100,rate_total_customers:102,first_dispatch_customers:68}).dispatchRate).toBeCloseTo(68/102*100);
+  expect(conversionMetrics({total_customers:100,rate_total_customers:undefined,first_dispatch_customers:68} as any).dispatchRate).toBeUndefined();
 });

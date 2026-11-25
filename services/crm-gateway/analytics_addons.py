@@ -1,6 +1,6 @@
 """v26-v29 aggregates. Request-local facts; no business records are retained."""
 from decimal import Decimal
-from analytics_query import CONTRACT, scalar, row_window, invalid
+from analytics_query import CONTRACT, FACTS, fact_values, scalar, row_window, invalid
 from statistics_query import period
 from open_platform import OpenPlatformError
 
@@ -30,20 +30,47 @@ def summary(analytics, plans, deadline):
     def parse(response, body, count, batch=False):
         analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'))
         rows=response.get('rows');paging=response.get('paging',{})
-        if not isinstance(rows,list) or len(rows)!=1 or rows[0].get('dimensions')!={} or paging.get('next_page_token') is not None or paging.get('row_count')!=1:raise invalid()
-        row=rows[0];row_window(row,body,response.get('effective_period') if batch else response['meta'].get('effective_period'))
-        values={S01[key]:optional(row.get('metrics',{}).get(key)) for key in body['metrics'] if key in S01}
-        # The denominator and current-state numerator must originate in one SELECT.
-        if 'filed_wechat_passed_customers' in body['metrics']:
-            if 'filed_wechat_passed_customers' not in response['meta'].get('current_state_metrics',[]):raise invalid()
-            total=scalar(row.get('metrics',{}).get('total_customers'))
-            passed=values.get('wechat_passed_customers')
-            if passed is not None and passed>total:raise invalid()
-            if passed is not None and total:values['wechat_pass_rate']=round(passed/total*100,2)
-        if values.get('first_dispatch_customers') is not None:values['dispatch_rate_basis']='first-dispatched-v2'
-        if any(value is None for value in values.values()):values['funnel_warning']='部分首次派单、微信或到院数据待确认'
-        return values
+        grouped=body.get('dimensions')==['employee']
+        people=set(body['filters'].get('employee_ids',[])) if grouped else set()
+        expected=len(people) if grouped else 1
+        if not isinstance(rows,list) or len(rows)!=expected or not isinstance(paging,dict) or 'next_page_token' not in paging or paging['next_page_token'] is not None or type(paging.get('row_count')) is not int or paging['row_count']!=expected:raise invalid()
+        parsed={}
+        for row in rows:
+            dimensions=row.get('dimensions') if isinstance(row,dict) else None
+            if grouped:
+                employee=dimensions.get('employee') if isinstance(dimensions,dict) and set(dimensions)=={'employee'} else None
+                identity=employee.get('employee_id') if isinstance(employee,dict) else None
+                if not isinstance(identity,str) or identity not in people or identity in parsed:raise invalid()
+            elif dimensions!={}:raise invalid()
+            row_window(row,body,response.get('effective_period') if batch else response['meta'].get('effective_period'))
+            try:value=summary_values(row,body,response['meta'])
+            except OpenPlatformError as error:
+                if not grouped:raise
+                value={'error':{'status':error.status,'detail':error.detail}}
+            if grouped:parsed[identity]=value
+            else:return value
+        if set(parsed)!=people:raise invalid()
+        return {'employees':parsed}
     return analytics._plans(plans,deadline,parse)
+
+
+def summary_values(row, body, meta):
+    if not isinstance(row.get('metrics'),dict):raise invalid()
+    values={S01[key]:optional(row.get('metrics',{}).get(key)) for key in body['metrics'] if key in S01}
+    total=optional(row.get('metrics',{}).get('total_customers')) if 'total_customers' in body['metrics'] else None
+    if 'first_dispatched_customers' in body['metrics'] and 'total_customers' in body['metrics']:
+        values['dispatch_rate_total_customers']=total
+    # The denominator and current-state numerator must originate in one SELECT.
+    if 'filed_wechat_passed_customers' in body['metrics']:
+        if 'filed_wechat_passed_customers' not in meta.get('current_state_metrics',[]):raise invalid()
+        passed=values.get('wechat_passed_customers')
+        if passed is not None and total is not None and passed>total:raise invalid()
+        if passed is not None and total:values['wechat_pass_rate']=round(passed/total*100,2)
+    if values.get('first_dispatch_customers') is not None:values['dispatch_rate_basis']='first-dispatched-v2'
+    if any(value is None for value in values.values()):values['funnel_warning']='部分首次派单、微信或到院数据待确认'
+    base_fields=[field for field in body['metrics'] if field in FACTS]
+    if base_fields:values={**fact_values(row['metrics'],{**body,'metrics':base_fields}),**values}
+    return {**values,'metric_source':'OPEN_PLATFORM_QUERY'}
 
 
 def projects(analytics, body, count, deadline):

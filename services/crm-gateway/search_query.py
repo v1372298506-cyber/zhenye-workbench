@@ -467,6 +467,15 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
+        if operation == 'dispatch_goal':
+            deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
+            if self.analytics_enabled:
+                self.analytics.available(deadline)
+                if 'first_dispatched_customers' in self.analytics.supported_metrics:
+                    return self._analytics_calculate(operation,scopes,deadline)
+            # Missing optional capability is unknown, never a repeat-dispatch
+            # substitute or a new full-history scan.
+            return [{'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_FIRST_DISPATCH_UNAVAILABLE'}} for _ in scopes]
         if self.analytics_enabled and operation in set(FACT_PROFILES)|{"summary", "lead_summary", "historical_summary", "dispatch_distribution"}:
             deadline = time.monotonic() + (self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics.available(deadline):
@@ -570,7 +579,7 @@ class SearchQueries(DirectQueries):
         metrics = Metrics(source)
         results = [None] * len(scopes)
         plans, keys, owners = [], {}, []
-        native_groups = 0
+        native_groups = addon_groups = 0
         selected = ["valid_customers"] if operation == "lead_summary" else list(FACTS)
         if operation == "customer_count":
             selected = ["total_customers"]
@@ -584,6 +593,17 @@ class SearchQueries(DirectQueries):
             selected = FACT_PROFILES[operation]
         if operation == "dispatch_distribution":
             selected = ["dispatched_customers", "filed_dispatched_customers"]
+        if operation == 'dispatch_goal':
+            selected = ['first_dispatched_customers']
+        addon_fields = (list(analytics_addons.S01) if operation=='summary' else ['first_dispatched_customers'])+['total_customers']
+        addon_available = operation in {'summary','member_progress','ranking','trend','management'} and set(addon_fields)<=self.analytics.supported_metrics
+        # Combine only when the catalog also permits employee filtering for
+        # EVERY selected metric. Otherwise retain the verified two-stage path.
+        inline_addons = addon_available and (not any(scope['crm_employee_ids'] for scope in scopes)
+            or set(selected+addon_fields)<=self.analytics.employee_group_metrics)
+        if inline_addons:
+            selected=list(dict.fromkeys(selected+addon_fields))
+        use_addon_reader=operation=='dispatch_goal' or inline_addons
         try:
             self._prefetch_analytics_scope(source, metrics, scopes)
             for index, scope in enumerate(scopes):
@@ -595,7 +615,9 @@ class SearchQueries(DirectQueries):
                     if warning or not channels:
                         raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
                     filters = self._analytics_channel_filter(metrics, channels)
-                    request = analytics_query(scope["date_from"], scope["date_to"], filters, selected)
+                    request = (analytics_addons.request(scope['date_from'],scope['date_to'],filters,selected,
+                               scope['crm_employee_ids'] if self.analytics.employee_filters else ())
+                               if use_addon_reader else analytics_query(scope["date_from"], scope["date_to"], filters, selected))
                     key = json.dumps(request, sort_keys=True)
                     if key not in keys:
                         keys[key] = len(plans)
@@ -604,26 +626,36 @@ class SearchQueries(DirectQueries):
                 except OpenPlatformError as error:
                     results[index] = {"error": {"status": error.status, "detail": error.detail}}
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
-            queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline)
+            queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline,
+                addon=use_addon_reader)
             addon_values={}
-            if operation in {'summary','member_progress','ranking','trend','management'} and set(analytics_addons.S01)<=self.analytics.supported_metrics:
-                addon_plans=[];addon_owners=[]
+            if addon_available and not inline_addons:
+                extra_plans=[];extra_keys={};extra_owners=[]
                 for index,planned,channels,filters in owners:
                     if 'error' in queried[planned]:continue
                     scope=scopes[index]
-                    body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,list(analytics_addons.S01)+['total_customers'],scope['crm_employee_ids'] if self.analytics.employee_filters else ())
-                    addon_plans.append((body,len(channels)));addon_owners.append(index)
-                for index,value in zip(addon_owners,analytics_addons.summary(self.analytics,addon_plans,deadline)):
-                    addon_values[index]=value if 'error' not in value else {'first_dispatch_customers':None,'funnel_warning':'微信、到院或首次派单数据暂不可用：'+value['error']['detail']}
+                    body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,addon_fields,
+                        scope['crm_employee_ids'] if self.analytics.employee_filters else ())
+                    key=json.dumps(body,sort_keys=True)
+                    if key not in extra_keys:
+                        extra_keys[key]=len(extra_plans);extra_plans.append((body,len(channels)))
+                    extra_owners.append((index,extra_keys[key],channels,filters))
+                extra_values,addon_groups=self._analytics_scope_facts(operation,scopes,extra_owners,extra_plans,metrics,deadline,addon=True)
+                for index,planned,_,_ in extra_owners:
+                    value=extra_values[planned]
+                    addon_values[index]=value if 'error' not in value else {'first_dispatch_customers':None,'funnel_warning':'附加指标暂不可用：'+value['error']['detail']}
             rate_scopes = [scopes[index] for index, planned, _, _ in owners if "error" not in queried[planned]
                            and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
             # Share one request-local read across successful member scopes;
             # neither retry failed facts nor scan six unused trend months.
-            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_values and operation in {"summary", "member_progress", "ranking", "trend", "management"} else None
+            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in {"summary", "member_progress", "ranking", "trend", "management"} else None
             for index, planned, channels, filters in owners:
                 value = queried[planned]
                 if "error" in value:
                     results[index] = value
+                    continue
+                if operation=='dispatch_goal' and value.get('first_dispatch_customers') is None:
+                    results[index]={'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_FIRST_DISPATCH_UNAVAILABLE'}}
                     continue
                 if operation == "dispatch_distribution":
                     try:
@@ -641,14 +673,15 @@ class SearchQueries(DirectQueries):
                     scope = scopes[index]
                     if rate_source is not None and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
                         value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}
-                value={**value,**addon_values.get(index,{})}
-                results[index] = {"rows": [value]}
+                results[index] = {"rows": [{**value,**addon_values.get(index,{})}]}
         except OpenPlatformError as error:
             for index in range(len(results)):
                 if results[index] is None:
                     results[index] = {"error": {"status": error.status, "detail": error.detail}}
         _logger.info(json.dumps({"event": "crm_gateway_analytics_timing", "requestId": query_request_id.get(),
             "operation": operation, "queries": len(scopes), "uniqueQueries": len(plans), "nativeEmployeeGroups": native_groups,
+            "inlineAddonMetrics": addon_fields if inline_addons else [],
+            "nativeAddonEmployeeGroups": addon_groups,
             "directoryPages": source.pages, "durationMs": round((time.monotonic()-started)*1000, 1),
             "sourceTimings": source_timings(), "stageTimings": stage_timings(), "successfulItems": sum("rows" in result for result in results),
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
@@ -699,14 +732,16 @@ class SearchQueries(DirectQueries):
                 try:prefetch_scope_dictionaries(source)
                 finally:record_stage('directoryReadMs',(time.monotonic()-started)*1000)
 
-    def _analytics_scope_facts(self, operation, scopes, owners, plans, metrics, deadline):
+    def _analytics_scope_facts(self, operation, scopes, owners, plans, metrics, deadline, addon=False):
         """Group only equal-window SINGLE-employee scopes; never sum rows.
 
         Teams, brands and shared-channel aliases retain independent union
         queries. Failed grouped reads never trigger a second full read.
         """
-        if not self.analytics.employee_groups or operation == "dispatch_distribution":
-            return self.analytics.facts(plans, deadline), 0
+        read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline)) if addon else (lambda requests:self.analytics.facts(requests,deadline))
+        groupable=(bool(plans) and all(set(body['metrics'])<=self.analytics.employee_group_metrics for body,_ in plans)) if addon else self.analytics.employee_groups
+        if not groupable or operation == "dispatch_distribution":
+            return read(plans), 0
         by_plan = {}
         for index, planned, channels, _ in owners:
             by_plan.setdefault(planned, []).append((scopes[index], channels))
@@ -727,7 +762,9 @@ class SearchQueries(DirectQueries):
                 outer_channels = set().union(*(channels for _, _, channels in chunk))
                 try:
                     filters = self._analytics_channel_filter(metrics, outer_channels)
-                    requested = employee_query(start, end, filters, plans[chunk[0][0]][0]["metrics"], [person for _, person, _ in chunk])
+                    fields=plans[chunk[0][0]][0]['metrics'];people=[person for _,person,_ in chunk]
+                    requested = (analytics_addons.request(start,end,filters,fields,people,'employee') if addon
+                                 else employee_query(start,end,filters,fields,people))
                 except OpenPlatformError:
                     # A scope too large to express exactly remains on its
                     # original individual queries; no failed source rescan.
@@ -739,7 +776,8 @@ class SearchQueries(DirectQueries):
         remaining = [i for i in range(len(plans)) if i not in grouped]
         # Native member rows and independent team totals share the same bounded
         # batch transport, never a sum and never an extra sequential round trip.
-        responses = self.analytics.mixed_facts(native_plans + [plans[i] for i in remaining], deadline)
+        mixed=native_plans + [plans[i] for i in remaining]
+        responses = read(mixed) if addon else self.analytics.mixed_facts(mixed, deadline)
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
             for planned, person, _ in chunk:
                 values[planned] = response if "error" in response else response["employees"][person]
@@ -910,7 +948,7 @@ class SearchQueries(DirectQueries):
         return self._operation("lead_summary", scopes)
 
     def projected_summaries(self, scopes, profile):
-        if profile not in FACT_PROFILES or not 1 <= len(scopes) <= 100:
+        if profile not in set(FACT_PROFILES)|{'dispatch_goal'} or not 1 <= len(scopes) <= 100:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_BATCH")
         return self._operation(profile, scopes)
 

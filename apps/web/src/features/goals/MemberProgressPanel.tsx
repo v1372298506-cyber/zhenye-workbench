@@ -70,7 +70,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const rows=operators.map(member=>{
     const core=current?.rows.find(r=>r.memberId===member.id);
     const rateRow=rateCurrent?.rows.find(r=>r.memberId===member.id);
-    const data:Result['rows'][number]|undefined=core?{...core,values:{...core.values,...(rateRow?.bound&&rateRow.syncStatus==='SUCCESS'&&!rateRow.warning&&rateRow.values.first_dispatch_customers!==undefined?{first_dispatch_customers:rateRow.values.first_dispatch_customers,rate_total_customers:rateRow.values.total_customers}:{})}}:undefined;
+    const data:Result['rows'][number]|undefined=core?{...core,values:{...core.values,...(rateRow?.bound&&rateRow.syncStatus==='SUCCESS'&&!rateRow.warning&&rateRow.values.first_dispatch_customers!==undefined?{first_dispatch_customers:rateRow.values.first_dispatch_customers,rate_total_customers:rateRow.values.rate_total_customers}:{})}}:undefined;
     const reliable=!!data?.bound&&data.syncStatus==='SUCCESS';
     const goalExcludedForNewHire=isMonth&&memberDate(member.joinedAt)?.slice(0,7)===goalMonth;
     const items=metrics.slice(1).map(metric=>goalProgress(data?.values[metric.code],isMonth&&!goalExcludedForNewHire?goals.find(g=>g.scope==='USER'&&g.userId===member.id&&g.month===goalMonth&&g.metricCode===metric.code)?.target:undefined,pace.percent,reliable));
