@@ -131,3 +131,10 @@ it('keeps the two dispatch values separate and passes month plus the authorized 
   expect(container.textContent).toContain('当月派单客户价值');const history=container.querySelector('[data-testid="historical-week-value"]')!;
   expect(history.getAttribute('data-month')).toBe('2026-10');expect(history.getAttribute('data-user')).toBe('member-a');expect(history.getAttribute('data-team')).toBe('team-a');expect(history.getAttribute('data-brand')).toBe('YEMEI');
 });
+
+it('restores member comparison without loading unrelated weekly or monthly data',async()=>{
+ sessionStorage.setItem('workbench:data-center:manager-a:MANAGER',JSON.stringify({view:'COMPARE'}));
+ vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('/member-comparison')?{rows:[],teams:[],updatedAt:'2026-10-19T06:00:00Z'}:fallback(path)) as any);
+ await render();expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('/member-comparison'))).toBe(true);
+ expect(container.textContent).toContain('成员对比');
+});

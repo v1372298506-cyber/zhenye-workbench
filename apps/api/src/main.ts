@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import {comparisonTeams,comparisonMetrics,validComparisonPeriod} from './member-comparison';
 import {PointsController} from './points/api';
 import {PointsShopController} from './points-shop/api';
 import { canReadGoal, canWriteGoal } from './goal-access';
@@ -1235,6 +1236,38 @@ export class ApiController {
     if(summaryOnly==='true')return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows:[]};
     const rows=await loadRows();
     return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};
+  }
+  @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='') {
+    // Use the authenticated account, not its temporary entered-team context.
+    // The comparison permission is checked against its actual managed departments.
+    const actor=accountUser(id);
+    if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
+    if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
+    if(!['performance','history'].includes(section))return {error:'INVALID_SECTION'};
+    const visible=comparisonTeams(actor,store.teams,store.departments??[]);
+    if(brand!=='ALL'&&!visible.some(team=>(team.brand??'ZHENYAN')===brand))return {error:'OUTSIDE_SCOPE'};
+    const teams=visible.filter(team=>brand==='ALL'||(team.brand??'ZHENYAN')===brand),teamIds=new Set(teams.map(team=>team.id));
+    const departmentLead=managedDepartmentTeams(actor,store.departments??[],store.teams).length>0;
+    const members=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||departmentLead||member.id===actor.id));
+    if(section==='history'){
+      const ids=[...new Set(requestedIds.split(',').filter(Boolean))];
+      if(!ids.length||ids.length>10)return {error:'INVALID_SCOPE'};
+      if(ids.some(identity=>!members.some(member=>member.id===identity)))return {error:'OUTSIDE_SCOPE'};
+      const cutoff=shiftDate(`${endDate.slice(0,7)}-01`,-1);
+      const values=await withCrmPriority('reference',()=>this.liveHistoricalMemberValues(members.filter(member=>ids.includes(member.id)),cutoff));
+      return {section,endDate:cutoff,values};
+    }
+    const bound=members.filter(member=>member.crmEmployeeId);
+    // One scope batch, allowing the gateway's native employee grouping. Never
+    // call the full weekly report for each row or sum member DISTINCT totals.
+    const facts=await this.crm.summaries(bound.map(member=>({startDate,endDate,brand:brandForMember(store.teams,member),crmEmployeeIds:[member.crmEmployeeId!],bindingRequired:true})));
+    const byId=new Map(bound.map((member,index)=>[member.id,facts[index]]));
+    const messages=new Map<string,number>();
+    for(const report of store.dailyReports)if(report.date>=startDate&&report.date<=endDate)messages.set(report.userId,(messages.get(report.userId)??0)+report.privateMessages);
+    return {section,startDate,endDate,teams:teams.map(team=>({id:team.id,name:team.name,departmentId:team.departmentId??null,departmentName:store.departments?.find(department=>department.id===team.departmentId)?.name??'未分配部门'})),rows:members.map(member=>{
+      const summary=byId.get(member.id),team=teams.find(team=>team.id===member.teamId);
+      return {id:member.id,name:member.name,username:member.username,role:member.role,teamId:team!.id,joinedAt:beijingMemberDate(member.joinedAt),syncStatus:summary?.syncStatus??'STALE',warning:!member.crmEmployeeId?'待绑定 CRM 员工 ID':summary?.warning,...comparisonMetrics(summary,messages.get(member.id)??0)};
+    }),updatedAt:new Date().toISOString()};
   }
   @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};

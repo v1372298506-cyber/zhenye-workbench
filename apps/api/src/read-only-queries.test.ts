@@ -205,3 +205,40 @@ describe('weekly historical value reuses the existing goal-board calculation',()
   expect(added).toEqual(old);
  });
 });
+
+describe('member comparison batches and organization access',()=>{
+ beforeEach(()=>{
+  state.store.teams=[{id:'team',name:'A组',brand:'ZHENYAN',departmentId:'dept-a'},{id:'team-2',name:'B组',brand:'ZHENYAN',departmentId:'dept-a'},{id:'team-3',name:'C组',brand:'ZHENYAN',departmentId:'dept-b'},{id:'team-y',name:'Y组',brand:'YEMEI',departmentId:'dept-y'}];
+  state.store.departments=[{id:'dept-a',name:'一部',brand:'ZHENYAN',headMemberId:'head'},{id:'dept-b',name:'二部',brand:'ZHENYAN',headMemberId:null},{id:'dept-y',name:'野美一部',brand:'YEMEI',headMemberId:null}];
+  state.store.members.push(...[{id:'head',role:'MANAGER',teamId:'team'},{id:'operator-2',role:'OPERATOR',teamId:'team-2',crmEmployeeId:'222'},{id:'operator-3',role:'OPERATOR',teamId:'team-3',crmEmployeeId:'333'},{id:'operator-y',role:'OPERATOR',teamId:'team-y',crmEmployeeId:'444'},{id:'brand-admin',role:'ZHENYAN_ADMIN',teamId:null}].map(member=>({...member,active:true,joinedAt:'2026-01-01T00:00:00+08:00'})));
+ });
+ const setup=()=>{const api=controller();(api as any).crm.summaries=vi.fn(async(scopes:any[])=>scopes.map(()=>({...structuredClone(summary),metricSource:'OPEN_PLATFORM_QUERY',values:{...summary.values,first_dispatch_customers:3,dispatch_rate:150,wechat_pass_rate:50,arrival_customers:2,deal_orders:2}})));return api;};
+ it.each([['operator',['operator']],['manager',['manager','operator','head']],['head',['manager','operator','head','operator-2']],['brand-admin',['manager','operator','head','operator-2','operator-3']],['admin',['manager','operator','head','operator-2','operator-3','operator-y']]])('limits %s to its exact organization scope',async(id,expected)=>{
+  const api=setup(),result=await api.memberComparison(id,'ALL','2026-10-20','2026-10-26') as any;
+  expect(result.rows.map((row:any)=>row.id).sort()).toEqual([...expected].sort());
+  expect((api as any).crm.summaries).toHaveBeenCalledTimes(1);
+  const scopes=(api as any).crm.summaries.mock.calls[0][0];expect(scopes.every((scope:any)=>scope.bindingRequired&&scope.crmEmployeeIds.length===1&&scope.startDate==='2026-10-20'&&scope.endDate==='2026-10-26')).toBe(true);
+  expect((api as any).crm.facts).not.toHaveBeenCalled();expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
+ });
+ it('keeps unbound data unknown, does not cap rates, and reuses the weekly order denominator',async()=>{
+  const result=await setup().memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26') as any;
+  expect(result.rows.find((row:any)=>row.id==='manager')).toMatchObject({totalCustomers:null,firstDispatchCustomers:null,warning:'待绑定 CRM 员工 ID'});
+  expect(result.rows.find((row:any)=>row.id==='operator')).toMatchObject({firstDispatchCustomers:3,dispatchRate:150,acquisitionRate:10,averageOrderValue:15,periodDispatchValue:30,arrivalRate:200,arrivalDealRate:50});
+ });
+ it('rejects cross-brand and invalid dates before reading, and validates all history member IDs',async()=>{
+  const api=setup();expect(await api.memberComparison('brand-admin','YEMEI','2026-10-20','2026-10-26')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('admin','ALL','2026-10-32','2026-10-33')).toEqual({error:'INVALID_DATE_RANGE'});
+  expect(await api.memberComparison('operator','ALL','2026-10-20','2026-10-26','history','operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','operator-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('admin','ALL','2026-10-20','2026-10-26','history',Array.from({length:11},(_,i)=>String(i)).join(','))).toEqual({error:'INVALID_SCOPE'});
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+ it('loads at most the requested page of history as a batch with the unchanged hire-date cutoff',async()=>{
+  const api=setup();(api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(()=>({...summary,values:{dispatch_customers:2,gmv:40}})));
+  const result=await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','operator,operator-2') as any;
+  expect(result.endDate).toBe('2026-09-30');expect(result.values.map((value:any)=>value.memberId).sort()).toEqual(['operator','operator-2']);
+  expect(result.values.every((value:any)=>value.startDate==='2026-01-01'&&value.dispatchCustomerValue===20)).toBe(true);
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);expect((api as any).crm.historicalValueSummaries.mock.calls[0][0]).toHaveLength(2);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+});

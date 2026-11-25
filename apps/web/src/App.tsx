@@ -1,3 +1,4 @@
+import {MemberComparison} from './features/data-center/MemberComparison';
 import {monthlyGoalMetrics,isMonthlyGoalMetric} from './monthly-goals';
 import {PointsCenter} from './features/points/PointsCenter';
 import {AppsAdminPage} from './features/apps-admin/AppsAdminPage';
@@ -1610,7 +1611,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const initialUserId=isOperator?data.user?.id:data.members.some(member=>member.id===savedScope.userId&&member.active&&(!initialTeamId||member.teamId===initialTeamId)&&(initialBrand==='ALL'||data.teams.some(team=>team.id===member.teamId&&team.brand===initialBrand)))?savedScope.userId:undefined;
   const savedStart=dayjs(savedScope.start),savedEnd=dayjs(savedScope.end);const initialRange:[dayjs.Dayjs,dayjs.Dayjs]=savedScope.start&&savedScope.end&&savedStart.isValid()&&savedEnd.isValid()&&!savedStart.isAfter(savedEnd)?[savedStart,savedEnd]:defaultWeekRange();
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
-  const [centerView,setCenterView]=useState<'WEEK'|'SALES'>(savedScope.view==='SALES'?'SALES':'WEEK');
+  const [centerView,setCenterView]=useState<'WEEK'|'SALES'|'COMPARE'>(import.meta.env.DEV&&new URLSearchParams(location.search).get('view')==='compare'?'COMPARE':savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':'WEEK');
   const [salesVisited,setSalesVisited]=useState(savedScope.view==='SALES');
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
   const [monthly,setMonthly]=useState<WeeklyMonth>();const [monthLoading,setMonthLoading]=useState(false);const [monthError,setMonthError]=useState('');const sectionReads=useRef(new SectionReads());
@@ -1636,6 +1637,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   useEffect(()=>{
     const parts:DataSection[]=['summary','week','month'];
     clearSections(parts);
+    if(centerView==='COMPARE'){setLoading(false);setWeeklyLoading(false);setMonthLoading(false);return;}
     const timer=window.setTimeout(()=>{parts.forEach(part=>void readSection(part));},220);
     return()=>window.clearTimeout(timer);
   },[baseScope,userId]);
@@ -1654,15 +1656,16 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const displayMonth=(value:number|null|undefined)=>monthReliable&&value!=null?Number(value).toLocaleString():'—';
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
-    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。周报和自定义日期均按所选范围统计。到院和成交指标按所选日期统计。</Typography.Paragraph></div><Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button></Flex>
-    <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{isAdminRole(data.user?.role)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
+    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。周报和自定义日期均按所选范围统计。到院和成交指标按所选日期统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
+    <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'成员对比（在下方筛选部门、小组和个人）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&isAdminRole(data.user?.role)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
       value={teamId??''} style={{minWidth:180}}
       options={[{value:'',label:'当前范围全部团队'},...scopedTeams.map((team)=>({value:team.id,label:team.name}))]}
       onChange={(value)=>{setTeamId(value||undefined);setUserId(undefined);}}/>}
-    {!isOperator&&<Select allowClear aria-label="筛选成员" placeholder="全部成员" showSearch optionFilterProp="label"
+    {centerView!=='COMPARE'&&!isOperator&&<Select allowClear aria-label="筛选成员" placeholder="全部成员" showSearch optionFilterProp="label"
       value={userId??''} style={{minWidth:180}}
       options={[{value:'',label:teamId?'整个团队':'当前范围全部成员'},...members.map((member)=>({value:member.id,label:`${member.name} · ${member.username}`}))]}
-      onChange={(value)=>setUserId(value||undefined)}/>}<Button loading={loading} onClick={()=>void load()}>刷新</Button></Flex></Card>
+      onChange={(value)=>setUserId(value||undefined)}/>}{centerView!=='COMPARE'&&<Button loading={loading} onClick={()=>void load()}>刷新</Button>}</Flex></Card>
+    <div hidden={centerView==='COMPARE'}>
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
     {weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
     {monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
@@ -1670,7 +1673,9 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     {monthLoading&&<Typography.Text type="secondary">月度累计单独加载中，周报无需等待。</Typography.Text>}
     <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/><Row gutter={[14,14]} className="data-summary-row">{summaryMetrics.map(([name,code,unit])=><Col xs={12} md={8} xl={4} key={code}><Card className={code==='first_dispatch_customers'||code==='dispatch_rate'?'dispatch-emphasis':undefined}><Statistic title={name} valueStyle={crmReliable&&(code==='first_dispatch_customers'||code==='dispatch_rate')?{color:'var(--wb-dispatch)',fontWeight:750}:undefined} value={crmReliable&&typeof values[code]==='number'?values[code]:'—'} suffix={crmReliable&&typeof values[code]==='number'?unit:''}/></Card></Col>)}</Row></Spin>
-    <Segmented className="data-center-tabs" value={centerView} onChange={value=>{if(value==='SALES')setSalesVisited(true);setCenterView(value as typeof centerView);}} options={[{label:'周报',value:'WEEK'},{label:'成交分析',value:'SALES'}]}/>
+    </div>
+    <Segmented className="data-center-tabs" value={centerView} onChange={value=>{if(value==='COMPARE'){sectionReads.current.reset();setLoading(false);setWeeklyLoading(false);setMonthLoading(false);}else{if(value==='SALES')setSalesVisited(true);if(!result||!weekly||!monthly)readAll();}setCenterView(value as typeof centerView);}} options={[{label:'周报',value:'WEEK'},{label:'成员对比',value:'COMPARE'},{label:'成交分析',value:'SALES'}]}/>
+    <MemberComparison brand={brand} startDate={range[0].format('YYYY-MM-DD')} endDate={range[1].format('YYYY-MM-DD')} active={centerView==='COMPARE'}/>
     <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新周报</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>
       <Typography.Paragraph type="secondary">月目标按所选团队或个人的目标展示；周进度表示所选期间为月目标贡献的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
