@@ -31,7 +31,7 @@
   color: #573ab9;
   box-shadow: none;
 }
-.sales-project-tabs .ant-segmented-thumb { display: none; }
+.sales-project-tabs .ant-segmented-thumb { visibility: hidden; }
 .sales-project-tabs .ant-segmented-item:focus-within:has(:focus-visible) {
   outline: 2px solid #6d55df;
   outline-offset: -2px;
