@@ -85,6 +85,36 @@
 
 .comparison-table thead th:first-child { border-top-left-radius: 9px; }
 .comparison-table thead th:last-child { border-top-right-radius: 9px; }
+.comparison-table .comparison-projects {
+  width: 240px;
+  text-align: left;
+  padding-inline: 12px;
+  border-left: 1px solid #eeebf4;
+}
+.comparison-project-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.comparison-project-list li {
+  display: grid;
+  grid-template-columns: 15px minmax(0,1fr) auto minmax(45px,auto);
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+}
+.comparison-project-rank { color: #746a82; }
+.comparison-project-name { overflow-wrap: anywhere; color: #443b56; }
+.comparison-project-count { color: #746a82; white-space: nowrap; }
+.comparison-table .comparison-project-list strong {
+  color: var(--wb-dispatch,#6b45d3);
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+.comparison-project-status { color: #746a82; font-size: 12px; }
 
 .comparison-table th button {
   width: 100%;
@@ -128,7 +158,7 @@
 .comparison-footer { padding-top: 14px; flex-wrap: wrap; color: #746a82; font-size: 12px; }
 .comparison-footer > div { white-space: nowrap; }
 
-@container member-comparison (width < 1090px) {
+@container member-comparison (width < 1340px) {
   .comparison-sort-controls { display: flex; flex-wrap: wrap; }
   .comparison-table, .comparison-table tbody { display: block; }
   .comparison-table thead { display: none; }
@@ -157,6 +187,16 @@
     background: #faf9fc;
     text-align: left;
   }
+  .comparison-table .comparison-projects {
+    grid-column: 1 / -1;
+    width: auto;
+    padding: 8px;
+    border-left: 0;
+  }
+  .comparison-projects .comparison-cell-label { margin-bottom: 6px; font-weight: 600; }
+  .comparison-project-list { grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)); gap: 6px; }
+  .comparison-project-list li { padding: 5px 7px; background: #fff; border-radius: 5px; }
+
   .comparison-cell-label {
     display: block;
     min-height: 1.4em;

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import {rankDispatchProjects} from './dispatch-project-ranking';
 import {comparisonTeams,comparisonMetrics,validComparisonPeriod} from './member-comparison';
 import {PointsController} from './points/api';
 import {PointsShopController} from './points-shop/api';
@@ -1123,8 +1124,7 @@ export class ApiController {
     try {
       if(section==='dispatch-top'){
         const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
-        const projects=rows.filter(row=>row.dispatch_customers>0).sort((a,b)=>b.dispatch_customers-a.dispatch_customers||a.name.localeCompare(b.name,'zh-CN')||(a.tenant_id??'').localeCompare(b.tenant_id??'')||String(a.project_id).localeCompare(String(b.project_id))).slice(0,5)
-          .map(row=>({id:`${row.tenant_id}:${row.project_id??'unmarked'}`,name:row.name,dispatchCustomers:row.dispatch_customers}));
+        const projects=rankDispatchProjects(rows);
         const partial=!!(teamId||userId)&&members.some(member=>!member.crmEmployeeId);
         return {section,teamId,brand:effectiveBrand,...period,projects,syncStatus:'SUCCESS',warning:partial?'部分成员未绑定 CRM，榜单仅覆盖已绑定成员。':undefined,updatedAt:new Date().toISOString()};
       }
@@ -1243,19 +1243,37 @@ export class ApiController {
     const actor=accountUser(id);
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
-    if(!['performance','history'].includes(section))return {error:'INVALID_SECTION'};
+    if(!['performance','history','projects'].includes(section))return {error:'INVALID_SECTION'};
     const visible=comparisonTeams(actor,store.teams,store.departments??[]);
     if(brand!=='ALL'&&!visible.some(team=>(team.brand??'ZHENYAN')===brand))return {error:'OUTSIDE_SCOPE'};
     const teams=visible.filter(team=>brand==='ALL'||(team.brand??'ZHENYAN')===brand),teamIds=new Set(teams.map(team=>team.id));
     const departmentLead=managedDepartmentTeams(actor,store.departments??[],store.teams).length>0;
     const members=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||departmentLead||member.id===actor.id));
-    if(section==='history'){
-      const ids=[...new Set(requestedIds.split(',').filter(Boolean))];
-      if(!ids.length||ids.length>10)return {error:'INVALID_SCOPE'};
-      if(ids.some(identity=>!members.some(member=>member.id===identity)))return {error:'OUTSIDE_SCOPE'};
-      const cutoff=shiftDate(`${endDate.slice(0,7)}-01`,-1);
-      const values=await withCrmPriority('reference',()=>this.liveHistoricalMemberValues(members.filter(member=>ids.includes(member.id)),cutoff));
-      return {section,endDate:cutoff,values};
+    if (section !== 'performance') {
+      if (typeof requestedIds !== 'string') return {error:'INVALID_SCOPE'};
+      const ids = new Set(requestedIds.split(',').filter(Boolean));
+      if (!ids.size || ids.size > 10) return {error:'INVALID_SCOPE'};
+      const selected = members.filter(member => ids.has(member.id));
+      if (ids.size !== selected.length) return {error:'OUTSIDE_SCOPE'};
+      if (section === 'history') {
+        const cutoff = shiftDate(`${endDate.slice(0,7)}-01`,-1);
+        const values = await withCrmPriority('reference', () => this.liveHistoricalMemberValues(selected,cutoff));
+        return {section,endDate:cutoff,values};
+      }
+      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(selected,async member => {
+        const memberId = member.id;
+        if (!member.crmEmployeeId) return {memberId,projects:null,status:'UNBOUND' as const};
+        try {
+          const rows = await this.crm.dispatchProjectCounts({
+            startDate,endDate,brand:brandForMember(store.teams,member),
+            crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true,
+          });
+          return {memberId,projects:rankDispatchProjects(rows),status:'SUCCESS' as const};
+        } catch {
+          return {memberId,projects:null,status:'UNAVAILABLE' as const};
+        }
+      },2));
+      return {section,values};
     }
     const bound=members.filter(member=>member.crmEmployeeId);
     // One scope batch, allowing the gateway's native employee grouping. Never

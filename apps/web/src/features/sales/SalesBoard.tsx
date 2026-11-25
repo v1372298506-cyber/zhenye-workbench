@@ -8,7 +8,7 @@ import {comparison,ratio} from '../../sales-metrics';
 import './sales-board.css';
 import {FeedbackState} from '../../shared/components/FeedbackState';
 import {CrmDataStatus} from '../../shared/components/CrmDataStatus';
-import {injectionProjectRows} from './project-display';
+import {injectionProjectRows,isRegenerativeProject} from './project-display';
 
 type Project={id:string;name:string;gmv:number;deal_orders:number;deal_customers:number;dispatch_customers?:number;share?:number;cycle_days?:number|null;cycle_samples?:number;focus?:'MAJOR'|'REGENERATIVE';children?:Project[]};
 type Overview={gmv:number;deal_orders:number;deal_customers:number;average_order_value:number;cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[];project_cycle_warning?:string;dispatch_projects:Project[];deal_projects:Project[]};
@@ -61,7 +61,7 @@ export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='
   const previous=(row:Project)=>findProject(previousProjects,row.name);
   const delta=(now:number,before:number,ready=!!priorData)=> <small>{ready?`较上期 ${comparison(now,before)}`:priorLoading?'上期读取中':showPrior?'上期待确认':'点击查看上期对比'}</small>;
   const cycle=(row:Project)=><span>{row.cycle_days==null?'暂无':`${number(row.cycle_days)} 天`}<small>{row.cycle_samples==null?'样本待确认':`${row.cycle_samples} 笔有效样本`}{previous(row)?.cycle_days!=null&&row.cycle_days!=null?` · 较上期 ${(row.cycle_days-previous(row)!.cycle_days!).toFixed(1)} 天`:''}</small></span>;
-  const columns:ColumnsType<Project>=[{title:'项目',dataIndex:'name',width:205,fixed:'left',render:(name:string,row)=><span className="sales-project-name"><b>{name}</b>{tab==='DISPATCH'&&name==='微整注射'&&row.children?.length?<small>{row.children.length} 个子项目</small>:null}{row.focus==='MAJOR'&&<Tag color="purple">重点 · 三大项</Tag>}{row.focus==='REGENERATIVE'&&<Tag color="magenta">重点 · 再生/胶原</Tag>}{!row.children?.length&&(tab==='DISPATCH'?(row.dispatch_customers??0):row.deal_orders)<5&&<small><Tag>样本少于 5</Tag></small>}</span>}];
+  const columns:ColumnsType<Project>=[{title:'项目',dataIndex:'name',width:205,fixed:'left',render:(name:string,row)=><span className="sales-project-name"><b>{name}</b>{tab==='DISPATCH'&&name==='微整注射'&&row.children?.length?<small>{row.children.length} 个子项目</small>:null}{row.focus==='MAJOR'&&<Tag color="purple">重点 · 三大项</Tag>}{isRegenerativeProject(name)&&<Tag color="magenta">重点 · 再生</Tag>}{!row.children?.length&&(tab==='DISPATCH'?(row.dispatch_customers??0):row.deal_orders)<5&&<small><Tag>样本少于 5</Tag></small>}</span>}];
   if(tab==='DISPATCH')columns.push(
     {title:'派单人数 / 占比',className:'dispatch-column',width:175,sorter:(a,b)=>(a.dispatch_customers??0)-(b.dispatch_customers??0),render:(_,r)=><span><b className="dispatch-value">{number(r.dispatch_customers??0)} 人</b> · {number(r.share??0)}%{delta(r.dispatch_customers??0,previous(r)?.dispatch_customers??0)}</span>},
     {title:'成交人数 / 成交率',width:185,sorter:(a,b)=>ratio(a.deal_customers,a.dispatch_customers??0)-ratio(b.deal_customers,b.dispatch_customers??0),render:(_,r)=><span>{r.deal_customers} 人 · {ratio(r.deal_customers,r.dispatch_customers??0).toFixed(1)}%<small>{previous(r)?`较上期 ${(ratio(r.deal_customers,r.dispatch_customers??0)-ratio(previous(r)!.deal_customers,previous(r)!.dispatch_customers??0)).toFixed(1)} 个百分点`:priorData?'上期无派单样本':priorLoading?'上期读取中':showPrior?'上期待确认':'点击查看上期对比'}</small></span>});

@@ -242,3 +242,26 @@ describe('member comparison batches and organization access',()=>{
   expect((api as any).crm.summaries).not.toHaveBeenCalled();
  });
 });
+
+
+describe('member comparison project ranking',()=>{
+ it('authorizes every requested member before reading and distinguishes an unbound member',async()=>{
+  const api=controller();
+  const counts=vi.fn(async()=>[25,20,15,10,9,7,14].map((count,i)=>({
+   tenant_id:null,project_id:i===6?null:String(i+1),name:i===6?'未标记项目':`项目${i+1}`,dispatch_customers:count,
+  })));
+  (api as any).crm.dispatchProjectCounts=counts;
+  state.store.members.push({id:'other-team-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'88',joinedAt:'2026-01-01T00:00:00+08:00'});
+  expect(await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator,other-team-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(counts).not.toHaveBeenCalled();
+  const result=await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator,manager') as any;
+  expect(result.values.find((row:any)=>row.memberId==='manager')).toEqual({memberId:'manager',status:'UNBOUND',projects:null});
+  const projects=result.values.find((row:any)=>row.memberId==='operator').projects;
+  expect(projects.map((row:any)=>[row.dispatchCustomers,row.share])).toEqual([[25,25],[20,20],[15,15],[14,14],[10,10]]);
+  expect(counts).toHaveBeenCalledWith({startDate:'2026-10-20',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true});
+  expect(counts).toHaveBeenCalledTimes(1);
+  counts.mockRejectedValueOnce(Error('provider unavailable'));
+  const failure=await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator') as any;
+  expect(failure.values).toEqual([{memberId:'operator',status:'UNAVAILABLE',projects:null}]);
+ });
+});

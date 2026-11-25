@@ -55,3 +55,10 @@ export function compareMemberRows(rows: ComparisonRow[], key: string, descending
 
 export const displayComparisonValue = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN', {maximumFractionDigits: 2}) : '—';
+
+export type DispatchProjectRank = {
+  id: string;
+  name: string;
+  dispatchCustomers: number;
+  share: number;
+};

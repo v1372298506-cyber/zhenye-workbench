@@ -1,8 +1,9 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {Alert,Button} from 'antd';
 import dayjs from 'dayjs';
 import {api} from '../../api';
-import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData} from './member-comparison';
+import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type DispatchProjectRank} from './member-comparison';
+import {useComparisonDetails} from './useComparisonDetails';
 import './member-comparison.css';
 
 type History = {
@@ -14,7 +15,22 @@ type History = {
   dispatchCustomerValue: number | null;
 };
 
-const pageSize = 10; // The history endpoint accepts at most 10 member IDs per request.
+type MemberProjects = {
+  memberId: string;
+  projects: DispatchProjectRank[] | null;
+  status: 'SUCCESS' | 'UNBOUND' | 'UNAVAILABLE';
+};
+
+const validHistory = ({dispatchCustomerValue:value}: History) =>
+  value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+const validProjects = ({projects,status}: MemberProjects) => status !== 'SUCCESS' ? (status === 'UNBOUND' || status === 'UNAVAILABLE') && projects === null
+  : Array.isArray(projects) && projects.length <= 5 && projects.every(project =>
+    project && typeof project.id === 'string' && typeof project.name === 'string'
+    && Number.isSafeInteger(project.dispatchCustomers) && project.dispatchCustomers > 0
+    && Number.isFinite(project.share) && project.share >= 0 && project.share <= 100);
+
+const pageSize = 10; // The detail endpoint accepts at most 10 member IDs per request.
 const emptyRows: ComparisonData['rows'] = [];
 const emptyTeams: ComparisonData['teams'] = [];
 
@@ -29,24 +45,15 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
   const [search,setSearch] = useState('');
   const [page,setPage] = useState(1);
   const [sort,setSort] = useState({key:'firstDispatchCustomers',descending:true});
-  const [histories,setHistories] = useState<{scope:string; values:Record<string,History>}>();
-  const [historyPending,setHistoryPending] = useState('');
-  const [historyFailure,setHistoryFailure] = useState('');
-  const [historyRevision,setHistoryRevision] = useState(0);
-
   const current = loaded?.scope === scope ? loaded.data : undefined;
   const rows = current?.rows ?? emptyRows;
   const teams = current?.teams ?? emptyTeams;
-  const historyRef = useRef(histories);
-  historyRef.current = histories;
 
   useEffect(() => {
     setDepartment('');
     setTeam('');
     setSearch('');
     setPage(1);
-    setHistories(undefined);
-    setHistoryFailure('');
   }, [scope]);
 
   useEffect(() => {
@@ -91,42 +98,12 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
   const currentPage = Math.min(page,pages);
   const visible = sorted.slice((currentPage - 1) * pageSize,currentPage * pageSize);
   const ids = visible.map(row => row.id).sort().join(',');
-  const historyRequest = JSON.stringify([scope,ids,historyRevision]);
-
-  useEffect(() => {
-    if (!active || !ids) return;
-    const known = historyRef.current?.scope === scope ? historyRef.current.values : {};
-    const missing = ids.split(',').filter(id => !known[id]);
-    if (!missing.length) return;
-    const controller = new AbortController();
-    setHistoryPending(historyRequest);
-    setHistoryFailure('');
-    // Debounce search or sorting changes before requesting a fresh set of IDs.
-    const timer = window.setTimeout(async () => {
-      try {
-        const query = new URLSearchParams({brand,startDate,endDate,section:'history',memberIds:missing.join(',')});
-        const data = await api<{values:History[]}>(`/metrics/member-comparison?${query}`, {signal:controller.signal});
-        if (controller.signal.aborted) return;
-        const returned = Array.isArray(data.values) ? new Set(data.values.map(value => value.memberId)) : new Set();
-        if (data.values?.length !== missing.length || returned.size !== missing.length || missing.some(id => !returned.has(id)) ||
-          data.values.some(({dispatchCustomerValue:value}) => value !== null && !(typeof value === 'number' && Number.isFinite(value) && value >= 0))) {
-          throw Error('invalid history response');
-        }
-        setHistories(previous => ({
-          scope,
-          values:{...(previous?.scope === scope ? previous.values : {}),...Object.fromEntries(data.values.map(value => [value.memberId,value]))},
-        }));
-      } catch {
-        if (!controller.signal.aborted) setHistoryFailure(historyRequest);
-      } finally {
-        if (!controller.signal.aborted) setHistoryPending('');
-      }
-    }, 220);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [active,scope,ids,historyRequest]);
+  const detailsQuery = new URLSearchParams({brand,startDate,endDate}).toString();
+  const history = useComparisonDetails('history',detailsQuery,ids,active,revision,validHistory);
+  const projects = useComparisonDetails('projects',detailsQuery,ids,active,revision,validProjects);
+  const retryableProjects = visible.filter(row =>
+    projects.values?.[row.id]?.status === 'UNAVAILABLE'
+  ).map(row => row.id);
 
   if (!active) return null;
 
@@ -136,12 +113,9 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
   };
   const refresh = () => {
     setLoaded(undefined);
-    setHistories(undefined);
-    setHistoryFailure('');
     setRevision(value => value + 1);
   };
   const cutoff = dayjs(`${endDate.slice(0,7)}-01`).subtract(1,'day').format('YYYY/MM/DD');
-  const historyError = !!ids && historyFailure === historyRequest;
 
   return <section className="panel member-comparison" aria-label="成员数据对比">
     <div className="comparison-heading">
@@ -181,8 +155,11 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
     </div>
     <div className="comparison-caption">{startDate} 至 {endDate} · 历史价值截至 {cutoff} · 「—」表示暂无数据</div>
     {error && <Alert type="error" message={error} showIcon/>}
-    {historyError && <Alert type="warning" message="本页历史价值暂时无法读取" action={
-      <Button size="small" onClick={() => setHistoryRevision(value => value + 1)}>重试历史价值</Button>
+    {history.error && <Alert type="warning" message="本页历史价值暂时无法读取" action={
+      <Button size="small" onClick={() => history.retry()}>重试历史价值</Button>
+    }/>}
+    {(projects.error || retryableProjects.length > 0) && <Alert type="warning" message="部分派单项目暂时无法读取" action={
+      <Button size="small" onClick={() => projects.retry(retryableProjects)}>重试派单项目</Button>
     }/>}
     {busy && !current && <div className="comparison-empty" role="status">正在读取成员数据…</div>}
 
@@ -200,10 +177,13 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
               </span></small>
             </button>}
         </th>)}
+        <th scope="col" role="columnheader" className="comparison-projects" title="项目人数 ÷ 该成员同期全部实际派单客户数">
+          派单项目 TOP5<small>人数 · 占比</small>
+        </th>
       </tr></thead>
       <tbody role="rowgroup">{visible.map(row => {
         const group = teamById.get(row.teamId);
-        const history = histories?.scope === scope ? histories.values[row.id] : undefined;
+        const historicalValue = history.values?.[row.id];
         return <tr key={row.id} role="row">
           <th scope="row" role="rowheader" className="comparison-name">
             <b>{row.name}</b>
@@ -213,17 +193,21 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
           </th>
           {comparisonColumns.map(column => {
             const historical = column.key === 'historyValue';
-            const value = historical ? history?.dispatchCustomerValue : row[column.key];
-            const waiting = historical && !history && historyPending === historyRequest;
-            const hint = historical && history ? (history.warning ?? `${history.startDate} 至 ${history.endDate}`) : column.hint;
+            const value = historical ? historicalValue?.dispatchCustomerValue : row[column.key];
+            const waiting = historical && !historicalValue && history.loading;
+            const hint = historical && historicalValue ? (historicalValue.warning ?? `${historicalValue.startDate} 至 ${historicalValue.endDate}`) : column.hint;
             return <td key={column.key} role="cell" className={column.emphasis ? 'comparison-dispatch' : undefined}
               title={hint ?? (value == null ? row.warning ?? '该项数据待确认' : undefined)}>
               <span className="comparison-cell-label">{column.label}</span>
               <strong>{waiting ? '读取中' : displayComparisonValue(value)}{column.unit === '%' && typeof value === 'number' ? '%' : ''}</strong>
               <span className="comparison-cell-unit">{column.unit !== '%' && typeof value === 'number' ? column.unit : ''}</span>
-              {historical && history?.warning && <small className="comparison-cell-warning">待确认</small>}
+              {historical && historicalValue?.warning && <small className="comparison-cell-warning">待确认</small>}
             </td>;
           })}
+          <td role="cell" className="comparison-projects">
+            <span className="comparison-cell-label">派单项目 TOP5</span>
+            <MemberProjectList result={projects.values?.[row.id]} loading={projects.loading}/>
+          </td>
         </tr>;
       })}</tbody>
     </table>}
@@ -238,4 +222,18 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
       </div>}
     </footer>
   </section>;
+}
+
+function MemberProjectList({result,loading}: {result?:MemberProjects; loading:boolean}) {
+  if (!result) return <span className="comparison-project-status">{loading ? '读取中' : '—'}</span>;
+  if (!result.projects) return <span className="comparison-project-status">{result.status === 'UNBOUND' ? '待绑定 CRM 员工 ID' : '派单项目待确认'}</span>;
+  if (!result.projects.length) return <span className="comparison-project-status">本期无派单项目</span>;
+  return <ol className="comparison-project-list">
+    {result.projects.map((project,index) => <li key={project.id}>
+      <span className="comparison-project-rank">{index + 1}</span>
+      <span className="comparison-project-name" title={project.name}>{project.name}</span>
+      <span className="comparison-project-count">{displayComparisonValue(project.dispatchCustomers)} 人</span>
+      <strong>{displayComparisonValue(project.share)}%</strong>
+    </li>)}
+  </ol>;
 }
