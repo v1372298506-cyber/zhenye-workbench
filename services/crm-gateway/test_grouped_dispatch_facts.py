@@ -122,7 +122,7 @@ class GroupedDispatchTest(unittest.TestCase):
         self.assertEqual(rows[0]['rows'][0]['first_dispatch_customers'],2)
         self.assertIn('error',rows[1]);self.assertEqual(len(queries(provider)),1)
 
-    def test_combined_summary_keeps_available_metrics_when_first_is_unknown(self):
+    def test_bounded_summary_keeps_available_metrics_when_first_is_unknown(self):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
         def alter(response,body):
             if body.get('dimensions')==['employee']:
@@ -137,7 +137,22 @@ class GroupedDispatchTest(unittest.TestCase):
         self.assertEqual(first['wechat_passed_customers'],1)
         self.assertEqual(first['arrival_customers'],1)
         self.assertEqual(rows[1]['rows'][0]['first_dispatch_customers'],1)
-        self.assertEqual(len(queries(provider)),1)
+        self.assertEqual(len(queries(provider)),2)
+
+    def test_full_summary_respects_joint_metric_limit_without_runtime_retry(self):
+        class LimitedProvider(GroupedProvider):
+            def response(self,body):
+                if len(body['metrics'])>10:
+                    raise AssertionError('unsupported joint metric count')
+                return super().response(body)
+        provider=LimitedProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        with patch('dispatch_rate.rate_facts',side_effect=AssertionError('no detail fallback')):
+            rows=reader.summaries(self.scopes(reader))
+        self.assertTrue(all('rows' in row for row in rows))
+        self.assertEqual([row['rows'][0]['first_dispatch_customers'] for row in rows],[2,1])
+        bodies=queries(provider)
+        self.assertEqual(len(bodies),2)
+        self.assertEqual(sorted(len(body['metrics']) for body in bodies),[4,10])
 
     def test_malformed_or_wrong_scope_rows_fail_without_individual_retry(self):
         for kind in ('duplicate','missing','scope','window'):

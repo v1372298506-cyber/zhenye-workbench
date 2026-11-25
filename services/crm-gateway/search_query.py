@@ -599,7 +599,10 @@ class SearchQueries(DirectQueries):
         addon_available = operation in {'summary','member_progress','ranking','trend','management'} and set(addon_fields)<=self.analytics.supported_metrics
         # Combine only when the catalog also permits employee filtering for
         # EVERY selected metric. Otherwise retain the verified two-stage path.
-        inline_addons = addon_available and (not any(scope['crm_employee_ids'] for scope in scopes)
+        # The analytics contract allows at most ten metrics in one query. The
+        # catalog declaring each metric does not relax that limit; the full
+        # summary retains separate core/add-on reads instead of a source 400.
+        inline_addons = addon_available and len(set(selected+addon_fields))<=10 and (not any(scope['crm_employee_ids'] for scope in scopes)
             or set(selected+addon_fields)<=self.analytics.employee_group_metrics)
         if inline_addons:
             selected=list(dict.fromkeys(selected+addon_fields))
