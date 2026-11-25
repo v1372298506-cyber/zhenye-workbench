@@ -1044,12 +1044,24 @@ export class ApiController {
     if(includeRate==='false')return (await this.crm.facts('summary_core',[scope],seed))[0];
     return this.crm.summary(scope,seed);
   }
-  @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('reference') reference?:string,@Query('teamId') requestedTeamId?:string) {
+  @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('reference') reference?:string,@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('brand') requestedBrand?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
     const endDate=shiftDate(`${month}-01`,-1);
     if(reference!==undefined&&reference!=='TEAM'&&reference!=='BRAND')return {error:'INVALID_SCOPE'};
     if(requestedTeamId&&!canAccessTeamScope(actor,requestedTeamId))return {error:'OUTSIDE_SCOPE'};
-    const members=boardMembers(actor,store.members,requestedTeamId).filter(member=>!requestedTeamId||member.teamId===requestedTeamId);
+    let members=boardMembers(actor,store.members,requestedTeamId).filter(member=>!requestedTeamId||member.teamId===requestedTeamId);
+    if(requestedUserId!==undefined||requestedBrand!==undefined){
+      if(reference!==undefined)return {error:'INVALID_SCOPE'};
+      if(requestedBrand!==undefined&&!['ALL','ZHENYAN','YEMEI'].includes(requestedBrand))return {error:'INVALID_BRAND'};
+      if(requestedBrand&&requestedBrand!=='ALL'&&!isGlobalAdmin(actor)&&!teamsForActor(actor).some(team=>(team.brand??'ZHENYAN')===requestedBrand))return {error:'OUTSIDE_SCOPE'};
+      const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
+      const teamIds=new Set(teamsForActor(actor).filter(team=>(!teamId||team.id===teamId)&&(!requestedBrand||requestedBrand==='ALL'||(team.brand??'ZHENYAN')===requestedBrand)).map(team=>team.id));
+      if(teamId&&!teamIds.has(teamId))return {error:'OUTSIDE_SCOPE'};
+      const allowed=store.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??''));
+      const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;
+      if(userId&&!allowed.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
+      members=userId?allowed.filter(member=>member.id===userId):allowed;
+    }
     if(reference!=='TEAM'&&reference!=='BRAND')return {month,...await withCrmPriority(members.length>1?'reference':'interactive',()=>this.historicalMemberAverage(members,endDate))};
     const teamId=requestedTeamId??actor.teamId;
     const teamMembers=teamId?store.members.filter(member=>member.teamId===teamId&&member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'):members;

@@ -6,6 +6,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {DataCenterPage} from '../../App';
 import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));
+vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(props:any)=><div data-testid="historical-week-value" data-month={props.month} data-user={props.userId??''} data-team={props.teamId??''} data-brand={props.brand}>历史派单客户价值</div>}));
 vi.mock('./WeeklyDispatchTopFive',()=>({WeeklyDispatchTopFive:(props:any)=><div data-testid="weekly-top-five" data-query={props.query} data-active={String(props.active)}>派单项目 TOP5</div>}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
@@ -108,8 +109,8 @@ it('passes the report date, team and chosen person to the independent top-five r
 
 it('computes the overall dispatch customer value from the same selected-period summary without another request',async()=>{
   vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=week')?{...week,week:{...week.week,gmv:1000,dispatchCustomers:7,firstDispatchCustomers:2}}:fallback(path)) as any);
-  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('派单客户价值'))!;
-  expect(card.textContent).toBe('派单客户价值142.86元/人');expect(vi.mocked(api).mock.calls).toHaveLength(3);
+  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('当月派单客户价值'))!;
+  expect(card.textContent).toBe('当月派单客户价值142.86元/人');expect(vi.mocked(api).mock.calls).toHaveLength(3);
   expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('historical'))).toBe(false);
 });
 
@@ -120,6 +121,13 @@ it.each([
   ['confirmed-zero-value',4,0,'SUCCESS',undefined,'0元/人'],
 ])('distinguishes %s when displaying dispatch value',async(_name,dispatchCustomers,gmv,syncStatus,warning,expected)=>{
   vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=week')?{...week,syncStatus,warning,week:{...week.week,dispatchCustomers,gmv}}:fallback(path)) as any);
-  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('派单客户价值'))!;
-  expect(card.textContent).toBe(`派单客户价值${expected}`);
+  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('当月派单客户价值'))!;
+  expect(card.textContent).toBe(`当月派单客户价值${expected}`);
+});
+
+it('keeps the two dispatch values separate and passes month plus the authorized scope to history',async()=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();
+  await act(async()=>state.memberChange('member-a'));await act(async()=>state.rangeChange([dayjs('2026-10-02'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();
+  expect(container.textContent).toContain('当月派单客户价值');const history=container.querySelector('[data-testid="historical-week-value"]')!;
+  expect(history.getAttribute('data-month')).toBe('2026-10');expect(history.getAttribute('data-user')).toBe('member-a');expect(history.getAttribute('data-team')).toBe('team-a');expect(history.getAttribute('data-brand')).toBe('YEMEI');
 });

@@ -166,3 +166,36 @@ describe('weekly dispatch top-five scope and ranking',()=>{
   expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
  });
 });
+
+describe('weekly historical value reuses the existing goal-board calculation',()=>{
+ beforeEach(()=>{
+  state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});
+  state.store.members.push({id:'other-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-02-03T00:00:00+08:00'});
+  state.store.members.find((member:any)=>member.id==='manager').crmEmployeeId='122';
+ });
+ const reader=()=>{const api=controller();(api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(scope=>({...summary,values:scope.crmEmployeeIds.includes('122')?{gmv:900,dispatch_customers:3}:{gmv:100,dispatch_customers:1}})));return api;};
+ it('retains the mean of personal historical values and the prior-month cutoff in one batch',async()=>{
+  const api=reader();const result=await api.historicalDispatchValue('manager','2026-10',undefined,'team',undefined,'ZHENYAN') as any;
+  expect(result).toMatchObject({dispatchCustomerValue:200,endDate:'2026-09-30',memberCount:2,sampleCount:2,syncStatus:'SUCCESS'});
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);
+  const scopes=(api as any).crm.historicalValueSummaries.mock.calls[0][0];expect(scopes).toHaveLength(2);
+  expect(scopes.every((scope:any)=>scope.startDate==='2026-01-01'&&scope.endDate==='2026-09-30'&&scope.brand==='ZHENYAN')).toBe(true);
+  expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
+ });
+ it('honors personal, team and brand selection without allowing impersonation',async()=>{
+  const api=reader();
+  const person=await api.historicalDispatchValue('manager','2026-10',undefined,'team','operator','ZHENYAN') as any;expect(person.dispatchCustomerValue).toBe(100);
+  expect(await api.historicalDispatchValue('manager','2026-10',undefined,'team','other-user','ZHENYAN')).toEqual({error:'OUTSIDE_SCOPE'});
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true,teamId:null});
+  expect(await api.historicalDispatchValue('brand-admin','2026-10',undefined,undefined,undefined,'ZHENYAN')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.historicalDispatchValue('operator','2026-10',undefined,'team','other-user','ZHENYAN');
+  expect((api as any).crm.historicalValueSummaries.mock.calls.at(-1)[0][0].crmEmployeeIds).toEqual(['123']);
+  await api.historicalDispatchValue('admin','2026-10',undefined,undefined,undefined,'YEMEI');
+  expect((api as any).crm.historicalValueSummaries.mock.calls.at(-1)[0].map((scope:any)=>scope.crmEmployeeIds)).toEqual([['456']]);
+ });
+ it('does not change the legacy team-goal request without the new filters',async()=>{
+  const api=reader();const old=await api.historicalDispatchValue('manager','2026-10',undefined,'team') as any;
+  const added=await api.historicalDispatchValue('manager','2026-10',undefined,'team',undefined,'ZHENYAN') as any;
+  expect(added).toEqual(old);
+ });
+});
