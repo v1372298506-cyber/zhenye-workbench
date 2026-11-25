@@ -195,8 +195,9 @@ export function MemberComparison({brand,startDate,endDate,active}: {brand:string
           title={column.hint}>
           {column.key === 'historyValue' ? <span>{column.label}<small>{column.unit}</small></span> :
             <button type="button" onClick={() => changeSort(column.key)}>{column.label}
-              <span aria-hidden="true" className="comparison-sort-icon">{sort.key === column.key ? (sort.descending ? '↓' : '↑') : '↕'}</span>
-              <small>{column.unit}</small>
+              <small>{column.unit}<span aria-hidden="true" className="comparison-sort-icon">
+                {sort.key === column.key ? (sort.descending ? '↓' : '↑') : '↕'}
+              </span></small>
             </button>}
         </th>)}
       </tr></thead>
