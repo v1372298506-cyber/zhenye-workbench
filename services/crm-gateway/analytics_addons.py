@@ -69,7 +69,9 @@ def summary_values(row, body, meta):
     if values.get('first_dispatch_customers') is not None:values['dispatch_rate_basis']='first-dispatched-v2'
     if any(value is None for value in values.values()):values['funnel_warning']='部分首次派单、微信或到院数据待确认'
     base_fields=[field for field in body['metrics'] if field in FACTS]
-    if base_fields:values={**fact_values(row['metrics'],{**body,'metrics':base_fields}),**values}
+    # In the separate add-on read, total_customers is only the rate
+    # denominator; it must not overwrite the already confirmed core count.
+    if set(base_fields)-{'total_customers'}:values={**fact_values(row['metrics'],{**body,'metrics':base_fields}),**values}
     return {**values,'metric_source':'OPEN_PLATFORM_QUERY'}
 
 

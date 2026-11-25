@@ -154,6 +154,18 @@ class GroupedDispatchTest(unittest.TestCase):
         self.assertEqual(len(bodies),2)
         self.assertEqual(sorted(len(body['metrics']) for body in bodies),[4,10])
 
+    def test_addon_denominator_does_not_replace_core_customer_count(self):
+        provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        def alter(response,body):
+            if set(body.get('metrics',[]))=={'first_dispatched_customers','filed_wechat_passed_customers','current_channel_arrival_customers','total_customers'}:
+                response['rows'][0]['metrics']['total_customers']=metric(102)
+            return response
+        provider.transform=alter
+        row=reader.summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual(row['total_customers'],2)
+        self.assertEqual(row['dispatch_rate_total_customers'],102)
+        self.assertEqual(row['first_dispatch_customers'],2)
+
     def test_malformed_or_wrong_scope_rows_fail_without_individual_retry(self):
         for kind in ('duplicate','missing','scope','window'):
             with self.subTest(kind=kind):
