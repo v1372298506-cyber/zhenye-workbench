@@ -105,3 +105,21 @@ it('passes the report date, team and chosen person to the independent top-five r
   const top=container.querySelector('[data-testid="weekly-top-five"]')!;const query=new URLSearchParams(top.getAttribute('data-query')!);
   expect(query.get('teamId')).toBe('team-a');expect(query.get('userId')).toBe('member-a');expect(query.get('brand')).toBe('YEMEI');expect(top.getAttribute('data-active')).toBe('true');
 });
+
+it('computes the overall dispatch customer value from the same selected-period summary without another request',async()=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=week')?{...week,week:{...week.week,gmv:1000,dispatchCustomers:7,firstDispatchCustomers:2}}:fallback(path)) as any);
+  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('派单客户价值'))!;
+  expect(card.textContent).toBe('派单客户价值142.86元/人');expect(vi.mocked(api).mock.calls).toHaveLength(3);
+  expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('historical'))).toBe(false);
+});
+
+it.each([
+  ['zero-dispatch',0,4200,'SUCCESS',undefined,'—'],
+  ['unknown-dispatch',undefined,4200,'SUCCESS',undefined,'—'],
+  ['failed-summary',4,4200,'STALE','upstream unavailable','—'],
+  ['confirmed-zero-value',4,0,'SUCCESS',undefined,'0元/人'],
+])('distinguishes %s when displaying dispatch value',async(_name,dispatchCustomers,gmv,syncStatus,warning,expected)=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=week')?{...week,syncStatus,warning,week:{...week.week,dispatchCustomers,gmv}}:fallback(path)) as any);
+  await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('派单客户价值'))!;
+  expect(card.textContent).toBe(`派单客户价值${expected}`);
+});

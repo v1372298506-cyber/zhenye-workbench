@@ -21,6 +21,8 @@ import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
 import { SectionReads,type DataSection } from './features/data-center/section-reads';
 import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
+import {periodDispatchCustomerValue} from './features/data-center/weekly-metrics';
+import './features/data-center/weekly-dispatch-value.css';
 import {useFollowUpCenter} from './features/follow-ups/use-follow-up-center';
 import { scheduleBrandSummary } from './features/home/load-brand-summary';
 import { CrmDataStatus } from './shared/components/CrmDataStatus';
@@ -1644,8 +1646,9 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??0,unit:'元'},{label:'当月派单客资目标',target:goals?.firstDispatchCustomers??0,monthValue:monthly?.monthData.firstDispatchCustomers??null,weekValue:week?.firstDispatchCustomers??0,unit:'人'}];
   const projectReliable=!!weekly?.coreOutcomes&&weeklyReliable;
   const frontMetrics:[string,number|null|undefined,string][]=[['本周客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
-  const backMetrics:[string,number|null|undefined,string][]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元']];
-  const renderMetrics=(metrics:[string,number|null|undefined,string][])=> <Row gutter={[12,12]} className="weekly-metric-row">{metrics.map(([name,value,unit])=><Col xs={12} md={6} xl={4} key={name}><div className={`weekly-metric ${name==='本期首次派单'||name==='派单率'?'dispatch-emphasis':''}`}><span>{name}</span><b className={(name==='本期首次派单'||name==='派单率')&&weeklyReliable&&value!=null?'dispatch-value':undefined}>{weeklyReliable&&value!=null?Number(value).toLocaleString():'—'}<small>{weeklyReliable&&value!=null?unit:''}</small></b></div></Col>)}</Row>;
+  const dispatchCustomerValue=weeklyReliable&&week?periodDispatchCustomerValue(week.gmv,week.dispatchCustomers):null;
+  const backMetrics:[string,number|null|undefined,string][]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元'],['派单客户价值',dispatchCustomerValue,'元/人']];
+  const renderMetrics=(metrics:[string,number|null|undefined,string][],className='')=> <Row gutter={[12,12]} className={`weekly-metric-row ${className}`}>{metrics.map(([name,value,unit])=><Col xs={12} md={6} xl={4} key={name}><div className={`weekly-metric ${name==='本期首次派单'||name==='派单率'||name==='派单客户价值'?'dispatch-emphasis':''}`}><span>{name}</span><b className={(name==='本期首次派单'||name==='派单率'||name==='派单客户价值')&&weeklyReliable&&value!=null?'dispatch-value':undefined}>{weeklyReliable&&value!=null?Number(value).toLocaleString():'—'}<small>{weeklyReliable&&value!=null?unit:''}</small></b></div></Col>)}</Row>;
 
   const displayMonth=(value:number|null|undefined)=>monthReliable&&value!=null?Number(value).toLocaleString():'—';
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
@@ -1674,7 +1677,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本周新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="周工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
       <div className="weekly-metric-group"><h3>前端数据</h3><Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>{renderMetrics(frontMetrics)}<WeeklyDispatchTopFive active={centerView==='WEEK'&&(!!weekly||!!weeklyError)} refreshKey={weekly?.syncedAt} query={new URLSearchParams({teamId:teamId??'',brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(userId?{userId}:{})}).toString()}/></div>
-      <div className="weekly-metric-group"><h3>后端数据</h3><Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。</Typography.Paragraph>{renderMetrics(backMetrics)}</div>
+      <div className="weekly-metric-group"><h3>后端数据</h3><Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。<br/>派单客户价值 = 所选期间成交总金额 ÷ 实际派单去重客户数。</Typography.Paragraph>{renderMetrics(backMetrics,'weekly-back-metric-row')}</div>
       {(week?.wechatPassRate==null||week?.arrivalCustomers==null)&&<Alert type="warning" showIcon message="微信通过与到院数据暂待确认" description="所选期间微信或到院指标暂不可用；数据缺失时显示 —，不以 0 替代。"/>}
       {weekly?.warning&&<Typography.Text type="warning">{weekly.warning}</Typography.Text>}
 

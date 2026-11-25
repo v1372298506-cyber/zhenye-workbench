@@ -1,0 +1,9 @@
+/* Keep smaller desktops readable; wide screens show all seven metrics in a row. */
+@media(min-width:1200px){
+  .weekly-back-metric-row{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:12px;margin-inline:0!important}
+  .weekly-back-metric-row>.ant-col{width:auto;min-width:0;max-width:none;padding-inline:0!important}
+  .weekly-back-metric-row .weekly-metric{padding-inline:12px}
+  .weekly-back-metric-row .weekly-metric b{font-size:19px;white-space:nowrap}
+  .weekly-back-metric-row .weekly-metric small{font-size:11px}
+}
+@media(min-width:1440px){.weekly-back-metric-row{grid-template-columns:repeat(7,minmax(0,1fr))}}
