@@ -21,6 +21,16 @@ it.each([
 });
 
 describe('CRM gateway adapter', () => {
+  it('accepts the documented count-only project shape without inventing a tenant',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_URL','http://fixture.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');
+    const projects=[{tenant_id:null,project_id:'1',name:'项目',dispatch_customers:2}];
+    const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({metric_source:'OPEN_PLATFORM_QUERY',dispatch_projects:projects})});vi.stubGlobal('fetch',fetchMock);
+    const client=new CrmGatewayClient();
+    expect(await client.dispatchProjectCounts({startDate:'2026-11-01',endDate:'2026-11-24',brand:'ZHENYAN'})).toEqual(projects);
+    projects[0].dispatch_customers=null as any;
+    await expect(client.dispatchProjectCounts({startDate:'2026-11-01',endDate:'2026-11-24',brand:'ZHENYAN'})).rejects.toThrow('INVALID_RESPONSE');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
   it('explains provider rate-limit cooldown without implying empty CRM data',()=>{
     expect(syncWarning('OPEN_PLATFORM_RATE_LIMITED')).toContain('冷却时间');
     expect(syncWarning('OPEN_PLATFORM_RATE_LIMITED')).toContain('不用 0 代替');

@@ -10,11 +10,6 @@ class CountsProvider(AnalyticsProvider):
         response=super().request(method,path,payload)
         if path.endswith('/catalog'):response['dimensions']=[{'id':'dispatch_project','supported_groups':['channel_current']}]
         return response
-    def response(self,body):
-        result=super().response(body)
-        if body.get('dimensions')==['dispatch_project']:
-            for row in result['rows']:row['dimensions']['dispatch_project']['tenant_id']='1'
-        return result
 
 class ProjectCountsTest(unittest.TestCase):
     def test_counts_only_reuses_the_sales_project_dimension_without_deals_or_detail_scans(self):
@@ -28,6 +23,18 @@ class ProjectCountsTest(unittest.TestCase):
         self.assertEqual(queries[0]['dimensions'],['dispatch_project'])
         self.assertEqual(queries[0]['filters']['channel_ids'],['10'])
         self.assertFalse(any('/customers/' in path or '/dispatches/' in path or '/deals/' in path for _,path,_ in provider.calls))
+        self.assertTrue(all(r['tenant_id'] is None for r in value['dispatch_projects']))
+    def test_count_only_preserves_an_explicit_tenant_but_rejects_a_malformed_one(self):
+        for tenant in ('1',None,1):
+            provider=CountsProvider()
+            def alter(response,body):
+                if body.get('dimensions')==['dispatch_project']:
+                    for row in response['rows']:row['dimensions']['dispatch_project']['tenant_id']=tenant
+                return response
+            provider.transform=alter;reader=SearchQueries(provider,analytics_enabled=True)
+            if tenant=='1':self.assertTrue(all(r['tenant_id']=='1' for r in reader.dispatch_project_counts('2026-10-13','2026-10-13','ZHENYAN',['1'])['dispatch_projects']))
+            else:
+                with self.assertRaises(OpenPlatformError):reader.dispatch_project_counts('2026-10-13','2026-10-13','ZHENYAN',['1'])
     def test_missing_capability_or_source_failure_never_starts_a_legacy_scan(self):
         for status in (None,403,503):
             provider=AnalyticsProvider() if status is None else CountsProvider()

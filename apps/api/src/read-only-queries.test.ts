@@ -147,6 +147,12 @@ describe('weekly dispatch top-five scope and ranking',()=>{
   expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledWith({brand:'ZHENYAN',bindingRequired:true,startDate:'2026-10-20',endDate:'2026-10-26',crmEmployeeIds:['123']});
   expect((api as any).crm.salesAnalysis).not.toHaveBeenCalled();
  });
+ it('ranks the count-only legacy shape without a tenant and preserves stable row identity',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[2,1].map(id=>({tenant_id:null,project_id:String(id),name:'同名项目',dispatch_customers:3})));
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator') as any;
+  expect(result.syncStatus).toBe('SUCCESS');
+  expect(result.projects.map((row:any)=>row.id)).toEqual(['null:1','null:2']);
+ });
  it('enforces personal, team and brand scope for the added section',async()=>{
   const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[]);
   expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','other-user')).toEqual({error:'OUTSIDE_SCOPE'});

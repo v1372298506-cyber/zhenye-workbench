@@ -105,13 +105,18 @@ def projects(analytics, body, count, deadline, counts_only=False):
         for row in page:
             row_window(row,requested,meta.get('effective_period'))
             obj=row.get('dimensions',{}).get(dimension)
-            if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool or not isinstance(obj.get('tenant_id'),str):raise invalid()
-            identity=(obj['tenant_id'],obj.get('project_id'),obj['unmarked'])
+            if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool:raise invalid()
+            # Count-only dispatch_project keeps the original response shape:
+            # the documented legacy query omits tenant_id. Never invent one
+            # or relax the tenant requirement for S02 cohort/deal queries.
+            legacy_counts=counts_only and dimension=='dispatch_project' and 'tenant_id' not in obj
+            if not legacy_counts and not isinstance(obj.get('tenant_id'),str):raise invalid()
+            identity=(obj.get('tenant_id'),obj.get('project_id'),obj['unmarked'])
             if identity in seen:raise invalid()
             seen.add(identity)
             name='未标记项目' if obj['unmarked'] else obj.get('project_name')
             if not isinstance(name,str) or not name.strip():raise invalid()
-            result={'name':name,'project_id':obj.get('project_id'),'tenant_id':obj['tenant_id']}
+            result={'name':name,'project_id':obj.get('project_id'),'tenant_id':obj.get('tenant_id')}
             fields=row.get('metrics',{})
             if dimension=='dispatch_project':
                 if counts_only:
