@@ -8,7 +8,7 @@ export type Department = {id:string;name:string;brand:Team['brand'];headMemberId
 export type WorkApp = { id:string; name:string; description:string; icon:string; url:string; openMode:'EMBED'|'NEW_TAB'; roles:Role[]; teamIds:string[]; sort:number; enabled:boolean };
 export type Goal = { id:string; month:string; scope:'TEAM'|'USER'; userId:string|null; teamId:string|null; metricCode:string; target:number };
 export type Metric = { id:string; code:string; name:string; unit:string };
-export type Summary = { month:string; source:'CRM_GATEWAY'|'CRM_MOCK'; syncStatus:'SUCCESS'|'STALE'|'MOCK'; syncedAt:string; cacheValidUntil?:string; cacheTtlSeconds?:number; metricSource?:'OA_CHANNEL_SUMMARY'|'WORKBENCH_DERIVED'|'OPEN_PLATFORM_QUERY'; dataAsOf?:string; values:Record<string,number>; warning?:string };
+export type Summary = { month:string; source:'CRM_GATEWAY'|'CRM_MOCK'; syncStatus:'SUCCESS'|'STALE'|'MOCK'; syncedAt:string; cacheValidUntil?:string; cacheTtlSeconds?:number; metricSource?:'OA_CHANNEL_SUMMARY'|'WORKBENCH_DERIVED'|'OPEN_PLATFORM_QUERY'; dataAsOf?:string; values:Record<string,number>; warning?:string; funnelWarning?:string };
 
 /* 成交预估模块在生产环境已存在；这些共享类型必须与模块一并保留，
  * 不能因为 CRM 同步字段扩展而被覆盖丢失。 */

@@ -33,7 +33,7 @@ it('member selection refreshes week and month for that person and passes identic
 it('date changes are shared with weekly and sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('2026-10-01~2026-10-17');});
 it('discard stale weekly results when changing member',async()=>{const old=deferred<unknown>();vi.mocked(api).mockImplementation(path=>path.includes('section=week')&&!path.includes('userId=')?old.promise as any:Promise.resolve(fallback(path)) as any);await render();await act(async()=>state.memberChange('member-a'));old.resolve({...week,week:{...week.week,gmv:99999}});await flush();expect(container.textContent).not.toContain('99,999');await act(async()=>vi.advanceTimersByTime(220));await flush();expect(container.textContent).toContain('4,200');});
 
-it('separates the requested front and back metrics and marks missing new data without fabricating zeroes',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();const sections=[...container.querySelectorAll('.weekly-metric-group')];expect(sections).toHaveLength(2);expect(sections[0].textContent).toContain('微信通过率');expect(sections[0].textContent).toContain('本期首次派单');expect(sections[1].textContent).toContain('到院人数');expect(sections[1].textContent).toContain('到院成交率');for(const name of ['微信通过率','到院人数','到院率','到院成交率']){const card=[...container.querySelectorAll('.weekly-metric')].find(element=>element.textContent?.includes(name));expect(card?.textContent).toContain('—');}expect(container.textContent).toContain('微信通过与到院数据暂待确认');});
+it('separates the requested front and back metrics and marks missing new data without fabricating zeroes',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();const sections=[...container.querySelectorAll('.weekly-metric-group')];expect(sections).toHaveLength(2);expect(sections[0].textContent).toContain('微信通过率');expect(sections[0].textContent).toContain('本期首次派单');expect(sections[1].textContent).toContain('到院人数');expect(sections[1].textContent).toContain('到院成交率');for(const name of ['微信通过率','到院人数','到院率','到院成交率']){const card=[...container.querySelectorAll('.weekly-metric')].find(element=>element.textContent?.includes(name));expect(card?.textContent).toContain('—');}expect(container.textContent).toContain('首次派单、微信通过率、到院待确认');});
 
 it('restores authorized member and dates when reopening the data center',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();await act(async()=>state.memberChange('member-a'));await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();await act(async()=>root.unmount());root=createRoot(container);vi.mocked(api).mockClear();await render();expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('userId=member-a')&&path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);});
 it('does not restore an out-of-scope member or brand from browser state',async()=>{sessionStorage.setItem('workbench:data-center:manager-a:MANAGER',JSON.stringify({brand:'ZHENYAN',teamId:'other-team',userId:'other-member',start:'2026-10-01',end:'2026-10-17'}));vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('brand=YEMEI')&&path.includes('teamId=team-a')&&!path.includes('other-member'))).toBe(true);});
@@ -137,4 +137,16 @@ it('restores member comparison without loading unrelated weekly or monthly data'
  vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('/member-comparison')?{rows:[],teams:[],updatedAt:'2026-10-19T06:00:00Z'}:fallback(path)) as any);
  await render();expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('/member-comparison'))).toBe(true);
  expect(container.textContent).toContain('成员对比');
+});
+
+
+it('shows unavailable dispatch progress without hiding confirmed deal amounts',async()=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);
+  await render();
+  const cards=[...container.querySelectorAll('.weekly-goal-card')];
+  expect(cards[0].textContent).toContain('8,400');
+  expect(cards[1].textContent).toContain('月数据 —');
+  expect(cards[1].textContent).toContain('月进度 —');
+  expect(cards[1].textContent).toContain('周进度 —');
+  expect(cards[1].textContent).not.toContain('—人');
 });

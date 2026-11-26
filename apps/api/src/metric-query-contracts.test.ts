@@ -27,7 +27,7 @@ describe('all metric response completeness contracts',()=>{
   for(const [name,body] of Object.entries(fixtures)){const route='/metrics/'+name;expect(METRIC_QUERY_CONTRACTS[route](body),route).toBe(true);expect(queryDataStatus(body,true,route),route).toBe('complete');expect(queryDataStatus({},true,route),route).toBe('partial');}
  });
  it('does not misclassify a month-only or rows-only projection as a missing week or summary',()=>{
-  expect(queryDataStatus({monthData:{syncStatus:'SUCCESS',gmv:0,validLeads:0}},true,'/metrics/weekly-report')).toBe('complete');
+  expect(queryDataStatus({monthData:{syncStatus:'SUCCESS',gmv:0,firstDispatchCustomers:0}},true,'/metrics/weekly-report')).toBe('complete');
   expect(queryDataStatus({rows:[]},true,'/metrics/data-center')).toBe('complete');
   expect(queryDataStatus({syncStatus:'SUCCESS',memberCount:0,sampleCount:0,dispatchCustomerValue:null,warning:'zero denominator'},true,'/metrics/historical-dispatch-value')).toBe('complete');
  });
@@ -55,4 +55,12 @@ it('recognizes complete deal breakdowns in both scopes and keeps unknown amounts
   expect(queryDataStatus({section:'deal-breakdown',values:[{memberId:'member',...amounts}]},true,route)).toBe('complete');
   expect(queryDataStatus({section:'deal-breakdown',groupBy:'team',values:[{teamId:'team',...amounts}]},true,route)).toBe('complete');
   expect(queryDataStatus({section:'deal-breakdown',values:[{memberId:'member',sameMonthFiledGmv:null,otherMonthFiledGmv:null}]},true,route)).toBe('partial');
+});
+
+
+it('counts a usable data center summary with unavailable optional metrics as partial',()=>{
+  const funnelWarning='开放平台暂不可用';
+  expect(queryDataStatus({summary:{...summary,funnelWarning}},true,'/metrics/data-center')).toBe('partial');
+  expect(queryDataStatus({...fixtures['weekly-report'] as object,funnelWarning},true,'/metrics/weekly-report')).toBe('partial');
+  expect(queryDataStatus({monthData:{gmv:100,firstDispatchCustomers:null}},true,'/metrics/weekly-report')).toBe('partial');
 });

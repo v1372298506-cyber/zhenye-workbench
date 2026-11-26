@@ -44,6 +44,22 @@ describe('CRM gateway adapter', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);expect(fetchMock.mock.calls[0][1].headers['x-workbench-query-priority']).toBe('reference');
     expect(result.values).toEqual({});expect(result.syncStatus).toBe('STALE');expect(result.warning).toContain('排队等待超时');
   });
+  it('keeps the core summary usable when the provider returns a partial metrics warning',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');
+    vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');
+    vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,json:async()=>({rows:[{
+      total_customers:12,valid_customers:9,dispatch_customers:5,deal_customers:1,deal_amount:3000,
+      first_dispatch_customers:null,funnel_warning:'附加指标暂不可用：OPEN_PLATFORM_DATA_UNAVAILABLE',
+    }]})}));
+    const result=await new CrmGatewayClient().summary({date:'2026-11-25',brand:'ALL'});
+    expect(result.syncStatus).toBe('SUCCESS');
+    expect(result.warning).toBeUndefined();
+    expect(result.funnelWarning).toContain('数据源暂时不可用');
+    expect(result.values.gmv).toBe(3000);
+    expect(result.values.first_dispatch_customers).toBeUndefined();
+  });
   it('uses only whitelisted semantic measures', () => {
     expect(buildGatewayQuery({ month:'2026-08', crmEmployeeIds:['1836329200961851392'] })).toEqual({
       version:'1.0', dimensions:[],
