@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
-import { CrmGatewayClient, directCrmQueries, type GatewayScope } from './crm-gateway';
+import { CrmGatewayClient, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
 import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} from './crm-read-plan';
@@ -1693,12 +1693,25 @@ export class ApiController {
       key:member.id+':rolling',scope:{...scopesFor(member),startDate:rollingStart,endDate:date},
     })):[];
     const tasks=[...historyTasks,...rollingTasks];
+    const scopes=tasks.map(task=>task.scope);
+    const readFacts=async()=>{
+      if(!scopes.length)return [];
+      if(!includeRolling)return this.crm.facts('dispatch_goal',scopes,1);
+      // The gateway admits one background request at a time. Send the next
+      // batch only after the current batch returns so it cannot time out in line.
+      const results:MetricSummary[]=[];
+      const batchSize=100;
+      for(let offset=0;offset<scopes.length;offset+=batchSize){
+        results.push(...await this.crm.facts('dispatch_goal',scopes.slice(offset,offset+batchSize),1));
+      }
+      return results;
+    };
     const teamIds=new Set(members.map(member=>member.teamId));
     const [vacations,results]=await Promise.all([
       members.length?store.memberVacations({
         teamId:teamIds.size===1?members[0].teamId??undefined:undefined,startDate:historyDates.at(-1),endDate:date,
       }):[],
-      tasks.length?this.crm.facts('dispatch_goal',tasks.map(task=>task.scope),1):[],
+      readFacts(),
     ]);
     const summaries=new Map(tasks.map((task,index)=>[task.key,results[index]]));
     const rows=members.map(member=>{
@@ -1752,7 +1765,7 @@ export class ApiController {
     return value;
   }
 
-  async refreshDispatchWarnings(){
+  async refreshDispatchWarnings(retryRecent=false){
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!directCrmQueries())return;
     const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hourCycle:'h23'}).format(new Date());
     if(Number(hour)<8)return;
@@ -1762,7 +1775,7 @@ export class ApiController {
       const existing=new Map((await store.dispatchWarningDays(sourceDate,store.teams.map(team=>team.id))).map(day=>[day.teamId,day]));
       const due=store.teams.filter(team=>{
         const day=existing.get(team.id);
-        return !day||day.retryable&&Date.now()-day.checkedAt.getTime()>=60*60_000;
+        return !day||day.retryable&&(retryRecent||Date.now()-day.checkedAt.getTime()>=60*60_000);
       });
       for(const brand of ['ZHENYAN','YEMEI']){
         const targetTeams=due.filter(team=>(team.brand??'ZHENYAN')===brand);
@@ -1985,11 +1998,11 @@ async function bootstrap() {
   app.useGlobalFilters(new QueryExceptionFilter());
   await app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0');
   const controller=app.get(ApiController);
-  const inspect=async()=>{
+  const inspect=async(retryRecent=false)=>{
     await controller.runAutomaticInspection().catch(error=>console.error('Automatic management inspection failed',error));
-    await controller.refreshDispatchWarnings().catch(()=>console.error('Daily dispatch warning check could not complete'));
+    await controller.refreshDispatchWarnings(retryRecent).catch(()=>console.error('Daily dispatch warning check could not complete'));
   };
-  void inspect();
+  void inspect(true);
   setInterval(()=>void inspect(),30*60_000).unref();
 }
 if(require.main===module)void bootstrap().catch(async (error) => {

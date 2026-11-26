@@ -203,6 +203,37 @@ describe('dispatch warning reports and inbox',()=>{
   const count=read.mock.calls.length;
   await api.refreshDispatchWarnings();
   expect(read).toHaveBeenCalledTimes(count);
+  await api.refreshDispatchWarnings(true);
+  expect(read).toHaveBeenCalledTimes(count+1);
+  expect(read.mock.calls.at(-1)[1].every((scope:any)=>scope.brand==='ZHENYAN'&&
+   !scope.crmEmployeeIds.includes('460'))).toBe(true);
+ });
+
+ it('sends large background warning queries in sequential batches and preserves result order',async()=>{
+  const {api,read}=prepare();
+  state.store.members.push(...Array.from({length:25},(_,index)=>operator('extra-'+index,'team',String(500+index))));
+  const dispatch=new Map<string,number>();
+  let inFlight=0,peak=0;
+  read.mockImplementation(async(_profile:string,scopes:any[])=>{
+   peak=Math.max(peak,++inFlight);
+   await Promise.resolve();
+   const results=scopes.map(scope=>{
+    const id=scope.crmEmployeeIds[0],rolling=!!scope.startDate;
+    const count=rolling?(Number(id)%2?6:12):3;
+    if(rolling)dispatch.set(id,count);
+    return {...summary,values:{first_dispatch_customers:count}};
+   });
+   inFlight--;
+   return results;
+  });
+  await api.refreshDispatchWarnings();
+  expect(peak).toBe(1);
+  expect(read.mock.calls.some(([,scopes]:any)=>scopes.length===100)).toBe(true);
+  expect(read.mock.calls.every(([,scopes]:any)=>scopes.length<=100)).toBe(true);
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report.pendingMembers).toBe(0);
+  expect(report.rows.filter((row:any)=>row.memberId.startsWith('extra-')).map((row:any)=>row.memberId).sort())
+   .toEqual(Array.from({length:25},(_,index)=>index).filter(index=>dispatch.get(String(500+index))===6).map(index=>'extra-'+index).sort());
  });
 
  it('restricts lists by assignment and only pushes inbox notices to managers and same-brand admins',async()=>{
