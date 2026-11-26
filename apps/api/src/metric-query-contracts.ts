@@ -17,7 +17,7 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/personal-dashboard':body=>record(body)&&typeof body.syncStatus==='string',
  '/metrics/personal-benchmarks':body=>record(body)&&record(body.benchmark)&&'customerAverage' in body.benchmark,
  '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary):Array.isArray(body.rows)),
- '/metrics/member-comparison':body=>record(body)&&(body.section==='history'?array(body.values,history):body.section==='projects'?array(body.values,row=>record(row)&&typeof row.memberId==='string'&&(row.status==='SUCCESS'?projects(row.projects):['UNBOUND','UNAVAILABLE'].includes(row.status)&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),
+ '/metrics/member-comparison':body=>record(body)&&(body.section==='history'?array(body.values,history):body.section==='projects'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'&&(row.status==='SUCCESS'?projects(row.projects):['UNBOUND','UNAVAILABLE'].includes(row.status)&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv']):fields(body.monthData,['gmv','validLeads'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
  '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),

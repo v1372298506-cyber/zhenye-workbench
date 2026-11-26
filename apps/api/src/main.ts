@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
-import { CrmGatewayClient, directCrmQueries } from './crm-gateway';
+import { CrmGatewayClient, directCrmQueries, type GatewayScope } from './crm-gateway';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
 import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} from './crm-read-plan';
@@ -1237,16 +1237,109 @@ export class ApiController {
     const rows=await loadRows();
     return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};
   }
-  @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='') {
+  private async comparisonProjectRanking(scope:GatewayScope) {
+    if (!scope.crmEmployeeIds?.length) return {projects:null,status:'UNBOUND' as const};
+    try {
+      return {projects:rankDispatchProjects(await this.crm.dispatchProjectCounts(scope)),status:'SUCCESS' as const};
+    } catch {
+      return {projects:null,status:'UNAVAILABLE' as const};
+    }
+  }
+
+  private async compareTeamRows(teams:StoredTeam[],startDate:string,endDate:string,section:string,requestedIds:string) {
+    let selected = teams;
+    if (section !== 'performance') {
+      if (typeof requestedIds !== 'string') return {error:'INVALID_SCOPE'};
+      const ids = new Set(requestedIds.split(',').filter(Boolean));
+      if (!ids.size || ids.size > 10) return {error:'INVALID_SCOPE'};
+      selected = teams.filter(team => ids.has(team.id));
+      if (ids.size !== selected.length) return {error:'OUTSIDE_SCOPE'};
+    }
+    const byTeam = new Map(selected.map(team => [team.id,[] as typeof store.members]));
+    for (const member of store.members) {
+      if (!member.teamId || member.role === 'SUPER_ADMIN') continue;
+      const eligible = section === 'history' ? isCurrentTeamMember(member) : memberInPeriod(member,startDate,endDate);
+      if (eligible) byTeam.get(member.teamId)?.push(member);
+    }
+    if (section === 'history') {
+      const cutoff = shiftDate(`${endDate.slice(0,7)}-01`,-1);
+      const memberValues = await withCrmPriority('reference', () => this.liveHistoricalMemberValues([...byTeam.values()].flat(),cutoff));
+      const historyByMember = new Map(memberValues.map(value => [value.memberId,value]));
+      const values = selected.map(team => ({
+        teamId:team.id,
+        ...historicalValueAverage((byTeam.get(team.id) ?? []).flatMap(member => {
+          const value = historyByMember.get(member.id);
+          return value ? [value] : [];
+        }),cutoff),
+      }));
+      return {section,groupBy:'team',endDate:cutoff,values};
+    }
+    const targets = selected.map(team => {
+      const members = byTeam.get(team.id) ?? [];
+      const crmEmployeeIds = [...new Set(members.flatMap(member => member.crmEmployeeId ? [member.crmEmployeeId] : []))];
+      const scope = {startDate,endDate,brand:brandForTeam(store.teams,team.id),crmEmployeeIds,bindingRequired:true};
+      return {team,members,scope};
+    });
+    if (section === 'projects') {
+      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(targets,async ({team,scope}) => ({
+        teamId:team.id,...await this.comparisonProjectRanking(scope),
+      }),2));
+      return {section,groupBy:'team',values};
+    }
+
+    // Each CRM scope contains one team's distinct channels, even if several
+    // employees are attached to the same channel.
+    const bound = targets.filter(({scope}) => scope.crmEmployeeIds.length > 0);
+    const summaries = bound.length ? await this.crm.summaries(bound.map(({scope}) => scope)) : [];
+    const summaryByTeam = new Map(bound.map(({team},index) => [team.id,summaries[index]]));
+    const operatorTeam = new Map(targets.flatMap(({team,members}) =>
+      members.filter(member => member.role === 'OPERATOR').map(member => [member.id,team.id] as const)));
+    const messages = new Map<string,number>();
+    for (const report of store.dailyReports) {
+      const teamId = operatorTeam.get(report.userId);
+      if (teamId && report.date >= startDate && report.date <= endDate) {
+        messages.set(teamId,(messages.get(teamId) ?? 0) + report.privateMessages);
+      }
+    }
+    const rows = targets.map(({team,members,scope}) => {
+      const summary = summaryByTeam.get(team.id);
+      const unboundOperators = members.filter(member => member.role === 'OPERATOR' && !member.crmEmployeeId).length;
+      const warning = !scope.crmEmployeeIds.length ? '团队暂无已绑定的 CRM 员工 ID' : summary?.warning;
+      return {
+        id:team.id,teamId:team.id,name:team.name,memberCount:members.length,syncStatus:summary?.syncStatus ?? 'STALE',warning,
+        ...(unboundOperators && !warning ? {coverageNote:`${unboundOperators} 名组员待绑定 CRM`} : {}),
+        ...comparisonMetrics(summary,messages.get(team.id) ?? 0),
+      };
+    });
+    return {section,groupBy:'team',startDate,endDate,teams:this.comparisonTeamDirectory(teams),rows,updatedAt:new Date().toISOString()};
+  }
+
+  private comparisonTeamDirectory(teams:StoredTeam[]) {
+    return teams.map(team => ({
+      id:team.id,name:team.name,brand:team.brand,departmentId:team.departmentId ?? null,
+      departmentName:store.departments?.find(department => department.id === team.departmentId)?.name ?? '未分配部门',
+    }));
+  }
+
+  @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='',@Query('groupBy') groupBy='member',@Query('teamIds') requestedTeamIds='') {
     // Use the authenticated account, not its temporary entered-team context.
     // The comparison permission is checked against its actual managed departments.
     const actor=accountUser(id);
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
     if(!['performance','history','projects'].includes(section))return {error:'INVALID_SECTION'};
-    const visible=comparisonTeams(actor,store.teams,store.departments??[]);
-    if(brand!=='ALL'&&!visible.some(team=>(team.brand??'ZHENYAN')===brand))return {error:'OUTSIDE_SCOPE'};
+    if (!['member','team'].includes(groupBy)) return {error:'INVALID_SCOPE'};
+    const departments = store.departments ?? [];
+    const leadDepartments = departments.filter(department => leadsDepartment(actor,department,store.teams));
+    const admin = isAdmin(actor);
+    if (groupBy === 'team' && !admin && !leadDepartments.length) return {error:'FORBIDDEN'};
+    const visible = groupBy === 'team' && !admin
+      ? store.teams.filter(team => leadDepartments.some(department => department.id === team.departmentId && department.brand === team.brand))
+      : comparisonTeams(actor,store.teams,departments);
+    if (brand !== 'ALL' && !visible.some(team => (team.brand ?? 'ZHENYAN') === brand)
+      && !(groupBy === 'team' && !admin && leadDepartments.some(department => department.brand === brand))) return {error:'OUTSIDE_SCOPE'};
     const teams=visible.filter(team=>brand==='ALL'||(team.brand??'ZHENYAN')===brand),teamIds=new Set(teams.map(team=>team.id));
+    if (groupBy === 'team') return this.compareTeamRows(teams,startDate,endDate,section,requestedTeamIds);
     const departmentLead=managedDepartmentTeams(actor,store.departments??[],store.teams).length>0;
     const members=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||departmentLead||member.id===actor.id));
     if (section !== 'performance') {
@@ -1260,19 +1353,13 @@ export class ApiController {
         const values = await withCrmPriority('reference', () => this.liveHistoricalMemberValues(selected,cutoff));
         return {section,endDate:cutoff,values};
       }
-      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(selected,async member => {
-        const memberId = member.id;
-        if (!member.crmEmployeeId) return {memberId,projects:null,status:'UNBOUND' as const};
-        try {
-          const rows = await this.crm.dispatchProjectCounts({
-            startDate,endDate,brand:brandForMember(store.teams,member),
-            crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true,
-          });
-          return {memberId,projects:rankDispatchProjects(rows),status:'SUCCESS' as const};
-        } catch {
-          return {memberId,projects:null,status:'UNAVAILABLE' as const};
-        }
-      },2));
+      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(selected,async member => ({
+        memberId:member.id,
+        ...await this.comparisonProjectRanking({
+          startDate,endDate,brand:brandForMember(store.teams,member),
+          crmEmployeeIds:member.crmEmployeeId ? [member.crmEmployeeId] : [],bindingRequired:true,
+        }),
+      }),2));
       return {section,values};
     }
     const bound=members.filter(member=>member.crmEmployeeId);
@@ -1282,7 +1369,7 @@ export class ApiController {
     const byId=new Map(bound.map((member,index)=>[member.id,facts[index]]));
     const messages=new Map<string,number>();
     for(const report of store.dailyReports)if(report.date>=startDate&&report.date<=endDate)messages.set(report.userId,(messages.get(report.userId)??0)+report.privateMessages);
-    return {section,startDate,endDate,teams:teams.map(team=>({id:team.id,name:team.name,departmentId:team.departmentId??null,departmentName:store.departments?.find(department=>department.id===team.departmentId)?.name??'未分配部门'})),rows:members.map(member=>{
+    return {section,startDate,endDate,teams:this.comparisonTeamDirectory(teams),rows:members.map(member=>{
       const summary=byId.get(member.id),team=teams.find(team=>team.id===member.teamId);
       return {id:member.id,name:member.name,username:member.username,role:member.role,teamId:team!.id,joinedAt:beijingMemberDate(member.joinedAt),syncStatus:summary?.syncStatus??'STALE',warning:!member.crmEmployeeId?'待绑定 CRM 员工 ID':summary?.warning,...comparisonMetrics(summary,messages.get(member.id)??0)};
     }),updatedAt:new Date().toISOString()};

@@ -1,15 +1,16 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from '../../api';
 
-export function useComparisonDetails<T extends {memberId:string}>(
+export function useComparisonDetails<T extends {memberId?:string;teamId?:string}>(
   section: 'history' | 'projects',
   query: string,
   ids: string,
   active: boolean,
   refresh: number,
+  groupBy: 'member' | 'team',
   isValid: (value:T) => boolean,
 ) {
-  const scope = JSON.stringify([query,refresh]);
+  const scope = JSON.stringify([query,refresh,groupBy]);
   const [results,setResults] = useState<{scope:string; values:Record<string,T>}>();
   const [pending,setPending] = useState('');
   const [failure,setFailure] = useState('');
@@ -32,12 +33,12 @@ export function useComparisonDetails<T extends {memberId:string}>(
       try {
         const params = new URLSearchParams(query);
         params.set('section',section);
-        params.set('memberIds',missing.join(','));
+        params.set(groupBy === 'team' ? 'teamIds' : 'memberIds',missing.join(','));
         const data = await api<{values:T[]}>(`/metrics/member-comparison?${params}`,{signal:controller.signal});
         if (controller.signal.aborted) return;
         if (!Array.isArray(data.values) || data.values.length !== missing.length
           || data.values.some(value => !value || !isValid(value))) throw Error('invalid comparison details');
-        const byId = new Map(data.values.map(value => [value.memberId,value]));
+        const byId = new Map(data.values.map(value => [groupBy === 'team' ? value.teamId : value.memberId,value]));
         if (missing.some(id => !byId.has(id))) throw Error('invalid member set');
         setResults(previous => ({
           scope,
@@ -54,7 +55,7 @@ export function useComparisonDetails<T extends {memberId:string}>(
       window.clearTimeout(timer);
       controller.abort();
     };
-  },[active,section,scope,query,ids,request,isValid]);
+  },[active,section,scope,query,ids,request,groupBy,isValid]);
 
   return {
     values:results?.scope === scope ? results.values : undefined,

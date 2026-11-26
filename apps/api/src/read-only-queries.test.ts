@@ -220,6 +220,57 @@ describe('member comparison batches and organization access',()=>{
   const scopes=(api as any).crm.summaries.mock.calls[0][0];expect(scopes.every((scope:any)=>scope.bindingRequired&&scope.crmEmployeeIds.length===1&&scope.startDate==='2026-10-20'&&scope.endDate==='2026-10-26')).toBe(true);
   expect((api as any).crm.facts).not.toHaveBeenCalled();expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
  });
+ it.each([
+  ['head',['team','team-2']],
+  ['brand-admin',['team','team-2','team-3']],
+  ['admin',['team','team-2','team-3','team-y']],
+ ])('allows %s to compare only the teams they manage',async(id,expected)=>{
+  const api=setup();
+  const result=await api.memberComparison(id,'ALL','2026-10-20','2026-10-26','performance','','team') as any;
+  expect(result.rows.map((row:any)=>row.id)).toEqual(expected);
+  expect(result.teams.map((row:any)=>row.id)).toEqual(expected);
+  expect((api as any).crm.summaries.mock.calls[0][0]).toHaveLength(expected.length);
+ });
+ it('rejects basic roles and team details outside the actor’s department or brand',async()=>{
+  const api=setup();
+  const ranking=vi.fn();
+  (api as any).crm.dispatchProjectCounts=ranking;
+  expect(await api.memberComparison('operator','ALL','2026-10-20','2026-10-26','performance','','team')).toEqual({error:'FORBIDDEN'});
+  expect(await api.memberComparison('manager','ALL','2026-10-20','2026-10-26','performance','','team')).toEqual({error:'FORBIDDEN'});
+  expect(await api.memberComparison('head','ALL','2026-10-20','2026-10-26','projects','','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('brand-admin','ALL','2026-10-20','2026-10-26','history','','team','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+  expect(ranking).not.toHaveBeenCalled();
+ });
+ it('uses one CRM scope per team with deduplicated bindings for metrics and TOP5',async()=>{
+  state.store.members.push(
+    {id:'duplicate-binding',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'123',joinedAt:'2026-01-01T00:00:00+08:00'},
+    {id:'another-binding',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'654',joinedAt:'2026-01-01T00:00:00+08:00'},
+  );
+  const api=setup();
+  const ranking=vi.fn(async()=>[{tenant_id:null,project_id:'1',name:'再生',dispatch_customers:20}]);
+  (api as any).crm.dispatchProjectCounts=ranking;
+  const result=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','performance','','team') as any;
+  const scope={brand:'ZHENYAN',startDate:'2026-10-20',endDate:'2026-10-26',bindingRequired:true,crmEmployeeIds:['123','654']};
+  expect((api as any).crm.summaries.mock.calls[0][0]).toEqual([scope,{...scope,crmEmployeeIds:['222']}]);
+  expect(result.rows[0]).toMatchObject({id:'team',firstDispatchCustomers:3,dispatchRate:150,periodDispatchValue:30});
+  const projects=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','projects','','team','team') as any;
+  expect(ranking).toHaveBeenCalledExactlyOnceWith(scope);
+  expect(projects.values).toMatchObject([{teamId:'team',status:'SUCCESS',projects:[{name:'再生',dispatchCustomers:20,share:100}]}]);
+ });
+ it('returns the existing historical mean per team from one authorized member batch',async()=>{
+  state.store.members.push({id:'a-team-operator',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'654',joinedAt:'2026-01-01T00:00:00+08:00'});
+  const api=setup();
+  (api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(scope=>({...summary,values:
+   scope.crmEmployeeIds.includes('123')?{dispatch_customers:2,gmv:40}:scope.crmEmployeeIds.includes('654')?{dispatch_customers:8,gmv:480}:{dispatch_customers:4,gmv:100},
+  })));
+  const result=await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','','team','team,team-2') as any;
+  expect(result.endDate).toBe('2026-09-30');
+  expect(result.values).toMatchObject([{teamId:'team',dispatchCustomerValue:40,sampleCount:2},{teamId:'team-2',dispatchCustomerValue:25,sampleCount:1}]);
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);
+  expect((api as any).crm.historicalValueSummaries.mock.calls[0][0]).toHaveLength(3);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
  it('keeps unbound data unknown, does not cap rates, and reuses the weekly order denominator',async()=>{
   const result=await setup().memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26') as any;
   expect(result.rows.find((row:any)=>row.id==='manager')).toMatchObject({totalCustomers:null,firstDispatchCustomers:null,warning:'待绑定 CRM 员工 ID'});

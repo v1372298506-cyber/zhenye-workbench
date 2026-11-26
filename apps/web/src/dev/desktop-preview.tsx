@@ -47,6 +47,7 @@ export function installDesktopPreview(){
     }
   }
   const user:User=role==='OPERATOR'?members[1]:role==='MANAGER'?members[0]:{...base,id:'demo-admin',name:role==='SUPER_ADMIN'?'示例超级管理员':'示例管理员',username:'demo-admin',crmEmployeeId:null,teamId:null,role};
+  if(departments.some(department=>department.headMemberId===user.id))user.departmentLead=true;
   if(scenario==='limited')user.permissions=['HOME_PERSONAL_DIMENSIONS','HOME_PERSONAL','HOME_REPORTS'];
   const allowedTeams=role==='SUPER_ADMIN'?teams:role==='YEMEI_ADMIN'?teams.filter(team=>team.brand==='YEMEI'):
     role==='ZHENYAN_ADMIN'?teams.filter(team=>team.brand==='ZHENYAN'):[teams[0]];
@@ -117,6 +118,37 @@ export function installDesktopPreview(){
     else if(path==='/management-alert-rules')payload=[];
     else if(path==='/management-follow-ups/manager-ranking')payload={rows:[]};
     else if(path==='/notifications')payload={items:[{id:'demo-notification-1',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:true,title:'成员跟进需要处理',detail:'示例成员的账号改善目标即将到期，请查看约定动作。',status:'YELLOW',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'},{id:'demo-notification-2',kind:'FOLLOW_UP_SUBMISSION',createdAt:now,pending:true,title:'执行结果待验收',detail:'成员已提交行动结果，请查看任务。',status:'YELLOW',actionPath:'/tasks'},{id:'demo-notification-3',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:false,title:'一项管理跟进已闭环',detail:'成员达到约定目标，跟进已完成。',status:'GREEN',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'}]};
+    else if(path==='/metrics/member-comparison' && q.get('groupBy')==='team'){
+      const isAdmin=role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
+      const managedTeams=teams.filter(team=>departments.some(department=>department.id===team.departmentId&&department.headMemberId===user.id));
+      const compareTeams=(isAdmin?allowedTeams:managedTeams).filter(team=>!q.get('brand')||q.get('brand')==='ALL'||q.get('brand')===team.brand);
+      const section=q.get('section')??'performance';
+      const requested=new Set((q.get('teamIds')??'').split(','));
+      const selected=compareTeams.filter(team=>requested.has(team.id));
+      if(!isAdmin&&!managedTeams.length)payload={error:'FORBIDDEN'};
+      else if(section==='history')payload={section,groupBy:'team',values:selected.map(team=>({
+        teamId:team.id,startDate:'2026-07-01',endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),
+        syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+teams.indexOf(team)*137,
+      }))};
+      else if(section==='projects')payload={section,groupBy:'team',values:selected.map(team=>{
+        const counts=[36+teams.indexOf(team),25,16,12,8,5];
+        const total=counts.reduce((sum,count)=>sum+count,0);
+        return {teamId:team.id,status:'SUCCESS',projects:counts.slice(0,5).map((count,index)=>({
+          id:String(index),name:['眼综合','超声提升','再生','玻尿酸','吸脂'][index],
+          dispatchCustomers:count,share:Math.round(count/total*10_000)/100,
+        }))};
+      })};
+      else payload={section,groupBy:'team',updatedAt:now,teams:compareTeams.map(team=>({
+        ...team,departmentName:departments.find(department=>department.id===team.departmentId)?.name??'未分配部门',
+      })),rows:compareTeams.map(team=>{
+        const index=teams.indexOf(team);
+        return {id:team.id,teamId:team.id,name:team.name,memberCount:members.filter(member=>member.teamId===team.id&&member.active).length,
+          syncStatus:'SUCCESS',totalCustomers:232-index*9,acquisitionRate:11.2,validLeads:205-index*9,validRate:88.36,
+          firstDispatchCustomers:140-index*8,dispatchRate:60.34,wechatPassRate:91.56,arrivalCustomers:25-index,
+          arrivalRate:17.86,arrivalDealRate:48.8,gmv:156000-index*9800,dealCustomers:12,averageOrderValue:13000,
+          periodDispatchValue:1065-index*32};
+      })};
+    }
     else if(path==='/metrics/member-comparison'){
       const comparisonMembers=allowedMembers.filter(member=>!q.get('brand')||q.get('brand')==='ALL'||teams.find(team=>team.id===member.teamId)?.brand===q.get('brand'));
       if(q.get('section')==='history')payload={section:'history',values:comparisonMembers.filter(member=>(q.get('memberIds')??'').split(',').includes(member.id)).map((member,i)=>({memberId:member.id,startDate:member.joinedAt.slice(0,10),endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+i*137}))};

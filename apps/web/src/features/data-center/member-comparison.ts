@@ -1,18 +1,20 @@
 export type ComparisonRow = {
   id: string;
   name: string;
-  username: string;
-  role: string;
+  username?: string;
+  role?: string;
   teamId: string;
-  joinedAt: string | null;
+  joinedAt?: string | null;
   syncStatus: string;
   warning?: string;
+  memberCount?: number;
+  coverageNote?: string;
   [key: string]: string | number | null | undefined;
 };
 
 export type ComparisonData = {
   rows: ComparisonRow[];
-  teams: Array<{id: string; name: string; departmentId: string | null; departmentName: string}>;
+  teams: Array<{id: string; name: string; departmentId: string | null; departmentName: string; brand?: string}>;
   updatedAt: string;
 };
 

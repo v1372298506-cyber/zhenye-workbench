@@ -5,7 +5,7 @@ import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {MemberComparison} from './MemberComparison';
 import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn()}));
-vi.mock('antd',()=>({Alert:({message,action}:any)=><div>{message}{action}</div>,Button:({children,onClick,disabled,loading}:any)=><button onClick={onClick} disabled={disabled||loading}>{children}</button>}));
+vi.mock('antd',()=>({Alert:({message,action}:any)=><div>{message}{action}</div>,Select:({value,options,onChange}:any)=><select multiple aria-label="选择对比团队" value={value} onChange={event=>onChange(Array.from(event.currentTarget.selectedOptions,option=>option.value))}>{options.map((item:any)=><option key={item.value} value={item.value}>{item.label}</option>)}</select>,Button:({children,onClick,disabled,loading}:any)=><button onClick={onClick} disabled={disabled||loading}>{children}</button>}));
 const data={teams:[{id:'t1',name:'甲组',departmentId:'d1',departmentName:'一部'},{id:'t2',name:'乙组',departmentId:'d2',departmentName:'二部'}],updatedAt:'2026-11-25T10:00:00Z',rows:Array.from({length:13},(_,i)=>({id:'m'+i,name:'成员'+i,username:'member'+i,role:'OPERATOR',teamId:i<10?'t1':'t2',syncStatus:'SUCCESS',firstDispatchCustomers:20-i,totalCustomers:30-i,gmv:1000+i,periodDispatchValue:100+i}))};
 let root:Root,container:HTMLDivElement;
 const detailQuery = (path:string) => new URL(path,'http://localhost').searchParams;
@@ -26,7 +26,7 @@ beforeEach(()=>{
  vi.mocked(api).mockImplementation(path=>Promise.resolve(fixture(path)) as any);
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();});
-const render=async(active=true,startDate='2026-11-16')=>{await act(async()=>root.render(<MemberComparison brand="ZHENYAN" startDate={startDate} endDate="2026-11-22" active={active}/>));await act(async()=>vi.advanceTimersByTime(220));await act(async()=>{for(let i=0;i<8;i++)await Promise.resolve();});};
+const render=async(active=true,startDate='2026-11-16',canCompareTeams=false)=>{await act(async()=>root.render(<MemberComparison brand="ZHENYAN" startDate={startDate} endDate="2026-11-22" active={active} canCompareTeams={canCompareTeams}/>));await act(async()=>vi.advanceTimersByTime(220));await act(async()=>{for(let i=0;i<8;i++)await Promise.resolve();});};
 const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent===label)!.click());
 const loadDetails = () => act(async () => vi.advanceTimersByTime(220));
 const detailCalls = (section:string) => vi.mocked(api).mock.calls.map(([path])=>path).filter(path=>detailQuery(path).get('section')===section);
@@ -95,4 +95,33 @@ it('retries only a failed member’s projects and leaves successful rows visible
 
 it('discards an older date response instead of showing it under new dates',async()=>{
  let complete!:(value:unknown)=>void;vi.mocked(api).mockImplementationOnce(()=>new Promise(resolve=>{complete=resolve;}) as any);await render();const oldSignal=vi.mocked(api).mock.calls[0][1]?.signal;await render(true,'2026-11-17');expect(oldSignal?.aborted).toBe(true);await act(async()=>complete({...data,rows:[{...data.rows[0],name:'旧日期不该出现'}]}));expect(container.textContent).not.toContain('旧日期不该出现');expect(container.textContent).toContain('成员0');
+});
+
+
+it('offers a team comparison for permitted viewers and sends lazy details by team ID',async()=>{
+ vi.mocked(api).mockImplementation(path=>{
+  const query=detailQuery(path);
+  if(query.get('groupBy')!=='team')return Promise.resolve(fixture(path)) as any;
+  const teamIds=query.get('teamIds')?.split(',')??[];
+  if(query.get('section')==='history')return Promise.resolve({values:teamIds.map(teamId=>({teamId,dispatchCustomerValue:250}))}) as any;
+  if(query.get('section')==='projects')return Promise.resolve({values:teamIds.map(teamId=>({teamId,status:'SUCCESS',projects:[{id:'regen',name:'再生',dispatchCustomers:4,share:40}]}))}) as any;
+  return Promise.resolve({...data,rows:data.teams.map(team=>({id:team.id,teamId:team.id,name:team.name,memberCount:5,syncStatus:'SUCCESS',firstDispatchCustomers:12}))}) as any;
+ });
+ await render(true,'2026-11-16',true);
+ expect(container.querySelector('table')?.getAttribute('aria-label')).toBe('成员全部经营指标');
+ await click('按团队');
+ await loadDetails();
+ expect(container.querySelector('table')?.getAttribute('aria-label')).toBe('团队全部经营指标');
+ expect(container.querySelectorAll('tbody tr')).toHaveLength(2);
+ const teamSelect=container.querySelector('select[aria-label="选择对比团队"]') as HTMLSelectElement;
+ await act(async()=>{
+  teamSelect.options[1].selected=true;
+  teamSelect.dispatchEvent(new Event('change',{bubbles:true}));
+ });
+ await loadDetails();
+ expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
+ expect(container.querySelector('tbody tr')?.textContent).toContain('乙组');
+ expect(container.textContent).toContain('再生4 人40%');
+ expect(detailQuery(detailCalls('projects').at(-1)!).get('teamIds')).toBe('t2');
+ expect(detailQuery(detailCalls('projects').at(-1)!).get('memberIds')).toBeNull();
 });

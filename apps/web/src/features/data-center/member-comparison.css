@@ -217,3 +217,36 @@
   .comparison-heading h3 { font-size: 19px; }
   .comparison-filters, .comparison-filters input { width: 100%; }
 }
+
+.comparison-heading-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.comparison-mode {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid #e8e2f2;
+  border-radius: 9px;
+  background: #f8f6fc;
+}
+.comparison-mode button {
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #645c73;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.comparison-mode button:hover { background: #eee8f9; }
+.comparison-mode button[aria-pressed="true"] {
+  background: #eae2ff;
+  color: #5333b8;
+  font-weight: 650;
+}
+.comparison-mode button:focus-visible { outline: 2px solid #6d55df; outline-offset: 1px; }
+.comparison-team-select { width: 240px; max-width: 100%; }
