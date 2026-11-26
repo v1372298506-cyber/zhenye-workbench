@@ -9,7 +9,7 @@ export const GET_QUERY_ROUTES=[
   'management-follow-ups','notifications','management-follow-ups/center','management-follow-ups/manager-ranking','tasks',
   'metrics/daily-guidance','metrics/summary','metrics/historical-dispatch-value','metrics/historical-dispatch-values',
   'metrics/brand-summary','metrics/sales-board','metrics/member-progress','metrics/personal-dashboard',
-  'metrics/personal-benchmarks','metrics/data-center','metrics/weekly-report','metrics/weekly-report/projects',
+  'metrics/personal-benchmarks','metrics/data-center','metrics/member-comparison','metrics/weekly-report','metrics/weekly-report/projects',
   'metrics/deep-dive','metrics/acquisition-direction','metrics/effectiveness','metrics/recent-deals','metrics/today',
   'metrics/team-ranking','metrics/manager-dashboard/records','metrics/manager-dashboard/benchmark',
   'metrics/manager-dashboard','metrics/yesterday-lead-completion','metrics/admin-yesterday-briefing',

@@ -11,7 +11,7 @@ const fixtures:Record<string,unknown>={
  'historical-dispatch-value':history,'historical-dispatch-values':{values:[history],teamAverage:history},
  'brand-summary':{month:summary,today:summary},'sales-board':{syncStatus:'SUCCESS',current:{gmv:0},previous:{gmv:0}},
  'member-progress':{rows:[summary]},'personal-dashboard':{syncStatus:'SUCCESS'},'personal-benchmarks':{syncStatus:'SUCCESS',benchmark:{customerAverage:0}},
- 'data-center':{summary,rows:[]},'weekly-report':{syncStatus:'SUCCESS',week:{totalCustomers:0,validLeads:0,dispatchCustomers:0,gmv:0}},
+ 'data-center':{summary,rows:[]},'member-comparison':{teams:[],rows:[]},'weekly-report':{syncStatus:'SUCCESS',week:{totalCustomers:0,validLeads:0,dispatchCustomers:0,gmv:0}},
  'weekly-report/projects':{projectSyncStatus:'SUCCESS',projects:[]},'deep-dive':{syncStatus:'SUCCESS',gmv:0,deal_orders:0,dispatch_projects:[]},
  'acquisition-direction':{syncStatus:'SUCCESS',directions:[]},'effectiveness':{teams:[]},'recent-deals':{syncStatus:'SUCCESS',deals:[]},
  'today':{personal:summary,team:summary},'team-ranking':{rows:[{syncStatus:'SUCCESS',totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
@@ -47,4 +47,12 @@ it('classifies individually complete sales sections without treating a missing r
   expect(queryDataStatus({section:'current',current},true,route)).toBe('complete');
   expect(queryDataStatus({section:'previous',previous:current},true,route)).toBe('complete');
   expect(queryDataStatus({section:'current',current:{gmv:100}},true,route)).toBe('partial');
+});
+
+
+it('recognizes complete deal breakdowns in both scopes and keeps unknown amounts partial',()=>{
+  const route='/metrics/member-comparison', amounts={sameMonthFiledGmv:50.25,otherMonthFiledGmv:0};
+  expect(queryDataStatus({section:'deal-breakdown',values:[{memberId:'member',...amounts}]},true,route)).toBe('complete');
+  expect(queryDataStatus({section:'deal-breakdown',groupBy:'team',values:[{teamId:'team',...amounts}]},true,route)).toBe('complete');
+  expect(queryDataStatus({section:'deal-breakdown',values:[{memberId:'member',sameMonthFiledGmv:null,otherMonthFiledGmv:null}]},true,route)).toBe('partial');
 });
