@@ -2,7 +2,7 @@ import {createPointsPreview} from './points-preview';
 /** Development-only, in-memory fixtures. No server, CRM request or persistent business data. */
 import dayjs from 'dayjs';
 import './visual-skins.css';
-import type {Role,User,Team,Department,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter} from '../types';
+import type {Role,User,Team,Department,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter,LeaveRequest} from '../types';
 export const previewRoles:Role[]=['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'];
 const date=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 export function installDesktopPreview(){
@@ -52,6 +52,13 @@ export function installDesktopPreview(){
   const allowedTeams=role==='SUPER_ADMIN'?teams:role==='YEMEI_ADMIN'?teams.filter(team=>team.brand==='YEMEI'):
     role==='ZHENYAN_ADMIN'?teams.filter(team=>team.brand==='ZHENYAN'):[teams[0]];
   const allowedMembers=role==='OPERATOR'?[user]:members.filter(member=>allowedTeams.some(team=>team.id===member.teamId));
+  const leaveRecords:LeaveRequest[]=allowedMembers.flatMap(member=>{
+    if(member.employmentStatus!=='LEFT'||!member.leftAt)return [];
+    const reviewedAt=member.leftAt;
+    return [{id:`demo-leave-${member.id}`,memberId:member.id,teamId:member.teamId!,requestedBy:'demo-admin',
+      leaveDate:reviewedAt.slice(0,10),status:'APPROVED',submittedAt:reviewedAt,reviewerId:'demo-admin',reviewedAt,reviewNote:null,
+      memberName:member.name,memberUsername:member.username,requesterName:'示例超级管理员',reviewerName:'示例超级管理员'}];
+  });
   const values=(factor=1)=>({total_customers:Math.round(936*factor),valid_leads:Math.round(828*factor),dispatch_customers:Math.round(564*factor),first_dispatch_customers:Math.round(450*factor),dispatch_rate:Math.round(450/936*10000)/100,new_customer_dispatch_customers:Math.round(462*factor),deal_customers:Math.max(1,Math.round(36*factor)),dispatch_deal_customers:Math.round(23*factor),deal_orders:Math.max(1,Math.round(42*factor)),gmv:Math.round(596400*factor)});
   const summary=(m=month,factor=1):Summary=>({month:m,source:'CRM_GATEWAY',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',syncedAt:now,warning:scenario==='crm-error'?'演示：CRM 暂时无法读取，其他工作台记录仍可使用。':undefined,values:values(factor)});
   const goals:Goal[]=[...allowedMembers.flatMap((member,index)=>['valid_leads','dispatch_customers','gmv'].map((code,i)=>({id:`demo-g-${index}-${code}`,month,scope:'USER' as const,userId:member.id,teamId:member.teamId,metricCode:code,target:[95,65,75000][i]}))),...allowedTeams.flatMap(team=>['valid_leads','dispatch_customers','gmv'].map((code,i)=>({id:`demo-tg-${team.id}-${code}`,month,scope:'TEAM' as const,userId:null,teamId:team.id,metricCode:code,target:[1200,800,950000][i]})))];
@@ -76,6 +83,23 @@ export function installDesktopPreview(){
     let payload:unknown;
     const submitted=typeof init?.body==='string'?JSON.parse(init.body):init?.body instanceof FormData?Object.fromEntries(init.body.entries()):{};
     if(path.startsWith('/points'))payload=pointPreview(path,method,q,submitted);
+    else if(path==='/admin/leave-requests'&&method==='GET')payload=leaveRecords;
+    else if(method==='POST'&&/^\/admin\/members\/[^/]+\/confirm-leave$/.test(path)){
+      const member=allowedMembers.find(item=>item.id===path.split('/')[3]);
+      if(role!=='SUPER_ADMIN')payload={error:'FORBIDDEN'};
+      else if(submitted.confirmed!==true)payload={error:'LEAVE_CONFIRMATION_REQUIRED'};
+      else if(!member?.teamId||member.employmentStatus==='LEFT')payload={error:'INVALID_LEAVE_MEMBER'};
+      else {
+        const reviewedAt=new Date().toISOString();
+        const record:LeaveRequest={id:`demo-leave-${member.id}`,memberId:member.id,teamId:member.teamId,
+          leaveDate:submitted.leaveDate,requestedBy:user.id,reviewerId:user.id,submittedAt:reviewedAt,reviewedAt,
+          status:'APPROVED',reviewNote:'总超管直接确认离职',memberName:member.name,memberUsername:member.username,
+          requesterName:user.name,reviewerName:user.name};
+        Object.assign(member,{employmentStatus:'LEFT',active:false,leftAt:`${record.leaveDate}T00:00:00+08:00`});
+        leaveRecords.unshift(record);
+        payload={...record,member};
+      }
+    }
     else if(path==='/departments')payload=departments.filter(item=>role==='SUPER_ADMIN'||allowedTeams.some(team=>team.departmentId===item.id)||item.brand===role.replace('_ADMIN',''));
     else if(role==='SUPER_ADMIN'&&((method==='POST'&&path==='/admin/departments')||(method==='PATCH'&&path.startsWith('/admin/departments/')))){
       const existing=departments.find(item=>item.id===path.split('/')[3]);

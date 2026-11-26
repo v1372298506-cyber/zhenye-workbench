@@ -24,7 +24,7 @@ import { personalBenchmark } from './personal-benchmark';
 import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} from './crm-read-plan';
 import {managerRecords} from './manager-records';
 import {ManagementRefreshes} from './management-refresh';
-import { WorkbenchStore, type StoredDepartment, type StoredTeam } from './store';
+import { WorkbenchStore, type StoredDepartment, type StoredLeaveRequest, type StoredMember, type StoredTeam } from './store';
 import { belongsToDepartmentBrand, canViewDepartment, departmentContext, leadsDepartment, managedDepartmentTeams } from './department-access';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
@@ -106,6 +106,17 @@ const memberInPeriod = (member:any,startDate:string,endDate:string) => {
   const joinedAt=beijingMemberDate(member.joinedAt);
   const leftAt=beijingMemberDate(member.leftAt);
   return !!joinedAt&&joinedAt<=endDate&&(!leftAt||leftAt>=startDate);
+};
+const leaveDateError = (leaveDate:string,joinedAt:string) => {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(leaveDate)||!Number.isFinite(Date.parse(leaveDate))||new Date(leaveDate).toISOString().slice(0,10)!==leaveDate)return 'INVALID_LEAVE_DATE';
+  const joinedDate=beijingMemberDate(joinedAt);
+  if(joinedDate&&leaveDate<joinedDate)return 'LEAVE_BEFORE_JOINED';
+};
+const markMemberLeft = (member:StoredMember,leaveDate:string) => {
+  member.active=false;
+  member.employmentStatus='LEFT';
+  member.leftAt=new Date(leaveDate+'T00:00:00+08:00').toISOString();
+  member.tokenVersion=(member.tokenVersion??0)+1;
 };
 const isCurrentTeamMember = (member:any) => member.active && member.employmentStatus !== 'LEFT';
 const mapWithCrmConcurrency = async <T,R>(items:T[],load:(item:T)=>Promise<R>,limit=3):Promise<R[]> => {
@@ -258,28 +269,69 @@ export class ApiController {
   @Get('admin/leave-requests') listLeaveRequests(@Headers('x-demo-user') id?:string,@Query('status') status?:string) {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
     const visible=store.leaveRequests.filter((request)=>isGlobalAdmin(actor)||isBrandScopedAdmin(actor)&&canAccessTeamScope(actor,request.teamId)||actor.role==='MANAGER'&&request.teamId===actor.teamId).filter((request)=>!status||request.status===status);
-    return visible.map((request)=>{const member=store.members.find(item=>item.id===request.memberId),requester=store.members.find(item=>item.id===request.requestedBy),reviewer=store.members.find(item=>item.id===request.reviewerId);return {...request,memberName:member?.name??'已删除成员',memberUsername:member?.username??'',requesterName:requester?.name??'未知组长',reviewerName:reviewer?.name??null};});
+    return visible.map((request)=>{const member=store.members.find(item=>item.id===request.memberId),requester=store.members.find(item=>item.id===request.requestedBy),reviewer=store.members.find(item=>item.id===request.reviewerId);return {...request,memberName:member?.name??'已删除成员',memberUsername:member?.username??'',requesterName:requester?.name??'未知发起人',reviewerName:reviewer?.name??null};});
   }
   @Post('admin/members/:id/leave-requests') async createLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
     const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
     const member=store.members.find(item=>item.id===memberId);if(!member||member.teamId!==actor.teamId||member.role!=='OPERATOR'||!member.active||member.employmentStatus==='LEFT')return {error:'OUTSIDE_TEAM'};
-    const leaveDate=String(body.leaveDate??'');if(!/^\d{4}-\d{2}-\d{2}$/.test(leaveDate)||!Number.isFinite(Date.parse(leaveDate))||new Date(leaveDate).toISOString().slice(0,10)!==leaveDate)return {error:'INVALID_LEAVE_DATE'};
-    const joinedAt=beijingMemberDate(member.joinedAt);if(joinedAt&&leaveDate<joinedAt)return {error:'LEAVE_BEFORE_JOINED'};
+    const leaveDate=String(body?.leaveDate??'');
+    const dateError=leaveDateError(leaveDate,member.joinedAt);
+    if(dateError)return {error:dateError};
     if(store.leaveRequests.some(request=>request.memberId===member.id&&request.status==='PENDING'))return {error:'LEAVE_REQUEST_PENDING'};
     const request={id:randomUUID(),memberId:member.id,teamId:actor.teamId,requestedBy:actor.id,leaveDate,status:'PENDING' as const,submittedAt:new Date().toISOString(),reviewerId:null,reviewedAt:null,reviewNote:null};
     store.leaveRequests.push(request);await store.save();await this.audit(id,'LEAVE_REQUEST_CREATE','LEAVE_REQUEST',request.id,{memberId:member.id,teamId:actor.teamId,leaveDate});return request;
+  }
+  @Post('admin/members/:id/confirm-leave') async confirmMemberLeave(
+    @Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any,
+  ) {
+    const actor=currentUser(id);
+    if(!isGlobalAdmin(actor))return {error:'FORBIDDEN'};
+    if(body?.confirmed!==true)return {error:'LEAVE_CONFIRMATION_REQUIRED'};
+    const member=store.members.find(item=>item.id===memberId);
+    if(!member)return {error:'MEMBER_NOT_FOUND'};
+    if(!member.teamId||!canAccessTeamScope(actor,member.teamId)||(member.role!=='OPERATOR'&&member.role!=='MANAGER'))return {error:'INVALID_LEAVE_MEMBER'};
+    if(member.employmentStatus==='LEFT')return {error:'MEMBER_ALREADY_LEFT'};
+    const leaveDate=String(body.leaveDate??'');
+    const dateError=leaveDateError(leaveDate,member.joinedAt);
+    if(dateError)return {error:dateError};
+    if(leaveDate>shanghaiDate())return {error:'LEAVE_DATE_IN_FUTURE'};
+
+    const pending=store.leaveRequests.find(item=>item.memberId===memberId&&item.status==='PENDING');
+    if(pending&&pending.teamId!==member.teamId)return {error:'LEAVE_REQUEST_TEAM_CHANGED'};
+    const now=new Date().toISOString();
+    const request:StoredLeaveRequest=pending??{
+      id:randomUUID(),memberId,teamId:member.teamId,requestedBy:actor.id,leaveDate,submittedAt:now,
+      status:'PENDING',reviewerId:null,reviewedAt:null,reviewNote:null,
+    };
+    const previousRequest=pending?{...pending}:undefined;
+    const previousMember={active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,tokenVersion:member.tokenVersion};
+    Object.assign(request,{leaveDate,status:'APPROVED',reviewerId:actor.id,reviewedAt:now,reviewNote:'总超管直接确认离职'});
+    if(!pending)store.leaveRequests.unshift(request);
+    markMemberLeft(member,leaveDate);
+    try {
+      await store.save({requireRecoveryFile:false});
+    } catch(error) {
+      Object.assign(member,previousMember);
+      if(previousRequest)Object.assign(request,previousRequest);
+      else store.leaveRequests.splice(store.leaveRequests.indexOf(request),1);
+      throw error;
+    }
+    await this.audit(id,'LEAVE_REQUEST_DIRECT_APPROVE','LEAVE_REQUEST',request.id,{
+      memberId,teamId:request.teamId,leaveDate,previousRequestedDate:previousRequest?.leaveDate,
+    });
+    return {...request,member:publicMember(member)};
   }
   @Patch('admin/leave-requests/:id') async reviewLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') requestId:string,@Body() body:any) {
     const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};
     const request=store.leaveRequests.find(item=>item.id===requestId);if(!request)return {error:'NOT_FOUND'};if(request.status!=='PENDING')return {error:'LEAVE_REQUEST_ALREADY_REVIEWED'};
     if(!canAccessTeamScope(actor,request.teamId))return {error:'OUTSIDE_SCOPE'};
     const decision=String(body.decision??'');if(decision!=='APPROVE'&&decision!=='REJECT')return {error:'INVALID_LEAVE_DECISION'};
-    request.status=decision==='APPROVE'?'APPROVED':'REJECTED';request.reviewerId=actor.id;request.reviewedAt=new Date().toISOString();request.reviewNote=String(body.reviewNote??'').trim().slice(0,500)||null;
     const member=store.members.find(item=>item.id===request.memberId);
-    if(decision==='APPROVE'){
-      if(!member)return {error:'MEMBER_NOT_FOUND'};
-      member.active=false;member.employmentStatus='LEFT';member.leftAt=new Date(`${request.leaveDate}T00:00:00+08:00`).toISOString();member.tokenVersion=(member.tokenVersion??0)+1;
+    if(decision==='APPROVE'&&(!member||member.teamId!==request.teamId||member.employmentStatus==='LEFT')) {
+      return {error:!member?'MEMBER_NOT_FOUND':member.teamId!==request.teamId?'LEAVE_REQUEST_TEAM_CHANGED':'MEMBER_ALREADY_LEFT'};
     }
+    request.status=decision==='APPROVE'?'APPROVED':'REJECTED';request.reviewerId=actor.id;request.reviewedAt=new Date().toISOString();request.reviewNote=String(body.reviewNote??'').trim().slice(0,500)||null;
+    if(decision==='APPROVE'&&member)markMemberLeft(member,request.leaveDate);
     await store.save();await this.audit(id,decision==='APPROVE'?'LEAVE_REQUEST_APPROVE':'LEAVE_REQUEST_REJECT','LEAVE_REQUEST',request.id,{memberId:request.memberId,teamId:request.teamId,leaveDate:request.leaveDate,reviewNote:request.reviewNote});
     return {...request,member:member?publicMember(member):null};
   }
@@ -904,6 +956,7 @@ export class ApiController {
     const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
     const index=store.members.findIndex((member)=>member.id===memberId);if(index<0)return {error:'NOT_FOUND'};if(store.members[index].role==='SUPER_ADMIN')return {error:'CANNOT_DELETE_SUPER_ADMIN'};
     if(!canAccessMemberScope(actor,store.members[index]))return {error:'OUTSIDE_SCOPE'};
+    if(store.members[index].employmentStatus==='LEFT'||store.leaveRequests.some(request=>request.memberId===memberId&&request.status!=='REJECTED'))return {error:'LEAVE_HISTORY_REQUIRED'};
     const memberName=store.members[index].name;store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();await this.audit(id,'MEMBER_DELETE','MEMBER',memberId,{name:memberName});return {success:true};
   }
   @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {

@@ -55,9 +55,17 @@ export class WorkbenchStore {
     if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
-  async save(){
+  async save({requireRecoveryFile=true}={}){
     const snapshot=clone(this.data);
-    const persist=async()=>{if(process.env.NODE_ENV!=='test')await this.persistDatabase(snapshot);this.writeRecoveryFile();};
+    const persist=async()=>{
+      const useDatabase=process.env.NODE_ENV!=='test';
+      if(useDatabase)await this.persistDatabase(snapshot);
+      try { this.writeRecoveryFile(); }
+      catch(error) {
+        if(!useDatabase||requireRecoveryFile)throw error;
+        console.error('Workbench recovery file update failed after database commit');
+      }
+    };
     const queued=this.saveQueue.then(persist,persist);
     this.saveQueue=queued.catch(()=>undefined);
     await queued;

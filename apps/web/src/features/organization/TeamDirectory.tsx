@@ -11,8 +11,10 @@ export const ALL_TEAMS='ALL';
 export const UNASSIGNED_TEAMS='UNASSIGNED';
 export type DirectoryTab='TEAMS'|'MEMBERS';
 type DepartmentChoice={id:string;name:string;count:number;brand?:Team['brand']};
-type TeamRow={team:Team;leader?:string;activeCount:number;joined:User[];left:User[]};
+type TeamRow={team:Team;leader?:string;activeCount:number;totalCount:number;joined:User[];left:User[]};
 const brandNames={ZHENYAN:'帧颜',YEMEI:'野美'};
+const retentionPercent=new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:2});
+const retentionRate=(active:number,total:number)=>total?retentionPercent.format(active/total):'—';
 const beijingDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
 
 export function teamsInDepartment(teams:Team[],departmentId:string){
@@ -49,7 +51,8 @@ function teamRows(teams:Team[],members:User[],month:string):TeamRow[]{
     return {
       team,
       leader:teamMembers.find(member=>member.role==='MANAGER'&&member.active)?.name,
-      activeCount:teamMembers.filter(member=>member.active&&member.employmentStatus!=='LEFT').length,
+      activeCount:teamMembers.filter(member=>member.employmentStatus==='IN_SERVICE'||(!member.employmentStatus&&member.active)).length,
+      totalCount:teamMembers.length,
       joined:teamMembers.filter(member=>isThisMonth(member.joinedAt)),
       left:teamMembers.filter(member=>isThisMonth(member.leftAt)),
     };
@@ -68,12 +71,12 @@ export function TeamDirectory({
   const [movementTeamId,setMovementTeamId]=useState<string>();
   const [departmentsExpanded,setDepartmentsExpanded]=useState(true);
   const [search,setSearch]=useState({departmentId,value:''});
-  const rows=tab==='TEAMS'||movementTeamId?teamRows(teams,members,month):[];
+  const rows=teamRows(teams,members,month);
   const query=search.departmentId===departmentId?search.value:'';
   const keyword=query.trim().toLowerCase();
   const matchingRows=rows.filter(row=>`${row.team.name} ${row.leader??''}`.toLowerCase().includes(keyword));
-  const teamIds=new Set(teams.map(team=>team.id));
-  const activeMembers=members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.teamId&&teamIds.has(member.teamId)).length;
+  const activeMembers=rows.reduce((sum,row)=>sum+row.activeCount,0);
+  const totalMembers=rows.reduce((sum,row)=>sum+row.totalCount,0);
   const movement=rows.find(row=>row.team.id===movementTeamId);
   const activeChoice=choices.find(choice=>choice.id===departmentId)??choices[0];
   const showTeamBrand=showBrands&&!department;
@@ -108,12 +111,13 @@ export function TeamDirectory({
         </Button>
         {showTeamBrand&&<div className="team-directory-row-brand">{brandNames[row.team.brand??'ZHENYAN']}</div>}
         <div className="team-directory-mobile-stats">
-          <span>组长 {row.leader??'待设置'}</span><span>在职 {row.activeCount} 人</span><span>入职 / 离职 {movementButton(row)}</span>
+          <span>组长 {row.leader??'待设置'}</span><span>在职 {row.activeCount} / {row.totalCount} 人</span><span>留存率 {retentionRate(row.activeCount,row.totalCount)}</span><span>入职 / 离职 {movementButton(row)}</span>
         </div>
       </div>
     </div>},
     {title:'组长',key:'leader',className:'team-directory-wide-column',render:(_,row)=>row.leader??<span className="team-directory-unset">待设置</span>},
-    {title:'在职人数',key:'active',className:'team-directory-wide-column',align:'center',render:(_,row)=><b className="team-directory-number">{row.activeCount}</b>},
+    {title:'在职 / 总人数',key:'active',className:'team-directory-wide-column',align:'center',render:(_,row)=><b className="team-directory-number">{row.activeCount} / {row.totalCount}</b>},
+    {title:'留存率',key:'retention',className:'team-directory-wide-column',align:'center',render:(_,row)=><b className="team-directory-number">{retentionRate(row.activeCount,row.totalCount)}</b>},
     {title:'本月入职 / 离职',key:'movement',className:'team-directory-wide-column',align:'center',render:(_,row)=>movementButton(row)},
   ];
   if(onEditTeam||onDeleteTeam)columns.push({
@@ -166,7 +170,8 @@ export function TeamDirectory({
         </div>
         <dl className="team-directory-summary">
           <div><dt>小组</dt><dd>{teams.length}</dd></div>
-          <div><dt>在职人数</dt><dd>{activeMembers}</dd></div>
+          <div><dt>在职 / 总人数</dt><dd>{activeMembers} / {totalMembers}</dd></div>
+          <div title="在职人数 ÷ 小组总人数，含已离职成员"><dt>留存率</dt><dd>{retentionRate(activeMembers,totalMembers)}</dd></div>
         </dl>
         {onEditDepartment&&<Button className="team-directory-department-edit" icon={<EditOutlined/>}
           onClick={onEditDepartment}>编辑部门</Button>}

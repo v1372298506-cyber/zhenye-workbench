@@ -183,6 +183,8 @@ export const newMemberRoleOptions=(actorRole?:Role)=>{
   const roles:Role[]=actorRole==='MANAGER'?['OPERATOR']:['OPERATOR','MANAGER'];
   return roles.map(value=>({value,label:roleLabel[value]}));
 };
+const leaveRecordTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',
+  year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const isBrandAdminRole=(role:Role|undefined)=>role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const roleBrand=(role:Role|undefined):BrandKey|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
@@ -879,6 +881,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [departmentFilter,setDepartmentFilter]=useState(ALL_TEAMS);
   const [leaveRequests,setLeaveRequests]=useState<LeaveRequest[]>([]);
   const [leaveRequesting,setLeaveRequesting]=useState<User>();
+  const [directLeaveDate,setDirectLeaveDate]=useState<string>();
   const [leaveApprovalOpen,setLeaveApprovalOpen]=useState(false);
   const [leaveSaving,setLeaveSaving]=useState(false);
   const [vacationOpen,setVacationOpen]=useState(false);
@@ -965,6 +968,32 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     catch(error){const code=error instanceof Error?error.message:'';msg.error(code.includes('LEAVE_REQUEST_PENDING')?'该成员已有待审批离职申请':code.includes('INVALID_LEAVE_DATE')?'请填写有效的离职日期':'离职申请提交失败，请稍后重试');}
     finally{setLeaveSaving(false);}
   };
+  const confirmDirectLeave=async()=>{
+    if(!leaveRequesting||!directLeaveDate||!isGlobalAdmin||leaveSaving)return;
+    const member=leaveRequesting;
+    setLeaveSaving(true);
+    try {
+      await api(`/admin/members/${member.id}/confirm-leave`,{
+        method:'POST',body:JSON.stringify({leaveDate:directLeaveDate,confirmed:true}),
+      });
+      setLeaveRequesting(undefined);
+      setDirectLeaveDate(undefined);
+      leaveForm.resetFields();
+      const [directory]=await Promise.allSettled([data.refreshDirectory(),loadLeaveRequests()]);
+      if(directory.status==='rejected')msg.warning('已确认离职，成员列表暂未更新，请刷新页面。');
+      else msg.success(`${member.name} 已离职，账号已停用。`);
+    } catch(error) {
+      const code=error instanceof Error?error.message:'';
+      msg.error(({
+        MEMBER_ALREADY_LEFT:'该成员已经离职，请刷新成员列表。',
+        LEAVE_REQUEST_TEAM_CHANGED:'成员已换组，请先驳回旧小组的离职申请。',
+        LEAVE_BEFORE_JOINED:'离职日期不能早于入职日期。',
+        LEAVE_DATE_IN_FUTURE:'立即离职的日期不能晚于今天。',
+      } as Record<string,string>)[code]??'离职未确认，请核对成员状态后重试。');
+    } finally {
+      setLeaveSaving(false);
+    }
+  };
   const reviewLeaveRequest=async(request:LeaveRequest,decision:'APPROVE'|'REJECT')=>{
     try{setLeaveSaving(true);await api(`/admin/leave-requests/${request.id}`,{method:'PATCH',body:JSON.stringify({decision})});await Promise.all([data.refreshDirectory(),loadLeaveRequests()]);msg.success(decision==='APPROVE'?`${request.memberName} 已正式离职，账号已停用`:`已驳回 ${request.memberName} 的离职申请`);}
     catch{msg.error('审批处理失败，请稍后重试');}
@@ -1011,7 +1040,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       setDeletingMember(undefined);
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      msg.error(code.includes("CANNOT_DELETE") ? "超级管理员账号不能删除" : "成员删除失败，请稍后重试");
+      msg.error(code==='LEAVE_HISTORY_REQUIRED'?"离职人员和待审批申请需要保留记录。":code.includes("CANNOT_DELETE")?"超级管理员账号不能删除":"成员删除失败，请稍后重试");
     } finally { setDeleteLoading(false); }
   };
   const confirmDeleteTeam = async () => {
@@ -1074,9 +1103,19 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const canEditMember=(member:User)=>isAdminRole(data.user?.role)||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
   const canRequestLeave=(member:User)=>data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR'&&member.active&&member.employmentStatus==='IN_SERVICE';
   const pendingLeaveFor=(memberId:string)=>leaveRequests.find(request=>request.memberId===memberId&&request.status==='PENDING');
+  const canDirectLeave=(member:User)=>isGlobalAdmin&&!!member.teamId&&
+    (member.role==='MANAGER'||member.role==='OPERATOR')&&member.employmentStatus==='IN_SERVICE';
+  const openLeaveForm=(member:User)=>{
+    const pending=pendingLeaveFor(member.id);
+    setDirectLeaveDate(undefined);
+    leaveForm.setFieldsValue({leaveDate:pending?dayjs(pending.leaveDate):beijingDay()});
+    setLeaveRequesting(member);
+  };
   const pendingLeaveRequests=leaveRequests.filter(request=>request.status==='PENDING');
   const memberModuleSummary=(member:User)=>{if(member.role==='SUPER_ADMIN')return <Typography.Text type="secondary">全局权限</Typography.Text>;const featureOptions=member.role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=member.role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;const hasConfigured=member.permissions?.length>0;const features=hasConfigured?member.permissions.filter(item=>!item.startsWith('HOME_')&&item!=='DAILY_REPORTS'&&!isRetiredFeature(item)):featureOptions.map(item=>item.value);const homes=hasConfigured?member.permissions.filter(item=>item.startsWith('HOME_')):homeOptions.map(item=>item.value);return <Space size={4} wrap><Tag color={hasConfigured?'purple':'default'}>{hasConfigured?'已配置':'默认配置'}</Tag><Typography.Text type="secondary">功能 {features.length} · 首页 {homes.length}</Typography.Text></Space>;};
   const detailMember=scopedMembers.find(member=>member.id===detailMemberId);
+  const detailLeave=detailMember?.employmentStatus==='LEFT'&&detailMember.leftAt?leaveRequests.find(request=>
+    request.memberId===detailMember.id&&request.status==='APPROVED'&&request.leaveDate===beijingDay(detailMember.leftAt).format('YYYY-MM-DD')):undefined;
   const currentMonth=beijingDay().format('YYYY-MM');
   return (
     <div className="page team-management-page">
@@ -1103,7 +1142,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           else msg.success('已保存');
         }}/>}
       <TeamDirectory choices={departmentOptions} departmentId={departmentId} department={selectedDepartment}
-        headName={scopedMembers.find(member=>member.id===selectedDepartment?.headMemberId)?.name}
+        headName={scopedMembers.find(member=>member.id===selectedDepartment?.headMemberId&&member.active&&member.employmentStatus!=='LEFT')?.name}
         teams={departmentTeams} members={scopedMembers} month={currentMonth} tab={directoryTab}
         onTabChange={setDirectoryTab} onDepartmentChange={selectDepartment} showBrands={isGlobalAdmin}
         onCreateDepartment={canEditOrganization&&departments?()=>setOrganizationEdit({kind:'DEPARTMENT'}):undefined}
@@ -1154,7 +1193,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   <div className="team-member-account" title={member.username}>{member.username}</div>
                   <div className="team-directory-mobile-stats">
                     <span>{memberRoleLabel[member.role]}</span><span>{memberTeamName(member)}</span>
-                    <span>{member.employmentStatus==='LEFT'?'离职':'在职'}</span>
+                    <span>{member.employmentStatus==='LEFT'?(member.leftAt?`离职 ${beijingDay(member.leftAt).format('YYYY-MM-DD')}`:'离职'):'在职'}</span>
                     <span>{member.active?'登录正常':'登录停用'}</span>
                     {pendingLeaveFor(member.id)&&<span>离职待审批</span>}
                   </div>
@@ -1162,7 +1201,11 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               </div>},
               {title:'身份',dataIndex:'role',className:'team-directory-wide-column',render:(role:Role)=><span className="team-directory-role">{memberRoleLabel[role]}</span>},
               {title:'团队',dataIndex:'teamId',className:'team-directory-wide-column',render:(_:string|null,member:User)=>memberTeamName(member)},
-              {title:'在职状态',dataIndex:'employmentStatus',className:'team-directory-wide-column',render:(value:string,member:User)=><Space size={4} wrap><Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>{pendingLeaveFor(member.id)&&<Tag color="gold">离职待审批</Tag>}</Space>},
+              {title:'在职状态',dataIndex:'employmentStatus',className:'team-directory-wide-column',render:(value:string,member:User)=><Space size={4} wrap>
+                <Tag color={value==='LEFT'?'default':'green'}>{value==='LEFT'?'离职':'在职'}</Tag>
+                {value==='LEFT'&&member.leftAt&&<Typography.Text type="secondary">{beijingDay(member.leftAt).format('YYYY-MM-DD')}</Typography.Text>}
+                {pendingLeaveFor(member.id)&&<Tag color="gold">离职待审批</Tag>}
+              </Space>},
               {title:'登录状态',dataIndex:'active',className:'team-directory-wide-column',render:(active:boolean)=><span className={`team-directory-login ${active?'is-active':'is-inactive'}`}>{active?'正常':'停用'}</span>},
               {title:'操作',className:'team-directory-actions-column',align:'right' as const,render:(_:unknown,member:User)=><Space size={4}>
                 {canEditMember(member)&&<Button size="small" type="text" onClick={()=>openEdit(member)}>编辑</Button>}
@@ -1174,8 +1217,21 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Drawer title={detailMember?`${detailMember.name} · 成员资料`:'成员资料'} open={!!detailMemberId} onClose={()=>setDetailMemberId(undefined)} width={480}>
         {detailMember&&<div className="team-member-detail">
           <dl><dt>登录账号</dt><dd>{detailMember.username}</dd><dt>CRM 员工 ID</dt><dd>{detailMember.crmEmployeeId||'待绑定 CRM 员工 ID'}</dd><dt>身份 / 团队</dt><dd>{memberRoleLabel[detailMember.role]} · {memberTeamName(detailMember)}</dd><dt>模块配置</dt><dd>{memberModuleSummary(detailMember)}</dd><dt>入职时间</dt><dd>{dayjs(detailMember.joinedAt).format('YYYY年M月D日')} · {detailMember.joinedAtSource==='CRM'?'CRM自动同步':'手工维护'}</dd><dt>在职天数</dt><dd>第 {employmentDays(detailMember)} 天{detailMember.employmentStatus==='LEFT'?'（截至离职）':''}</dd><dt>在职状态</dt><dd>{detailMember.employmentStatus==='LEFT'?`离职${detailMember.leftAt?` · ${dayjs(detailMember.leftAt).format('YYYY年M月D日')}`:''}`:'在职'}{pendingLeaveFor(detailMember.id)&&<Tag color="gold">离职待审批 · {dayjs(pendingLeaveFor(detailMember.id)!.leaveDate).format('M月D日')}</Tag>}</dd><dt>登录状态</dt><dd>{detailMember.active?'正常':'停用'}</dd></dl>
-          <Space wrap>{canEditMember(detailMember)&&<><Button onClick={()=>openEdit(detailMember)}>编辑资料</Button><Button onClick={()=>setResetting(detailMember)}>重置密码</Button></>}{canRequestLeave(detailMember)&&<Button danger disabled={!!pendingLeaveFor(detailMember.id)} onClick={()=>{leaveForm.setFieldsValue({leaveDate:dayjs()});setLeaveRequesting(detailMember);}}>{pendingLeaveFor(detailMember.id)?'离职待审批':'申请离职'}</Button>}{isAdminRole(data.user?.role)&&<Button danger={detailMember.active} disabled={detailMember.id==='u-admin'||detailMember.employmentStatus==='LEFT'} onClick={()=>void toggle(detailMember)}>{detailMember.employmentStatus==='LEFT'?'已离职':detailMember.active?'停用':'启用'}</Button>}</Space>
-          {isAdminRole(data.user?.role)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
+          <Space wrap>
+            {canEditMember(detailMember)&&<><Button onClick={()=>openEdit(detailMember)}>编辑资料</Button><Button onClick={()=>setResetting(detailMember)}>重置密码</Button></>}
+            {canRequestLeave(detailMember)&&<Button danger disabled={!!pendingLeaveFor(detailMember.id)}
+              onClick={()=>openLeaveForm(detailMember)}>{pendingLeaveFor(detailMember.id)?'离职待审批':'申请离职'}</Button>}
+            {canDirectLeave(detailMember)&&<Button danger onClick={()=>openLeaveForm(detailMember)}>办理离职</Button>}
+            {isAdminRole(data.user?.role)&&detailMember.employmentStatus!=='LEFT'&&<Button danger={detailMember.active}
+              disabled={detailMember.id==='u-admin'} onClick={()=>void toggle(detailMember)}>{detailMember.active?'停用':'启用'}</Button>}
+          </Space>
+          {detailMember.employmentStatus==='LEFT'&&<dl aria-label="离职记录">
+            <dt>离职日期</dt><dd>{detailMember.leftAt?beijingDay(detailMember.leftAt).format('YYYY年M月D日'):'待确认'}</dd>
+            {detailLeave&&<><dt>操作人</dt><dd>{detailLeave.reviewerName??'—'}</dd>
+              <dt>操作时间</dt><dd>{detailLeave.reviewedAt?leaveRecordTime.format(new Date(detailLeave.reviewedAt)):'—'}</dd></>}
+          </dl>}
+          {isAdminRole(data.user?.role)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&detailMember.employmentStatus!=='LEFT'
+            &&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
         </div>}
       </Drawer>
       <Modal
@@ -1251,7 +1307,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
           {data.user?.role==='MANAGER'?<Typography.Text type="secondary">组长仅可修改本组业务专员的姓名、登录账号与 CRM 员工 ID；入职日期、在职状态、身份和团队由超管统一维护。</Typography.Text>:<><Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="在职状态"><Input value={editing?.employmentStatus==='LEFT'?'已离职':'在职'} disabled /></Form.Item>
-          <Typography.Paragraph type="secondary">离职不能在资料编辑中直接生效。组长需先提交离职日期，且务必与企业微信离职日期一致；超管审批通过后才会停用账号并确认离职。</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">请到成员详情办理离职或提交审批。离职日期应与企业微信一致。</Typography.Paragraph>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} onChange={role=>editing&&role===editing.role?editForm.setFieldsValue(memberPermissionValues(editing.role,editing.permissions)):resetPermissions(editForm,role as Role)} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate={(previous,current)=>previous.role!==current.role}>{({getFieldValue})=>{
@@ -1261,9 +1317,28 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <Typography.Text type="secondary">每个团队只能有一名组长。修改身份或团队后，该成员需要重新登录。</Typography.Text></>}
         </Form>
       </Modal>
-      <Modal title={`申请离职·${leaveRequesting?.name ?? ''}`} open={!!leaveRequesting} onCancel={()=>{if(!leaveSaving){setLeaveRequesting(undefined);leaveForm.resetFields();}}} onOk={()=>void submitLeaveRequest()} okText="提交超管审批" confirmLoading={leaveSaving} cancelButtonProps={{disabled:leaveSaving}}>
-        <Typography.Paragraph type="secondary">请先核对企业微信中的离职日期。这里填写的日期必须与企业微信离职日期一致；提交后账号仍保持在职，只有超管审批通过才会正式离职并停止登录。</Typography.Paragraph>
-        <Form form={leaveForm} layout="vertical"><Form.Item label="企业微信离职日期" name="leaveDate" rules={[{required:true,message:'请选择离职日期'}]} extra="审批通过后将以此日期确认离职；当月产生的客资与成交仍计入团队实际进度。"><DatePicker format="YYYY年M月D日" style={{width:'100%'}} disabledDate={value=>!!leaveRequesting&&value.format('YYYY-MM-DD')<dayjs(leaveRequesting.joinedAt).format('YYYY-MM-DD')}/></Form.Item></Form>
+      <Modal title={`${isGlobalAdmin?'办理离职':'申请离职'} · ${leaveRequesting?.name??''}`}
+        open={!!leaveRequesting} onCancel={()=>{if(!leaveSaving){setLeaveRequesting(undefined);setDirectLeaveDate(undefined);leaveForm.resetFields();}}}
+        onOk={()=>{
+          if(!isGlobalAdmin){void submitLeaveRequest();return;}
+          if(directLeaveDate){void confirmDirectLeave();return;}
+          void leaveForm.validateFields().then(values=>setDirectLeaveDate(values.leaveDate.format('YYYY-MM-DD'))).catch(()=>{});
+        }}
+        okText={isGlobalAdmin?(directLeaveDate?'确认离职并停用账号':'下一步'):'提交超管审批'}
+        okButtonProps={{danger:!!directLeaveDate}} confirmLoading={leaveSaving} cancelButtonProps={{disabled:leaveSaving}}>
+        {directLeaveDate&&<Alert showIcon type="warning" message={`确认 ${leaveRequesting?.name??''} 于 ${directLeaveDate} 离职`}
+          description="确认后账号会立即停用，工作台保留人员资料、离职日期和操作记录。"
+          action={<Button size="small" disabled={leaveSaving} onClick={()=>setDirectLeaveDate(undefined)}>返回修改</Button>}/>}
+        <div hidden={!!directLeaveDate}>
+          <Typography.Paragraph type="secondary">{isGlobalAdmin?'请填写与企业微信一致的离职日期，再核对一次成员和日期。':'请填写与企业微信一致的离职日期。超管批准后，工作台会停用账号。'}</Typography.Paragraph>
+          <Form form={leaveForm} layout="vertical">
+            <Form.Item label="企业微信离职日期" name="leaveDate" rules={[{required:true,message:'请选择离职日期'}]}>
+              <DatePicker format="YYYY年M月D日" style={{width:'100%'}} disabledDate={value=>
+                (!!leaveRequesting&&value.format('YYYY-MM-DD')<beijingDay(leaveRequesting.joinedAt).format('YYYY-MM-DD'))
+                ||(isGlobalAdmin&&value.format('YYYY-MM-DD')>beijingDay().format('YYYY-MM-DD'))}/>
+            </Form.Item>
+          </Form>
+        </div>
       </Modal>
       <Modal title={`离职审批${pendingLeaveRequests.length?` · ${pendingLeaveRequests.length} 项待处理`:''}`} open={leaveApprovalOpen} onCancel={()=>setLeaveApprovalOpen(false)} footer={<Button onClick={()=>setLeaveApprovalOpen(false)}>关闭</Button>} width={760}>
         <Typography.Paragraph type="secondary">审批通过后，系统会按申请中的企业微信离职日期确认离职、停止账号登录；该成员在该月已经产生的客资与成交保留在组长实际进度，个人目标不纳入团队目标合计。</Typography.Paragraph>
@@ -1271,9 +1346,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           {title:'成员',dataIndex:'memberName',width:120,render:(value:string,row:LeaveRequest)=><div><b>{value}</b><br/><Typography.Text type="secondary">{row.memberUsername}</Typography.Text></div>},
           {title:'小组',dataIndex:'teamId',width:120,render:teamName},
           {title:'离职日期',dataIndex:'leaveDate',width:120,render:(value:string)=>dayjs(value).format('YYYY年M月D日')},
-          {title:'申请组长',dataIndex:'requesterName',width:110},
-          {title:'状态',dataIndex:'status',width:110,render:(value:LeaveRequest['status'])=><Tag color={value==='APPROVED'?'green':value==='REJECTED'?'default':'gold'}>{value==='PENDING'?'待审批':value==='APPROVED'?'已通过':'已驳回'}</Tag>},
-          {title:'操作',width:180,render:(_:unknown,row:LeaveRequest)=>row.status==='PENDING'?<Space><Button size="small" loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'APPROVE')}>批准离职</Button></Space>:<Typography.Text type="secondary">{row.reviewerName??'—'}</Typography.Text>},
+          {title:'发起人',dataIndex:'requesterName',width:110},
+          {title:'状态',dataIndex:'status',width:110,render:(value:LeaveRequest['status'])=><Tag color={value==='APPROVED'?'green':value==='REJECTED'?'default':'gold'}>{value==='PENDING'?'待审批':value==='APPROVED'?'已离职':'已驳回'}</Tag>},
+          {title:'操作',width:180,render:(_:unknown,row:LeaveRequest)=>row.status==='PENDING'?<Space><Button size="small" loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'APPROVE')}>批准离职</Button></Space>:<div>{row.reviewerName??'—'}{row.reviewedAt&&<div><Typography.Text type="secondary">{leaveRecordTime.format(new Date(row.reviewedAt))}</Typography.Text></div>}</div>},
         ]}/>
       </Modal>
       <Modal title="组员休假排班" open={vacationOpen} onCancel={()=>{if(!vacationSaving)setVacationOpen(false);}} footer={<Button onClick={()=>setVacationOpen(false)}>关闭</Button>} width={860}>
