@@ -271,6 +271,25 @@ describe('member comparison batches and organization access',()=>{
   expect((api as any).crm.historicalValueSummaries.mock.calls[0][0]).toHaveLength(3);
   expect((api as any).crm.summaries).not.toHaveBeenCalled();
  });
+ it('batch-reads deal breakdown only for authorized member and team scopes',async()=>{
+  const api=setup();
+  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({sameMonthFiledGmv:125.5,otherMonthFiledGmv:45})));
+  (api as any).crm.dealFilingBreakdowns=read;
+  const period=['2026-10-20','2026-10-26'] as const;
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('operator','ALL',...period,'deal-breakdown','operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','operator,manager')).toMatchObject({values:[
+   {memberId:'manager',sameMonthFiledGmv:null,otherMonthFiledGmv:null},
+   {memberId:'operator',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+  ]});
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','','team','team,team-2')).toMatchObject({values:[
+   {teamId:'team',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+   {teamId:'team-2',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+  ]});
+  expect(read.mock.calls.map(([scopes])=>scopes.map(scope=>scope.crmEmployeeIds))).toEqual([[['123']],[['123'],['222']]]);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
  it('keeps unbound data unknown, does not cap rates, and reuses the weekly order denominator',async()=>{
   const result=await setup().memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26') as any;
   expect(result.rows.find((row:any)=>row.id==='manager')).toMatchObject({totalCustomers:null,firstDispatchCustomers:null,warning:'待绑定 CRM 员工 ID'});

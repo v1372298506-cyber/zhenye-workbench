@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
-from search_query import SearchQueries
+from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
 from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE
@@ -767,7 +767,7 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         raise HTTPException(400, "invalid batch size")
     scopes = []
     for item in body.queries:
-        allowed_measures = {'first_dispatch_customers'} if profile==DISPATCH_GOAL_PROFILE else {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
+        allowed_measures = DEAL_FILING_MEASURES if profile == DEAL_FILING_PROFILE else {'first_dispatch_customers'} if profile==DISPATCH_GOAL_PROFILE else {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
         if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != allowed_measures:
             raise HTTPException(400, "unsupported query shape")
         if any(value.op != "eq" or value.field not in ALLOWED_FILTERS for value in item.filters):
@@ -782,6 +782,11 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         except Exception as error:
             raise to_http(error)
     try:
+        if profile == DEAL_FILING_PROFILE:
+            reader = direct_queries() if direct_queries_enabled() else None
+            if isinstance(reader, SearchQueries):
+                return {"results": reader.projected_summaries(scopes, profile)}
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
         if direct_queries_enabled():
             reader = direct_queries()
             if profile and isinstance(reader, SearchQueries):
@@ -847,7 +852,7 @@ def customer_count_batch(body: BatchQuery, authorization: Optional[str] = Header
 @app.post('/v1/facts-batch/{profile}')
 def facts_batch(profile:str,body:BatchQuery,authorization:Optional[str]=Header(default=None)):
     authorize(authorization)
-    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE}:raise HTTPException(400,'unsupported facts profile')
+    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE}:raise HTTPException(400,'unsupported facts profile')
     return _query_batch(body,authorization,profile=profile)
 
 

@@ -1,8 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from '../../api';
 
+export const comparisonPageSize = 10;
+
 export function useComparisonDetails<T extends {memberId?:string;teamId?:string}>(
-  section: 'history' | 'projects',
+  section: 'history' | 'projects' | 'deal-breakdown',
   query: string,
   ids: string,
   active: boolean,
@@ -10,7 +12,7 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
   groupBy: 'member' | 'team',
   isValid: (value:T) => boolean,
 ) {
-  const scope = JSON.stringify([query,refresh,groupBy]);
+  const scope = JSON.stringify([section,query,refresh,groupBy]);
   const [results,setResults] = useState<{scope:string; values:Record<string,T>}>();
   const [pending,setPending] = useState('');
   const [failure,setFailure] = useState('');
@@ -33,17 +35,20 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
       try {
         const params = new URLSearchParams(query);
         params.set('section',section);
-        params.set(groupBy === 'team' ? 'teamIds' : 'memberIds',missing.join(','));
-        const data = await api<{values:T[]}>(`/metrics/member-comparison?${params}`,{signal:controller.signal});
-        if (controller.signal.aborted) return;
-        if (!Array.isArray(data.values) || data.values.length !== missing.length
-          || data.values.some(value => !value || !isValid(value))) throw Error('invalid comparison details');
-        const byId = new Map(data.values.map(value => [groupBy === 'team' ? value.teamId : value.memberId,value]));
-        if (missing.some(id => !byId.has(id))) throw Error('invalid member set');
-        setResults(previous => ({
-          scope,
-          values:{...(previous?.scope === scope ? previous.values : {}),...Object.fromEntries(byId)},
-        }));
+        for (let offset = 0; offset < missing.length; offset += comparisonPageSize) {
+          const batch = missing.slice(offset,offset + comparisonPageSize);
+          params.set(groupBy === 'team' ? 'teamIds' : 'memberIds',batch.join(','));
+          const data = await api<{values:T[]}>(`/metrics/member-comparison?${params}`,{signal:controller.signal});
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(data.values) || data.values.length !== batch.length
+            || data.values.some(value => !value || !isValid(value))) throw Error('invalid comparison details');
+          const byId = new Map(data.values.map(value => [groupBy === 'team' ? value.teamId : value.memberId,value]));
+          if (batch.some(id => !byId.has(id))) throw Error('invalid comparison scope');
+          setResults(previous => ({
+            scope,
+            values:{...(previous?.scope === scope ? previous.values : {}),...Object.fromEntries(byId)},
+          }));
+        }
       } catch {
         if (!controller.signal.aborted) setFailure(request);
       } finally {

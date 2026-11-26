@@ -130,6 +130,10 @@ export function installDesktopPreview(){
         teamId:team.id,startDate:'2026-07-01',endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),
         syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+teams.indexOf(team)*137,
       }))};
+      else if(section==='deal-breakdown')payload={section,groupBy:'team',values:selected.map(team=>{
+        const amount=156000-teams.indexOf(team)*9800;
+        return {teamId:team.id,sameMonthFiledGmv:amount*.6,otherMonthFiledGmv:amount*.4};
+      })};
       else if(section==='projects')payload={section,groupBy:'team',values:selected.map(team=>{
         const counts=[36+teams.indexOf(team),25,16,12,8,5];
         const total=counts.reduce((sum,count)=>sum+count,0);
@@ -151,7 +155,15 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/member-comparison'){
       const comparisonMembers=allowedMembers.filter(member=>!q.get('brand')||q.get('brand')==='ALL'||teams.find(team=>team.id===member.teamId)?.brand===q.get('brand'));
-      if(q.get('section')==='history')payload={section:'history',values:comparisonMembers.filter(member=>(q.get('memberIds')??'').split(',').includes(member.id)).map((member,i)=>({memberId:member.id,startDate:member.joinedAt.slice(0,10),endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+i*137}))};
+      if(q.get('section')==='history')payload={section:'history',values:comparisonMembers.filter(member=>(q.get('memberIds')??'').split(',').includes(member.id)).map(member=>({memberId:member.id,startDate:member.joinedAt.slice(0,10),endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+comparisonMembers.indexOf(member)*137}))};
+      else if(q.get('section')==='deal-breakdown'){
+        const selected=new Set((q.get('memberIds')??'').split(','));
+        payload={section:'deal-breakdown',values:comparisonMembers.flatMap((member,index)=>{
+          if(!selected.has(member.id))return [];
+          const amount=index%5===0?0:19500+(12-index%12)*3900;
+          return [{memberId:member.id,sameMonthFiledGmv:index===4?null:amount*.6,otherMonthFiledGmv:index===4?null:amount*.4}];
+        })};
+      }
       else if(q.get('section')==='projects'){
         const selected=new Set((q.get('memberIds')??'').split(','));
         const names=['鼻综合','超声提升','玻尿酸','眼综合','再生材料','吸脂'];

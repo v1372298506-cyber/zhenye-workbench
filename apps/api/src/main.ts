@@ -1246,6 +1246,17 @@ export class ApiController {
     }
   }
 
+  private async comparisonDealBreakdown<Row extends {scope:GatewayScope}>(targets:Row[]) {
+    const bound = targets.filter(({scope}) => !!scope.crmEmployeeIds?.length);
+    const results = bound.length
+      ? await withCrmPriority('reference', () => this.crm.dealFilingBreakdowns(bound.map(({scope}) => scope))) : [];
+    const byTarget = new Map(bound.map((target,index) => [target,results[index]]));
+    return targets.map(target => ({
+      ...target,
+      ...(byTarget.get(target) ?? {sameMonthFiledGmv:null,otherMonthFiledGmv:null}),
+    }));
+  }
+
   private async compareTeamRows(teams:StoredTeam[],startDate:string,endDate:string,section:string,requestedIds:string) {
     let selected = teams;
     if (section !== 'performance') {
@@ -1280,6 +1291,12 @@ export class ApiController {
       const scope = {startDate,endDate,brand:brandForTeam(store.teams,team.id),crmEmployeeIds,bindingRequired:true};
       return {team,members,scope};
     });
+    if (section === 'deal-breakdown') {
+      const rows = await this.comparisonDealBreakdown(targets);
+      const values = rows.map(({team,sameMonthFiledGmv,otherMonthFiledGmv}) =>
+        ({teamId:team.id,sameMonthFiledGmv,otherMonthFiledGmv}));
+      return {section,groupBy:'team',values};
+    }
     if (section === 'projects') {
       const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(targets,async ({team,scope}) => ({
         teamId:team.id,...await this.comparisonProjectRanking(scope),
@@ -1327,7 +1344,7 @@ export class ApiController {
     const actor=accountUser(id);
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
-    if(!['performance','history','projects'].includes(section))return {error:'INVALID_SECTION'};
+    if(!['performance','history','projects','deal-breakdown'].includes(section))return {error:'INVALID_SECTION'};
     if (!['member','team'].includes(groupBy)) return {error:'INVALID_SCOPE'};
     const departments = store.departments ?? [];
     const leadDepartments = departments.filter(department => leadsDepartment(actor,department,store.teams));
@@ -1353,12 +1370,21 @@ export class ApiController {
         const values = await withCrmPriority('reference', () => this.liveHistoricalMemberValues(selected,cutoff));
         return {section,endDate:cutoff,values};
       }
-      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(selected,async member => ({
+      const targets = selected.map(member => ({
         memberId:member.id,
-        ...await this.comparisonProjectRanking({
+        scope:{
           startDate,endDate,brand:brandForMember(store.teams,member),
           crmEmployeeIds:member.crmEmployeeId ? [member.crmEmployeeId] : [],bindingRequired:true,
-        }),
+        },
+      }));
+      if (section === 'deal-breakdown') {
+        const rows = await this.comparisonDealBreakdown(targets);
+        const values = rows.map(({memberId,sameMonthFiledGmv,otherMonthFiledGmv}) =>
+          ({memberId,sameMonthFiledGmv,otherMonthFiledGmv}));
+        return {section,values};
+      }
+      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(targets,async ({memberId,scope}) => ({
+        memberId,...await this.comparisonProjectRanking(scope),
       }),2));
       return {section,values};
     }

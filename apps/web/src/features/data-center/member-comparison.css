@@ -20,7 +20,7 @@
 .comparison-heading h3 small { margin-left: 8px; color: #726b82; font-size: 13px; font-weight: 500; }
 .comparison-toolbar { margin-top: 14px; flex-wrap: wrap; }
 .comparison-filters { flex-wrap: wrap; }
-.comparison-sort-controls { display: none; }
+.comparison-sort-controls { flex-wrap: wrap; max-width: 100%; }
 
 .comparison-toolbar select, .comparison-toolbar input {
   min-width: 0;
@@ -60,11 +60,6 @@
 }
 
 .comparison-table .comparison-name { width: 105px; text-align: left; padding-left: 8px; }
-.comparison-table thead th:nth-child(12),
-.comparison-table thead th:nth-child(14) { width: 82px; }
-.comparison-table thead th:nth-child(15),
-.comparison-table thead th:nth-child(16) { width: 93px; }
-
 .comparison-table th, .comparison-table td {
   padding: 12px 5px;
   border-bottom: 1px solid #eeebf4;
@@ -159,7 +154,6 @@
 .comparison-footer > div { white-space: nowrap; }
 
 @container member-comparison (width < 1340px) {
-  .comparison-sort-controls { display: flex; flex-wrap: wrap; }
   .comparison-table, .comparison-table tbody { display: block; }
   .comparison-table thead { display: none; }
   .comparison-table tbody tr {

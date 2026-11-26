@@ -38,10 +38,12 @@ export const comparisonColumns: ComparisonColumn[] = [
   {key:'arrivalRate', label:'到院率', unit:'%', hint:'本期到院人数 ÷ 本期实际派单客户，可能超过 100%。'},
   {key:'arrivalDealRate', label:'到院成交率', unit:'%', hint:'本期成交人数 ÷ 本期到院人数，可能超过 100%。'},
   {key:'gmv', label:'成交金额', unit:'元'},
+  {key:'sameMonthFiledGmv', label:'当月建档成交金额', unit:'元', hint:'所选日期内，客户建档与成交主单归入同一自然月的有效成交金额。'},
+  {key:'otherMonthFiledGmv', label:'非当月建档成交金额', unit:'元', hint:'所选日期内，客户建档与成交主单归入不同自然月的有效成交金额。'},
   {key:'dealCustomers', label:'成交人数', unit:'人'},
   {key:'averageOrderValue', label:'客单价', unit:'元'},
   {key:'periodDispatchValue', label:'当月派单客户价值', unit:'元/人', emphasis:true, hint:'跟随页面所选日期：同期成交金额 ÷ 实际派单去重客户。'},
-  {key:'historyValue', label:'历史派单客户价值', unit:'元/人', emphasis:true, hint:'从工作台记录的入职日起，截止所选月份上月末。按页读取历史值。'},
+  {key:'historyValue', label:'历史派单客户价值', unit:'元/人', emphasis:true, hint:'从工作台记录的入职日起，截止所选月份上月末。'},
 ];
 
 export function compareMemberRows(rows: ComparisonRow[], key: string, descending = true) {

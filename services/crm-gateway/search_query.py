@@ -38,6 +38,9 @@ REQUIRED_FIELDS = {
 }
 
 
+DEAL_FILING_PROFILE = "deal_filing_breakdown"
+DEAL_FILING_MEASURES = {"same_month_filed_deal_amount", "other_month_filed_deal_amount"}
+
 def live(row: dict[str, Any]) -> bool:
     return int(row.get("del_flag") or 0) != 1
 
@@ -358,6 +361,33 @@ class SearchSource:
             raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_RELATION_UNAVAILABLE")
         return [row for row in self._known.get(kind, {}).values() if str(row[parent_field]) in parent_ids and live(row)]
 
+    def deal_filing_breakdown(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
+        from app import Metrics
+        deals = self.records_in_range_for_channels("deals", start, end, channels)
+        totals = {field: Decimal(0) for field in DEAL_FILING_MEASURES}
+        customers = self._known.get("customers", {})
+
+        def local_month(value: Any) -> str:
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo:
+                timestamp = timestamp.astimezone(BEIJING)
+            return timestamp.date().isoformat()[:7]
+
+        try:
+            for deal in deals:
+                if not Metrics._valid_deal(deal):
+                    continue
+                customer = customers[str(deal["customer_id"])]
+                same_month = local_month(customer["create_time"]) == local_month(deal["create_time"])
+                amount = Decimal(str(deal["amount"]))
+                if not amount.is_finite() or amount < 0 or amount != amount.quantize(Decimal(".01")):
+                    raise InvalidOperation()
+                field = "same_month_filed_deal_amount" if same_month else "other_month_filed_deal_amount"
+                totals[field] += amount
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE") from error
+        return {**{field: float(amount) for field, amount in totals.items()}, "metric_source": "OPEN_PLATFORM_QUERY"}
+
     def lead_summary(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
         # Same customer predicate/window/dedup as metric_summary, but no
         # dispatch/deal dependency for a valid-leads-only consumer.
@@ -467,6 +497,8 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
+        if operation == DEAL_FILING_PROFILE and any(not scope["crm_employee_ids"] for scope in scopes):
+            raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
         if operation == 'dispatch_goal':
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics_enabled:
@@ -566,6 +598,8 @@ class SearchQueries(DirectQueries):
                         value = metrics.dispatch_distribution(*args)
                     elif operation == "recent_deals":
                         value = {"deals":metrics.recent_deals(scope["date_from"][:7],scope["brand"],scope["crm_employee_ids"],limit)}
+                    elif operation == DEAL_FILING_PROFILE:
+                        value = source.deal_filing_breakdown(channels, scope["date_from"], scope["date_to"])
                     elif operation == "historical_summary":
                         value = metrics.historical_summary(*args)
                     else:
@@ -960,7 +994,7 @@ class SearchQueries(DirectQueries):
         return self._operation("lead_summary", scopes)
 
     def projected_summaries(self, scopes, profile):
-        if profile not in set(FACT_PROFILES)|{'dispatch_goal'} or not 1 <= len(scopes) <= 100:
+        if profile not in set(FACT_PROFILES)|{'dispatch_goal', DEAL_FILING_PROFILE} or not 1 <= len(scopes) <= 100:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_BATCH")
         return self._operation(profile, scopes)
 

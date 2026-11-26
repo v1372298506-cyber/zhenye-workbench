@@ -12,7 +12,11 @@ const detailQuery = (path:string) => new URL(path,'http://localhost').searchPara
 const memberIds = (path:string) => detailQuery(path).get('memberIds')!.split(',');
 const fixture = (path:string) => {
  const section=detailQuery(path).get('section');
- if(section==='history')return {values:memberIds(path).map(memberId=>({memberId,startDate:'2025-01-01',endDate:'2026-10-31',syncStatus:'SUCCESS',dispatchCustomerValue:77}))};
+ if(section==='history')return {values:memberIds(path).map(memberId=>({memberId,startDate:'2025-01-01',endDate:'2026-10-31',syncStatus:'SUCCESS',dispatchCustomerValue:memberId==='m11'?null:77+Number(memberId.slice(1))}))};
+ if(section==='deal-breakdown')return {values:memberIds(path).map(memberId=>{
+  const i=Number(memberId.slice(1));
+  return {memberId,sameMonthFiledGmv:400+i,otherMonthFiledGmv:600};
+ })};
  if(section==='projects')return {values:memberIds(path).map(memberId=>({memberId,status:'SUCCESS',projects:[{id:'1',name:'眼综合',dispatchCustomers:4,share:40}]}))};
  return data;
 };
@@ -38,14 +42,14 @@ it('shows metrics immediately and includes each member’s project name, count a
  expect(api).toHaveBeenCalledTimes(1);
  expect(container.querySelectorAll('tbody tr')).toHaveLength(10);
  const firstRow=container.querySelector('tbody tr')!;
- expect(firstRow.querySelectorAll('td')).toHaveLength(16);
- for(const label of ['首次派单','到院成交率','当月派单客户价值','历史派单客户价值','派单项目 TOP5']) {
+ expect(firstRow.querySelectorAll('td')).toHaveLength(18);
+ for(const label of ['首次派单','到院成交率','当月派单客户价值','历史派单客户价值','当月建档成交金额','非当月建档成交金额','派单项目 TOP5']) {
    expect(firstRow.textContent).toContain(label);
  }
  expect(firstRow.textContent).toContain('1,000');
  expect(firstRow.textContent).toContain('读取中');
  await loadDetails();
- expect(api).toHaveBeenCalledTimes(3);
+ expect(api).toHaveBeenCalledTimes(4);
  expect(firstRow.textContent).toContain('77');
  expect(firstRow.querySelector('.comparison-project-list')?.textContent).toContain('眼综合4 人40%');
 });
@@ -71,7 +75,7 @@ it('filters departments locally and requests details only for the current member
  expect(container.textContent).toContain('乙组');
  expect(container.textContent).not.toContain('成员0');
  await loadDetails();
- expect(api).toHaveBeenCalledTimes(3);
+ expect(api).toHaveBeenCalledTimes(4);
  expect(memberIds(detailCalls('history')[0])).toEqual(['m10','m11','m12']);
  expect(memberIds(detailCalls('projects')[0])).toEqual(['m10','m11','m12']);
 });
@@ -124,4 +128,37 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
  expect(container.textContent).toContain('再生4 人40%');
  expect(detailQuery(detailCalls('projects').at(-1)!).get('teamIds')).toBe('t2');
  expect(detailQuery(detailCalls('projects').at(-1)!).get('memberIds')).toBeNull();
+});
+
+it.each([
+ ['historyValue','history','成员12'],
+ ['sameMonthFiledGmv','deal-breakdown','成员12'],
+])('sorts %s across the whole filter before paginating',async(key,section,highest)=>{
+ await render();
+ await loadDetails();
+ const select=container.querySelector('select[aria-label="排序指标"]') as HTMLSelectElement;
+ await act(async()=>{select.value=key;select.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect(container.textContent).toContain('完成后更新排序');
+ await loadDetails();
+ expect(container.querySelector('tbody th b')?.textContent).toBe(highest);
+ expect(detailCalls(section).every(path=>memberIds(path).length<=10)).toBe(true);
+ const readCount=detailCalls(section).length;
+ await click('降序 ↓');
+ await loadDetails();
+ expect(container.querySelector('tbody th b')?.textContent).toBe('成员0');
+ expect(detailCalls(section)).toHaveLength(readCount);
+ if(section==='history'){
+  await click('下一页');
+  expect(container.querySelector('tbody tr:last-child th b')?.textContent).toBe('成员11');
+ }
+});
+
+it('keeps amount breakdown pending when the separately read total differs',async()=>{
+ vi.mocked(api).mockImplementation(path=>Promise.resolve(detailQuery(path).get('section')==='deal-breakdown'
+   ? {values:memberIds(path).map(memberId=>({memberId,sameMonthFiledGmv:1,otherMonthFiledGmv:2}))}
+   : fixture(path)) as any);
+ await render();
+ await loadDetails();
+ expect(container.querySelector('tbody tr')?.textContent).toContain('金额已变动，请刷新对比');
+ expect(container.querySelector('tbody tr')?.textContent).toContain('1,000');
 });
