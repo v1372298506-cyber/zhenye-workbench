@@ -575,7 +575,7 @@ class SearchQueries(DirectQueries):
             available=self.analytics.available(deadline)
             supported=('dispatch_project' in self.analytics.supported_dimensions and 'dispatched_customers' in self.analytics.supported_metrics) if operation=='dispatch_project_counts' else available and set(analytics_addons.DISPATCH+analytics_addons.DEAL)<=self.analytics.supported_metrics
             if supported:
-                return self._analytics_sales(scopes,deadline,counts_only=operation=='dispatch_project_counts')
+                return self._analytics_project_counts(scopes,deadline) if operation=='dispatch_project_counts' else self._analytics_sales(scopes,deadline)
             budget_seconds=max(0,deadline-time.monotonic())
         if operation=='dispatch_project_counts':
             # The small project ranking must not trigger legacy detail scans.
@@ -689,8 +689,10 @@ class SearchQueries(DirectQueries):
             selected = ["dispatched_customers", "filed_dispatched_customers"]
         if operation == 'dispatch_goal':
             selected = ['first_dispatched_customers']
-        addon_fields = (list(analytics_addons.S01) if operation=='summary' else ['first_dispatched_customers'])+['total_customers']
-        addon_available = operation in {'summary','member_progress','ranking','trend','management'} and set(addon_fields)<=self.analytics.supported_metrics
+        addon_fields = (list(analytics_addons.S01) if operation in {'summary','comparison'} else ['first_dispatched_customers'])+['total_customers']
+        if operation=='comparison':
+            addon_fields=[field for field in addon_fields if field in self.analytics.supported_metrics]
+        addon_available = operation in {'summary','comparison','member_progress','ranking','trend','management'} and len(addon_fields)>1 and set(addon_fields)<=self.analytics.supported_metrics
         # Combine only when the catalog also permits employee filtering for
         # EVERY selected metric. Otherwise retain the verified two-stage path.
         # The analytics contract allows at most ten metrics in one query. The
@@ -725,6 +727,8 @@ class SearchQueries(DirectQueries):
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
             queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline,
                 addon=use_addon_reader)
+            if operation=='comparison' and inline_addons:
+                queried=self._recover_comparison_core(scopes,owners,queried,metrics,deadline)
             addon_values={}
             if addon_available and not inline_addons:
                 extra_plans=[];extra_keys={};extra_owners=[]
@@ -745,7 +749,7 @@ class SearchQueries(DirectQueries):
                            and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
             # Share one request-local read across successful member scopes;
             # neither retry failed facts nor scan six unused trend months.
-            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in {"summary", "member_progress", "ranking", "trend", "management"} else None
+            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"} else None
             for index, planned, channels, filters in owners:
                 value = queried[planned]
                 if "error" in value:
@@ -766,7 +770,7 @@ class SearchQueries(DirectQueries):
                     except OpenPlatformError as error:
                         results[index] = {"error": {"status": error.status, "detail": error.detail}}
                         continue
-                if operation in {"summary", "member_progress", "ranking", "trend", "management"}:
+                if operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"}:
                     scope = scopes[index]
                     if rate_source is not None and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
                         value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}
@@ -784,7 +788,65 @@ class SearchQueries(DirectQueries):
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
         return results
 
-    def _analytics_sales(self, scopes, deadline, counts_only=False):
+    def _recover_comparison_core(self, scopes, owners, queried, metrics, deadline):
+        # The compact request can hit an upstream optional-metric failure.
+        # Recover the six core facts for those scopes only; never requery a
+        # forbidden scope or an already successful item.
+        recoverable = {"OPEN_PLATFORM_DATA_UNAVAILABLE", "OPEN_PLATFORM_QUERY_TIMEOUT",
+                       "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE", "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE",
+                       "OPEN_PLATFORM_QUERY_STATS_ATTRIBUTION_INCOMPLETE"}
+        plans, keys, retry_owners = [], {}, []
+        for index, original, channels, filters in owners:
+            if queried[original].get("error", {}).get("detail") not in recoverable:
+                continue
+            scope=scopes[index]
+            body=analytics_query(scope["date_from"], scope["date_to"], filters, FACT_PROFILES["comparison"])
+            key=json.dumps(body, sort_keys=True)
+            if key not in keys:
+                keys[key]=len(plans)
+                plans.append((body,len(channels)))
+            retry_owners.append((index,keys[key],channels,filters))
+        if not plans or time.monotonic() >= deadline:
+            return queried
+        recovered,_=self._analytics_scope_facts("comparison",scopes,retry_owners,plans,metrics,deadline)
+        by_scope={index: recovered[plan] for index,plan,_,_ in retry_owners}
+        for index,original,_,_ in owners:
+            value=by_scope.get(index)
+            if value and "error" not in value:
+                detail=queried[original].get("error",{}).get("detail")
+                if detail:
+                    queried[original]={**value,"funnel_warning":"附加指标暂不可用："+detail}
+        return queried
+
+    def _analytics_project_counts(self, scopes, deadline):
+        from app import Metrics
+        source=SearchSource(self,scopes,max(0,deadline-time.monotonic()),include_details=False)
+        metrics=Metrics(source)
+        results=[None]*len(scopes)
+        plans, positions = [], []
+        try:
+            self._prefetch_analytics_scope(source,metrics,scopes)
+        except OpenPlatformError as error:
+            return [{'error':{'status':error.status,'detail':error.detail}} for _ in scopes]
+        for index,scope in enumerate(scopes):
+            try:
+                if scope['crm_employee_ids']:
+                    source.require_employees(scope['crm_employee_ids'],metrics.employees)
+                channels,warning=metrics.channel_scope(scope['brand'],scope['crm_employee_ids'])
+                if warning or not channels:
+                    raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED')
+                filters=self._analytics_channel_filter(metrics,channels)
+                people=scope['crm_employee_ids'] if self.analytics.employee_filters else ()
+                body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,['dispatched_customers'],people,'dispatch_project')
+                plans.append((body,len(channels)))
+                positions.append(index)
+            except OpenPlatformError as error:
+                results[index]={'error':{'status':error.status,'detail':error.detail}}
+        for index,result in zip(positions,analytics_addons.dispatch_counts_batch(self.analytics,plans,deadline)):
+            results[index]=result
+        return results
+
+    def _analytics_sales(self, scopes, deadline):
         from app import Metrics
         source=SearchSource(self,scopes,max(0,deadline-time.monotonic()),include_details=False)
         metrics=Metrics(source);results=[]
@@ -797,10 +859,6 @@ class SearchQueries(DirectQueries):
                 filters=self._analytics_channel_filter(metrics,channels)
                 people=scope['crm_employee_ids'] if self.analytics.employee_filters else ()
                 make=lambda fields,dim=None:analytics_addons.request(scope['date_from'],scope['date_to'],filters,fields,people,dim)
-                if counts_only:
-                    rows,_=analytics_addons.projects(self.analytics,make(['dispatched_customers'],'dispatch_project'),len(channels),deadline,counts_only=True)
-                    results.append({'rows':[{'dispatch_projects':rows,'metric_source':'OPEN_PLATFORM_QUERY'}]})
-                    continue
                 dispatch,_=analytics_addons.projects(self.analytics,make(analytics_addons.DISPATCH,'dispatch_project'),len(channels),deadline)
                 deals,reconciliation=analytics_addons.projects(self.analytics,make(analytics_addons.DEAL,'deal_project'),len(channels),deadline)
                 value={'deal_orders':reconciliation['deal_orders'],'deal_customers':reconciliation['deal_customers'],'deal_amount':reconciliation['main_amount']}
@@ -1072,8 +1130,11 @@ class SearchQueries(DirectQueries):
             raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
         return result["rows"][0]
 
+    def dispatch_project_count_batches(self, scopes):
+        return self._operation('dispatch_project_counts',scopes)
+
     def dispatch_project_counts(self, start, end, brand, employee_ids):
-        result=self._operation('dispatch_project_counts',[self.scope(start,end,brand,employee_ids)])[0]
+        result=self.dispatch_project_count_batches([self.scope(start,end,brand,employee_ids)])[0]
         if 'error' in result:raise OpenPlatformError(result['error']['status'],result['error']['detail'])
         return result['rows'][0]
 

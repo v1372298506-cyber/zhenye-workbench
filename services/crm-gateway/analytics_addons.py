@@ -75,6 +75,72 @@ def summary_values(row, body, meta):
     return {**values,'metric_source':'OPEN_PLATFORM_QUERY'}
 
 
+def dispatch_count(row, seen):
+    dimensions=row.get('dimensions')
+    metrics=row.get('metrics')
+    if not isinstance(dimensions,dict) or not isinstance(metrics,dict):
+        raise invalid()
+    obj=dimensions.get('dispatch_project')
+    if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool:
+        raise invalid()
+    tenant,project=obj.get('tenant_id'),obj.get('project_id')
+    if ('tenant_id' in obj and not isinstance(tenant,str)) or (project is not None and not isinstance(project,str)):
+        raise invalid()
+    identity=(tenant,project,obj['unmarked'])
+    if identity in seen:
+        raise invalid()
+    seen.add(identity)
+    name='未标记项目' if obj['unmarked'] else obj.get('project_name')
+    if not isinstance(name,str) or not name.strip():
+        raise invalid()
+    return {'name':name,'project_id':project,'tenant_id':tenant,
+            'dispatch_customers':scalar(metrics.get('dispatched_customers'))}
+
+
+def dispatch_counts_batch(analytics, plans, deadline):
+    def read_all(body, count):
+        try:
+            rows,_=projects(analytics,body,count,deadline,counts_only=True)
+            return {'rows':[{'dispatch_projects':rows,'metric_source':'OPEN_PLATFORM_QUERY'}]}
+        except OpenPlatformError as error:
+            return {'error':{'status':error.status,'detail':error.detail}}
+
+    if len(plans)==1:
+        return [read_all(*plans[0])]
+
+    def parse(response, body, count, batch=False):
+        meta=response.get('meta')
+        if not batch or meta is not None or body['filters'].get('employee_ids'):
+            analytics._meta(meta,body,count,batch=batch,effective=response.get('effective_period'))
+        rows,paging=response.get('rows'),response.get('paging')
+        if (not isinstance(rows,list) or not isinstance(paging,dict) or type(paging.get('row_count')) is not int
+            or paging['row_count']!=len(rows) or 'next_page_token' not in paging):
+            raise invalid()
+        token=paging['next_page_token']
+        if token is not None:
+            if not isinstance(token,str) or not token:
+                raise invalid()
+            # The existing complete paging reader validates successive scope
+            # fingerprints. Use it only for the scopes with more results.
+            return {'needs_pages':True}
+        effective=response.get('effective_period') if batch else meta.get('effective_period')
+        seen=set()
+        counts=[]
+        for row in rows:
+            if not isinstance(row,dict):
+                raise invalid()
+            row_window(row,body,effective)
+            counts.append(dispatch_count(row,seen))
+        return {'rows':[{'dispatch_projects':counts,'metric_source':'OPEN_PLATFORM_QUERY'}]}
+
+    results=analytics._plans(plans,deadline,parse)
+    for index, result in enumerate(results):
+        if not result.get('needs_pages'):
+            continue
+        results[index]=read_all(*plans[index])
+    return results
+
+
 def projects(analytics, body, count, deadline, counts_only=False):
     rows=[];tokens=set();seen=set();stamp=None;reconciliation=None
     requested=dict(body)
@@ -104,13 +170,12 @@ def projects(analytics, body, count, deadline, counts_only=False):
             reconciliation=rec;safe_reconciliation=parsed
         for row in page:
             row_window(row,requested,meta.get('effective_period'))
+            if counts_only and dimension=='dispatch_project':
+                rows.append(dispatch_count(row,seen))
+                continue
             obj=row.get('dimensions',{}).get(dimension)
             if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool:raise invalid()
-            # Count-only dispatch_project keeps the original response shape:
-            # the documented legacy query omits tenant_id. Never invent one
-            # or relax the tenant requirement for S02 cohort/deal queries.
-            legacy_counts=counts_only and dimension=='dispatch_project' and 'tenant_id' not in obj
-            if not legacy_counts and not isinstance(obj.get('tenant_id'),str):raise invalid()
+            if not isinstance(obj.get('tenant_id'),str):raise invalid()
             identity=(obj.get('tenant_id'),obj.get('project_id'),obj['unmarked'])
             if identity in seen:raise invalid()
             seen.add(identity)
@@ -119,9 +184,6 @@ def projects(analytics, body, count, deadline, counts_only=False):
             result={'name':name,'project_id':obj.get('project_id'),'tenant_id':obj.get('tenant_id')}
             fields=row.get('metrics',{})
             if dimension=='dispatch_project':
-                if counts_only:
-                    rows.append({**result,'dispatch_customers':scalar(fields.get('dispatched_customers'))})
-                    continue
                 result.update(dispatch_customers=scalar(fields.get('dispatched_customers')),
                               deal_customers=scalar(fields.get('dispatch_cohort_deal_customers')),
                               gmv=scalar(fields.get('dispatch_cohort_deal_gmv'),True))

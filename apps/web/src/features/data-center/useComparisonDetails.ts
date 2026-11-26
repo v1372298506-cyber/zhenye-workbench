@@ -1,7 +1,10 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type RefObject} from 'react';
 import {api} from '../../api';
 
 export const comparisonPageSize = 10;
+
+type ComparisonCache<T> = RefObject<{scope:string; values:Record<string,T>} | undefined>;
+export const useComparisonCache = <T,>(): ComparisonCache<T> => useRef(undefined);
 
 export function useComparisonDetails<T extends {memberId?:string;teamId?:string}>(
   section: 'history' | 'projects' | 'deal-breakdown',
@@ -11,14 +14,15 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
   refresh: number,
   groupBy: 'member' | 'team',
   isValid: (value:T) => boolean,
+  shared?: ComparisonCache<T>,
 ) {
   const scope = JSON.stringify([section,query,refresh,groupBy]);
-  const [results,setResults] = useState<{scope:string; values:Record<string,T>}>();
+  const local = useComparisonCache<T>();
+  const cache = shared ?? local;
+  const [,refreshView] = useState(0);
   const [pending,setPending] = useState('');
   const [failure,setFailure] = useState('');
   const [revision,setRevision] = useState(0);
-  const cache = useRef(results);
-  cache.current = results;
   const request = JSON.stringify([scope,ids,revision]);
 
   useEffect(() => {
@@ -44,10 +48,9 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
             || data.values.some(value => !value || !isValid(value))) throw Error('invalid comparison details');
           const byId = new Map(data.values.map(value => [groupBy === 'team' ? value.teamId : value.memberId,value]));
           if (batch.some(id => !byId.has(id))) throw Error('invalid comparison scope');
-          setResults(previous => ({
-            scope,
-            values:{...(previous?.scope === scope ? previous.values : {}),...Object.fromEntries(byId)},
-          }));
+          const previous=cache.current;
+          cache.current={scope,values:{...(previous?.scope === scope ? previous.values : {}),...Object.fromEntries(byId)}};
+          refreshView(value=>value+1);
         }
       } catch {
         if (!controller.signal.aborted) setFailure(request);
@@ -60,20 +63,17 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
       window.clearTimeout(timer);
       controller.abort();
     };
-  },[active,section,scope,query,ids,request,groupBy,isValid]);
+  },[active,cache,section,scope,query,ids,request,groupBy,isValid]);
 
   return {
-    values:results?.scope === scope ? results.values : undefined,
+    values:cache.current?.scope === scope ? cache.current.values : undefined,
     loading:!!ids && pending === request,
     error:!!ids && failure === request,
     retry:(failedIds?: string[]) => {
-      if (failedIds?.length) {
-        setResults(previous => {
-          if (previous?.scope !== scope) return previous;
-          const values = {...previous.values};
-          for (const id of failedIds) delete values[id];
-          return {scope,values};
-        });
+      if (failedIds?.length && cache.current?.scope === scope) {
+        const values={...cache.current.values};
+        for (const id of failedIds) delete values[id];
+        cache.current={scope,values};
       }
       setRevision(value => value + 1);
     },

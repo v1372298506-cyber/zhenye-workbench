@@ -141,7 +141,7 @@ it.each([
  expect(container.textContent).toContain('完成后更新排序');
  await loadDetails();
  expect(container.querySelector('tbody th b')?.textContent).toBe(highest);
- expect(detailCalls(section).every(path=>memberIds(path).length<=10)).toBe(true);
+ expect(detailCalls(section).map(path=>memberIds(path).length)).toEqual([10,3]);
  const readCount=detailCalls(section).length;
  await click('降序 ↓');
  await loadDetails();

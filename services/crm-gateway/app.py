@@ -902,6 +902,25 @@ def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Heade
     except Exception as error:raise to_http(error)
 
 
+@app.post('/v1/dispatch-project-counts-batch')
+def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Optional[str]=Header(default=None)):
+    authorize(authorization)
+    if not 1 <= len(items) <= 10:
+        raise HTTPException(400, "invalid batch size")
+    try:
+        reader=direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader,SearchQueries):
+            raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
+        scopes=[]
+        for item in items:
+            start,end=query_range({key:value for key,value in {'date_from':item.date_from,'date_to':item.date_to}.items() if value})
+            if not item.crm_employee_ids:
+                raise OpenPlatformError(400,'OPEN_PLATFORM_QUERY_INVALID_SCOPE')
+            scopes.append(reader.scope(start,end,item.brand,item.crm_employee_ids))
+        return {'results':reader.dispatch_project_count_batches(scopes)}
+    except Exception as error:
+        raise to_http(error)
+
 @app.post("/v1/dispatch-distribution")
 def dispatch_distribution(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     authorize(authorization)

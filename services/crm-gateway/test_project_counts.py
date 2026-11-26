@@ -1,6 +1,5 @@
 import copy
 import unittest
-from unittest.mock import patch
 from open_platform import OpenPlatformError
 from search_query import SearchQueries
 from test_analytics_query import AnalyticsProvider,metric
@@ -14,9 +13,7 @@ class CountsProvider(AnalyticsProvider):
 class ProjectCountsTest(unittest.TestCase):
     def test_counts_only_reuses_the_sales_project_dimension_without_deals_or_detail_scans(self):
         provider=CountsProvider();reader=SearchQueries(provider,analytics_enabled=True)
-        with patch.object(reader,'_analytics_sales',wraps=reader._analytics_sales) as sales:
-            value=reader.dispatch_project_counts('2026-10-13','2026-10-13','ZHENYAN',['1'])
-        self.assertTrue(sales.call_args.kwargs['counts_only'])
+        value=reader.dispatch_project_counts('2026-10-13','2026-10-13','ZHENYAN',['1'])
         self.assertEqual([r['dispatch_customers'] for r in value['dispatch_projects']],[1,1])
         queries=[body for _,path,body in provider.calls if path.endswith('/query')]
         self.assertEqual(len(queries),1);self.assertEqual(queries[0]['metrics'],['dispatched_customers'])
@@ -24,6 +21,21 @@ class ProjectCountsTest(unittest.TestCase):
         self.assertEqual(queries[0]['filters']['channel_ids'],['10'])
         self.assertFalse(any('/customers/' in path or '/dispatches/' in path or '/deals/' in path for _,path,_ in provider.calls))
         self.assertTrue(all(r['tenant_id'] is None for r in value['dispatch_projects']))
+    def test_batch_reads_each_authorized_scope_once_and_keeps_the_denied_scope_separate(self):
+        provider=CountsProvider()
+        reader=SearchQueries(provider,analytics_enabled=True)
+        scopes=[reader.scope('2026-10-13','2026-10-13',brand,[employee])
+                for brand,employee in [('ZHENYAN','1'),('YEMEI','1'),('YEMEI','2')]]
+        first,denied,last=reader.dispatch_project_count_batches(scopes)
+        self.assertEqual([r['dispatch_customers'] for r in first['rows'][0]['dispatch_projects']],[1,1])
+        self.assertIn('error',denied)
+        self.assertEqual(last['rows'][0]['dispatch_projects'],[])
+        batches=[body for _,path,body in provider.calls if path.endswith('/query/batch')]
+        self.assertEqual(len(batches),1)
+        self.assertEqual(len(batches[0]['queries']),2)
+        self.assertTrue(all(item['query']['dimensions']==['dispatch_project'] and
+                            item['query']['metrics']==['dispatched_customers'] for item in batches[0]['queries']))
+
     def test_count_only_preserves_an_explicit_tenant_but_rejects_a_malformed_one(self):
         for tenant in ('1',None,1):
             provider=CountsProvider()

@@ -3,7 +3,7 @@ import {Alert,Button,Select} from 'antd';
 import dayjs from 'dayjs';
 import {api} from '../../api';
 import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
-import {comparisonPageSize as pageSize,useComparisonDetails} from './useComparisonDetails';
+import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
 import './member-comparison.css';
 
 type History = {
@@ -137,8 +137,10 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const offset = (currentPage - 1) * pageSize;
   const defaultPageIds = rowIds(preliminary.slice(offset,offset + pageSize));
   const allIds = sortByDetail ? rowIds(filtered) : '';
-  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,revision,groupBy,validHistory);
-  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,revision,groupBy,validDealBreakdown);
+  const historyCache=useComparisonCache<History>();
+  const breakdownCache=useComparisonCache<DealBreakdown>();
+  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,revision,groupBy,validHistory,historyCache);
+  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,revision,groupBy,validDealBreakdown,breakdownCache);
   const sortDetails = sortHistory ? allHistory : allBreakdown;
   const detailsReady = !sortByDetail || filtered.every(row => Object.hasOwn(sortDetails.values ?? {},row.id));
   const sorted = sortByDetail && detailsReady ? compareMemberRows(filtered.map(row => {
@@ -149,8 +151,8 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   }),sort.key,sort.descending) : preliminary;
   const visible = sorted.slice(offset,offset + pageSize);
   const ids = detailsReady ? rowIds(visible) : defaultPageIds;
-  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory);
-  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown);
+  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory,historyCache);
+  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown,breakdownCache);
   const projects = useComparisonDetails('projects',scope,ids,active,revision,groupBy,validProjects);
   const incompleteRows = filtered.filter(row => row.syncStatus === 'STALE' && row.warning).length;
   const historyRead = sortHistory ? allHistory : history;

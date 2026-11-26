@@ -26,6 +26,7 @@ FACTS = {
 }
 REASONS = REASONS | {"source_value_invalid"}
 FACT_PROFILES={
+    'comparison':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel','deal_orders'],
     'customer_count':['total_customers'],
     'management':['total_customers','valid_customers','dispatched_customers'],
     'performance':['valid_customers','dispatched_customers','deal_gmv_current_channel'],

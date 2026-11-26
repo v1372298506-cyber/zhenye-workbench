@@ -1237,13 +1237,19 @@ export class ApiController {
     const rows=await loadRows();
     return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};
   }
-  private async comparisonProjectRanking(scope:GatewayScope) {
-    if (!scope.crmEmployeeIds?.length) return {projects:null,status:'UNBOUND' as const};
-    try {
-      return {projects:rankDispatchProjects(await this.crm.dispatchProjectCounts(scope)),status:'SUCCESS' as const};
-    } catch {
-      return {projects:null,status:'UNAVAILABLE' as const};
-    }
+  private async comparisonProjectRankings<Row extends {scope:GatewayScope}>(targets:Row[]) {
+    const bound=targets.filter(({scope})=>!!scope.crmEmployeeIds?.length);
+    const results=await withCrmPriority('reference',()=>this.crm.dispatchProjectCountsBatch(bound.map(({scope})=>scope)));
+    const byTarget=new Map(bound.map((target,index)=>[target,results[index]]));
+    return targets.map(target=>{
+      const rows=byTarget.get(target);
+      if(!target.scope.crmEmployeeIds?.length)return {...target,projects:null,status:'UNBOUND' as const};
+      if(rows){
+        try{return {...target,projects:rankDispatchProjects(rows),status:'SUCCESS' as const};}
+        catch{/* An invalid total leaves just this row unavailable. */}
+      }
+      return {...target,projects:null,status:'UNAVAILABLE' as const};
+    });
   }
 
   private async comparisonDealBreakdown<Row extends {scope:GatewayScope}>(targets:Row[]) {
@@ -1298,16 +1304,15 @@ export class ApiController {
       return {section,groupBy:'team',values};
     }
     if (section === 'projects') {
-      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(targets,async ({team,scope}) => ({
-        teamId:team.id,...await this.comparisonProjectRanking(scope),
-      }),2));
+      const rows=await this.comparisonProjectRankings(targets);
+      const values=rows.map(({team,projects,status})=>({teamId:team.id,projects,status}));
       return {section,groupBy:'team',values};
     }
 
     // Each CRM scope contains one team's distinct channels, even if several
     // employees are attached to the same channel.
     const bound = targets.filter(({scope}) => scope.crmEmployeeIds.length > 0);
-    const summaries = bound.length ? await this.crm.summaries(bound.map(({scope}) => scope)) : [];
+    const summaries = bound.length ? await this.crm.facts('comparison',bound.map(({scope}) => scope)) : [];
     const summaryByTeam = new Map(bound.map(({team},index) => [team.id,summaries[index]]));
     const operatorTeam = new Map(targets.flatMap(({team,members}) =>
       members.filter(member => member.role === 'OPERATOR').map(member => [member.id,team.id] as const)));
@@ -1383,15 +1388,14 @@ export class ApiController {
           ({memberId,sameMonthFiledGmv,otherMonthFiledGmv}));
         return {section,values};
       }
-      const values = await withCrmPriority('reference', () => mapWithCrmConcurrency(targets,async ({memberId,scope}) => ({
-        memberId,...await this.comparisonProjectRanking(scope),
-      }),2));
+      const rows=await this.comparisonProjectRankings(targets);
+      const values=rows.map(({memberId,projects,status})=>({memberId,projects,status}));
       return {section,values};
     }
     const bound=members.filter(member=>member.crmEmployeeId);
     // One scope batch, allowing the gateway's native employee grouping. Never
     // call the full weekly report for each row or sum member DISTINCT totals.
-    const facts=await this.crm.summaries(bound.map(member=>({startDate,endDate,brand:brandForMember(store.teams,member),crmEmployeeIds:[member.crmEmployeeId!],bindingRequired:true})));
+    const facts=await this.crm.facts('comparison',bound.map(member=>({startDate,endDate,brand:brandForMember(store.teams,member),crmEmployeeIds:[member.crmEmployeeId!],bindingRequired:true})));
     const byId=new Map(bound.map((member,index)=>[member.id,facts[index]]));
     const messages=new Map<string,number>();
     for(const report of store.dailyReports)if(report.date>=startDate&&report.date<=endDate)messages.set(report.userId,(messages.get(report.userId)??0)+report.privateMessages);
@@ -1400,7 +1404,7 @@ export class ApiController {
       return {id:member.id,name:member.name,username:member.username,role:member.role,teamId:team!.id,joinedAt:beijingMemberDate(member.joinedAt),syncStatus:summary?.syncStatus??'STALE',warning:!member.crmEmployeeId?'待绑定 CRM 员工 ID':summary?.warning,...comparisonMetrics(summary,messages.get(member.id)??0)};
     }),updatedAt:new Date().toISOString()};
   }
-  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string) {
+  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     if(section!=='all'&&section!=='week'&&section!=='month')return {error:'INVALID_SECTION'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;const actorBrand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'||actor.role==='OPERATOR'||isBrandScopedAdmin(actor)?actorBrand:requested;
@@ -1413,7 +1417,8 @@ export class ApiController {
     const {week,monthData}=await readWeeklySections(this.crm,{startDate,endDate,...scope},{startDate:monthStart,endDate:monthEnd,...scope},section);
     const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||teamId?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>userId?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
     const goals={gmv:target('gmv'),firstDispatchCustomers:target('first_dispatch_customers')};
-    const monthly=monthData?{gmv:reliableSummaryValue(monthData,'gmv'),firstDispatchCustomers:reliableSummaryValue(monthData,'first_dispatch_customers'),syncStatus:monthData.syncStatus,warning:monthData.warning,syncedAt:monthData.syncedAt}:undefined;
+    const monthFacts=monthData??(includeSummary==='true'&&section==='week'&&startDate===monthStart&&endDate===monthEnd?week:undefined);
+    const monthly=monthFacts?{gmv:reliableSummaryValue(monthFacts,'gmv'),firstDispatchCustomers:reliableSummaryValue(monthFacts,'first_dispatch_customers'),syncStatus:monthFacts.syncStatus,warning:monthFacts.warning,syncedAt:monthFacts.syncedAt}:undefined;
     if(section==='month')return {brand,startDate,endDate,month,teamId:teamId??null,goals,monthData:monthly};
     if(!week)return {error:'WEEKLY_SUMMARY_UNAVAILABLE'};
     const weekly=(metric:string)=>Number(week.values[metric]??0);
@@ -1422,7 +1427,7 @@ export class ApiController {
     const projectSyncStatus=projectReadSkipped?'STALE':week.source==='CRM_MOCK'?'MOCK':unboundOperatorCount?'PARTIAL':'PENDING';
     const projectWarning=projectReadSkipped?'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。':unboundOperatorCount?`${unboundOperatorCount} 名组员尚未绑定 CRM 员工 ID，项目占比仅覆盖已绑定成员的实际派单。`:undefined;
     const coreOutcomes=week.metricSource==='OPEN_PLATFORM_QUERY'&&week.syncStatus==='SUCCESS'&&!week.warning?{dispatchDealRate:weeklyRate(weekly('dispatch_deal_customers'),dispatchCustomers),averageOrderValue:consistentAverageOrderValue(gmv,weekly('deal_orders'))}:undefined;
-    return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,coreOutcomes,monthData:monthly,week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv,dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
+    return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,coreOutcomes,monthData:monthly,...(includeSummary==='true'?{summary:week}:{}),week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv,dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
   }
   @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};

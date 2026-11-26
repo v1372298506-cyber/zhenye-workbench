@@ -39,6 +39,43 @@ class AddonsTest(unittest.TestCase):
         self.assertEqual(body['filters']['employee_ids'],['1'])
         self.assertIn('total_customers',body['metrics'])
         self.assertFalse(any('/dispatches/' in path or '/customers/' in path for _,path,_ in p.calls))
+    def comparison_reader(self):
+        provider=AddonProvider()
+        read=provider.request
+        def request(method,path,payload):
+            response=read(method,path,payload)
+            if path.endswith('/catalog'):
+                response['dimensions']=[{'id':'employee','supported_groups':['channel_current']}]
+            return response
+        provider.request=request
+        return provider,SearchQueries(provider,analytics_enabled=True)
+
+    def test_comparison_combines_only_the_needed_facts_and_funnel_metrics(self):
+        p,r=self.comparison_reader()
+        scope=r.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        value=r.projected_summaries([scope],'comparison')[0]['rows'][0]
+        self.assertEqual(value['first_dispatch_customers'],1)
+        self.assertEqual(value['arrival_customers'],1)
+        self.assertIn('wechat_pass_rate',value)
+        calls=[body for _,path,body in p.calls if path.endswith('/query')]
+        self.assertEqual(len(calls),1)
+        self.assertEqual(set(calls[0]['metrics']),set(S01)|{'total_customers','valid_customers','dispatched_customers',
+                         'current_channel_deal_customers','deal_gmv_current_channel','deal_orders'})
+
+    def test_comparison_recovers_core_after_combined_attribution_failure(self):
+        p,r=self.comparison_reader()
+        def fail_combined(response,body):
+            if 'first_dispatched_customers' in body.get('metrics',[]):
+                response['rows'][0]['metrics']['dispatched_customers']={'status':'unavailable','value':None,'reason':'attribution_incomplete'}
+            return response
+        p.transform=fail_combined
+        scope=r.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        value=r.projected_summaries([scope],'comparison')[0]['rows'][0]
+        self.assertEqual(value['dispatch_customers'],2)
+        self.assertNotIn('first_dispatch_customers',value)
+        self.assertIn('ATTRIBUTION_INCOMPLETE',value['funnel_warning'])
+        self.assertEqual(len([path for _,path,_ in p.calls if path.endswith('/query')]),2)
+
     def test_management_first_dispatch_uses_same_native_metric_as_weekly_summary(self):
         p=AddonProvider();r=SearchQueries(p,analytics_enabled=True)
         scope={'date_from':'2026-10-13','date_to':'2026-10-13','brand':'ZHENYAN','crm_employee_ids':['1']}

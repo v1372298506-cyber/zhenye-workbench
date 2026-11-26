@@ -1600,7 +1600,7 @@ function OperationsPage() {
 }
 type DataCenterResult={brand:BrandKey;startDate:string;endDate:string;teamId:string|null;userId:string|null;summary:Summary;rows:Array<{id:string;name:string;kind:'TEAM'|'MEMBER';memberCount:number;syncStatus:Summary['syncStatus'];warning?:string;syncedAt:string;total_customers?:number;valid_leads?:number;dispatch_customers?:number;new_customer_dispatch_customers?:number;first_dispatch_customers?:number;dispatch_organizations?:number;deal_customers?:number;deal_organizations?:number;gmv?:number;valid_rate?:number;dispatch_rate?:number}>};
 type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;funnelWarning?:string;goals:{gmv:number;firstDispatchCustomers:number};monthData:{gmv:number|null;firstDispatchCustomers:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;wechatPassRate?:number|null;arrivalCustomers?:number|null;arrivalRate?:number|null;arrivalDealRate?:number|null;gmv:number;dealCustomers:number}};
-type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null}};
+type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null};summary?:Summary;monthData?:WeeklyReport['monthData']};
 type WeeklyMonth=Pick<WeeklyReport,'goals'|'monthData'>;
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
 export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
@@ -1618,12 +1618,46 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
   const [monthly,setMonthly]=useState<WeeklyMonth>();const [monthLoading,setMonthLoading]=useState(false);const [monthError,setMonthError]=useState('');const sectionReads=useRef(new SectionReads());
   const scopedTeams=data.teams.filter((team)=>brand==='ALL'||team.brand===brand);const members=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(!teamId||member.teamId===teamId)&&(!brand||brand==='ALL'||scopedTeams.some((team)=>team.id===member.teamId)));
-  const readSection=(section:DataSection)=>{
+  const activeView=useRef(centerView);
+  activeView.current=centerView;
+  const sameMonthRange=range[0].format('YYYY-MM-DD')===range[1].startOf('month').format('YYYY-MM-DD');
+  const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD')});if(teamId)query.set('teamId',teamId);if(userId)query.set('userId',userId);
     const centerQuery=new URLSearchParams(query);
     const failure=(set:(value:string)=>void,label:string)=>(cause:unknown)=>set(cause instanceof Error&&cause.message==='OUTSIDE_SCOPE'?'所选团队不属于当前品牌，请重新选择。':`${label}暂时无法读取，可单独重试；其他模块不受影响。`);
     if(section==='summary'){centerQuery.set('summaryOnly','true');return sectionReads.current.run(section,signal=>api<DataCenterResult>(`/metrics/data-center?${centerQuery}`,{signal}),{start:()=>{setLoading(true);setError('');},apply:setResult,failed:failure(setError,'CRM 汇总'),settled:()=>setLoading(false)});}
-    if(section==='week'){query.set('section','week');return sectionReads.current.run(section,signal=>api<WeeklyCore>(`/metrics/weekly-report?${query}`,{signal}),{start:()=>{setWeeklyLoading(true);setWeeklyError('');},apply:setWeekly,failed:failure(setWeeklyError,'周报'),settled:()=>setWeeklyLoading(false)});}
+    if(section==='week'){
+      query.set('section','week');
+      let received:WeeklyCore|undefined;
+      if(bundle)query.set('includeSummary','true');
+      return sectionReads.current.run(section,signal=>api<WeeklyCore>(`/metrics/weekly-report?${query}`,{signal}),{
+        start:()=>{
+          setWeeklyLoading(true);setWeeklyError('');
+          if(bundle){setLoading(true);setError('');if(sameMonthRange){setMonthLoading(true);setMonthError('');}}
+        },
+        apply:value=>{
+          setWeekly(value);
+          if(!bundle)return;
+          received=value;
+          if(value.summary)setResult({brand:value.brand,startDate:value.startDate,endDate:value.endDate,teamId:value.teamId,userId:userId??null,summary:value.summary,rows:[]});
+          if(sameMonthRange&&value.monthData)setMonthly({goals:value.goals,monthData:value.monthData});
+        },
+        failed:cause=>{
+          failure(setWeeklyError,'周报')(cause);
+          if(bundle){failure(setError,'CRM 汇总')(cause);if(sameMonthRange)failure(setMonthError,'月度累计')(cause);}
+        },
+        settled:()=>{
+          setWeeklyLoading(false);
+          if(!bundle)return;
+          if(received&&!received.summary)void readSection('summary');
+          else setLoading(false);
+          if(sameMonthRange){
+            if(received&&!received.monthData)void readSection('month');
+            else setMonthLoading(false);
+          }
+        },
+      });
+    }
     if(section==='month'){query.set('section','month');return sectionReads.current.run(section,signal=>api<WeeklyMonth>(`/metrics/weekly-report?${query}`,{signal}),{start:()=>{setMonthLoading(true);setMonthError('');},apply:setMonthly,failed:failure(setMonthError,'月度累计'),settled:()=>setMonthLoading(false)});}
 
   };
@@ -1633,14 +1667,27 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     if(parts.includes('week')){setWeekly(undefined);setWeeklyLoading(true);setWeeklyError('');}
     if(parts.includes('month')){setMonthly(undefined);setMonthLoading(true);setMonthError('');}
   };
-  const readAll=()=>{for(const part of ['summary','week','month'] as DataSection[])void readSection(part);};
-  const load=()=>{clearSections();readAll();};
-  const baseScope=JSON.stringify([data.user?.id,data.user?.role,brand,teamId,range[0].valueOf(),range[1].valueOf()]);
+  const readVisible=(view:typeof centerView)=>{
+    if(view==='COMPARE')return;
+    if(view==='SALES'){
+      void readSection('summary');
+      return;
+    }
+    void readSection('week',true);
+    if(!sameMonthRange)void readSection('month');
+  };
+  const load=()=>{
+    clearSections();
+    readVisible(centerView);
+  };
+  const baseScope=JSON.stringify([data.user?.id,data.user?.role,data.user?.departmentTeamId,brand,teamId,range[0].valueOf(),range[1].valueOf()]);
   useEffect(()=>{
-    const parts:DataSection[]=['summary','week','month'];
-    clearSections(parts);
-    if(centerView==='COMPARE'){setLoading(false);setWeeklyLoading(false);setMonthLoading(false);return;}
-    const timer=window.setTimeout(()=>{parts.forEach(part=>void readSection(part));},220);
+    clearSections();
+    setLoading(activeView.current!=='COMPARE');
+    setWeeklyLoading(activeView.current==='WEEK');
+    setMonthLoading(activeView.current==='WEEK');
+    if(activeView.current==='COMPARE')return;
+    const timer=window.setTimeout(()=>readVisible(activeView.current),220);
     return()=>window.clearTimeout(timer);
   },[baseScope,userId]);
   useEffect(()=>()=>sectionReads.current.reset(),[]);
@@ -1674,9 +1721,16 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
           setLoading(false);
           setWeeklyLoading(false);
           setMonthLoading(false);
+        }else if(value==='SALES'){
+          setSalesVisited(true);
+          sectionReads.current.reset(['week','month']);
+          setWeeklyLoading(false);
+          setMonthLoading(false);
+          if(!result)void readSection('summary');
+          else setLoading(false);
         }else{
-          if(value==='SALES')setSalesVisited(true);
-          if(!result||!weekly||!monthly)readAll();
+          if(!result||!weekly||(sameMonthRange&&!monthly))void readSection('week',true);
+          if(!sameMonthRange&&!monthly)void readSection('month');
         }
         setCenterView(value as typeof centerView);
       }}
@@ -1687,10 +1741,10 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       ]}/>
     <div hidden={centerView==='COMPARE'}>
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
-    {weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
-    {monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
-    {weeklyLoading&&<Typography.Text type="secondary">周报正在单独加载，数据中心汇总可先查看。</Typography.Text>}
-    {monthLoading&&<Typography.Text type="secondary">月度累计单独加载中，周报无需等待。</Typography.Text>}
+    {centerView==='WEEK'&&weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
+    {centerView==='WEEK'&&monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
+    {centerView==='WEEK'&&weeklyLoading&&<Typography.Text type="secondary">正在读取周报。</Typography.Text>}
+    {centerView==='WEEK'&&monthLoading&&!sameMonthRange&&<Typography.Text type="secondary">月度累计单独加载中，周报无需等待。</Typography.Text>}
     <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/>
       {crmReliable&&values.first_dispatch_customers==null&&<Alert type="warning" showIcon message="首次派单与派单率待确认" description={result?.summary.funnelWarning??'开放平台暂未返回所选范围的首次派单人数。'}/>}
