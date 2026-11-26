@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Button} from 'antd';
 import {api} from '../../api';
+import './weekly-dispatch-top-five.css';
 import './weekly-dispatch-cities.css';
 
 export type DispatchCityRow = {
@@ -19,7 +20,9 @@ export type DispatchCityReport = {
 };
 
 const format = new Intl.NumberFormat('zh-CN');
-const initialCityLimit = 8;
+export const dispatchCityTopFiveTitle = '派单地区 TOP5';
+export const topDispatchCities = (cities: DispatchCityRow[]) =>
+  cities.filter(city => !city.unresolved && city.dispatchCustomers > 0).slice(0, 5);
 export const displayCityShare = (share: number | null) => share === null ? '—' : `${share.toFixed(2)}%`;
 
 export function DispatchCityTable({cities}: {cities: DispatchCityRow[]}) {
@@ -71,16 +74,12 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
   const report = current?.report;
   const busy = active && !current;
   const expanded = expandedKey === key;
-  const resolvedCities = report?.cities.filter(city => !city.unresolved) ?? [];
-  const visibleCities = expanded ? report?.cities ?? [] : [
-    ...resolvedCities.slice(0, initialCityLimit),
-    ...(report?.cities.filter(city => city.unresolved) ?? []),
-  ];
-  return <section className="weekly-dispatch-cities" aria-label="派单地区" aria-busy={busy}>
+  const topCities = report ? topDispatchCities(report.cities) : [];
+  return <section className="weekly-dispatch-top-five" aria-label={dispatchCityTopFiveTitle} aria-busy={busy}>
     <div className="weekly-top-five-heading">
       <div>
-        <h4>派单地区</h4>
-        <span>同城按客户去重，跨城市分别计入。占比按覆盖人次计算，含城市待确认。</span>
+        <h4>{dispatchCityTopFiveTitle}</h4>
+        <span>按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
       </div>
       <Button size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</Button>
     </div>
@@ -90,13 +89,18 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
         <div><dt>城市覆盖合计</dt><dd>{report.syncStatus === 'PARTIAL' && !report.cities.length ? '—' : `${format.format(report.coverageCount)} 人次`}</dd></div>
       </dl>
       {report.warning && <p className="weekly-top-five-warning" role="status">{report.warning}</p>}
-      {visibleCities.length > 0 ? <>
-        <DispatchCityTable cities={visibleCities}/>
-        {resolvedCities.length > initialCityLimit && <Button type="link" aria-expanded={expanded}
-          onClick={() => setExpandedKey(expanded ? '' : key)}>
-          {expanded ? '收起城市' : `展开全部 ${report.cities.length} 项`}
-        </Button>}
-      </> : <p className="weekly-top-five-empty">{report.syncStatus === 'SUCCESS' ? '所选期间暂无派单。' : '所选期间的派单地区待确认。'}</p>}
+      {topCities.length ? <ol aria-label="城市排名">{topCities.map((city,index) => <li key={city.cityCode}>
+        <span className="weekly-project-rank">{index+1}</span>
+        <div><strong title={city.cityName}>{city.cityName}</strong>
+          <span><b>{format.format(city.dispatchCustomers)}</b> 人 · {displayCityShare(city.share)}</span></div>
+      </li>)}</ol> : <p className="weekly-top-five-empty">
+        {report.syncStatus==='SUCCESS' && !report.cities.length ? '所选期间暂无派单。' : '所选期间暂无已确认的派单城市。'}
+      </p>}
+      {report.cities.length > topCities.length && <Button type="link" size="small" aria-expanded={expanded}
+        onClick={() => setExpandedKey(expanded ? '' : key)}>
+        {expanded ? '收起全部地区' : '查看全部地区'}
+      </Button>}
+      {expanded && <DispatchCityTable cities={report.cities}/>}
     </> : <p className={current?.error ? 'weekly-top-five-error' : 'weekly-top-five-empty'} role="status">
       {current?.error ?? (busy ? '正在加载派单地区…' : '等待查询派单地区…')}
     </p>}

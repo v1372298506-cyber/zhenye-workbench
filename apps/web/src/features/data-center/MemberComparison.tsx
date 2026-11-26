@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import {api} from '../../api';
 import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
 import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
-import {DispatchCityTable,displayCityShare,type DispatchCityReport} from './WeeklyDispatchCities';
+import {DispatchCityTable,dispatchCityTopFiveTitle,displayCityShare,topDispatchCities,type DispatchCityReport} from './WeeklyDispatchCities';
 import './member-comparison.css';
 
 type History = {
@@ -290,7 +290,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
         <th scope="col" role="columnheader" className="comparison-projects">
           <div className="comparison-dispatch-pair">
             <div title={`项目人数 ÷ 该${entityName}同期全部实际派单客户数`}>派单项目 TOP5<small>人数 · 占比</small></div>
-            <div title="城市人数 ÷ 含城市待确认的城市覆盖人次">派单地区<small>人数 · 占比</small></div>
+            <div title="城市人数 ÷ 含城市待确认的城市覆盖人次">{dispatchCityTopFiveTitle}<small>人数 · 占比</small></div>
           </div>
         </th>
       </tr></thead>
@@ -332,7 +332,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
                 <MemberProjectList result={projects.values?.[row.id]} loading={projects.loading} byTeam={byTeam}/>
               </div>
               <div>
-                <span className="comparison-cell-label">派单地区</span>
+                <span className="comparison-cell-label">{dispatchCityTopFiveTitle}</span>
                 <ComparisonCityList result={cities.values?.[row.id]} loading={cities.loading} byTeam={byTeam}
                   onOpen={() => setCityDetails({scope,memberId:row.id})}/>
               </div>
@@ -381,15 +381,17 @@ function ComparisonCityList({result,loading,byTeam,onOpen}: {
   if (!report) return <span className="comparison-project-status">{result.status==='UNBOUND'
     ? (byTeam?'团队暂无 CRM 绑定':'待绑定 CRM 员工 ID') : '派单地区待确认'}</span>;
   if (!report.cities.length) return <span className="comparison-project-status">{report.syncStatus==='SUCCESS'?'本期无派单地区':'派单地区待确认'}</span>;
-  const hasMore = report.cities.length > 5;
+  const topCities = topDispatchCities(report.cities);
+  const hasMore = report.cities.length > topCities.length;
   return <>
-    <ul className="comparison-project-list comparison-city-list" title={report.warning}>
-      {report.cities.slice(0,hasMore?4:5).map(city => <li key={city.cityCode??'unresolved'}>
+    {topCities.length ? <ol className="comparison-project-list comparison-city-list" title={report.warning}>
+      {topCities.map((city,index) => <li key={city.cityCode}>
+        <span className="comparison-project-rank">{index + 1}</span>
         <span className="comparison-project-name" title={city.cityName}>{city.cityName}</span>
         <span className="comparison-project-count">{displayComparisonValue(city.dispatchCustomers)} 人</span>
         <strong>{displayCityShare(city.share)}</strong>
       </li>)}
-    </ul>
-    {hasMore && <button className="comparison-city-more" type="button" onClick={onOpen}>全部 {report.cities.length} 项</button>}
+    </ol> : <span className="comparison-project-status">本期城市待确认</span>}
+    {hasMore && <button className="comparison-city-more" type="button" onClick={onOpen}>查看全部</button>}
   </>;
 }

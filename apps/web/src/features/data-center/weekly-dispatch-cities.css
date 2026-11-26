@@ -1,8 +1,3 @@
-.weekly-dispatch-cities {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--wb-border, #eeebf5);
-}
 .weekly-city-totals {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

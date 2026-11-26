@@ -19,9 +19,12 @@ const fixture = (path:string) => {
  })};
  if(section==='projects')return {values:memberIds(path).map(memberId=>({memberId,status:'SUCCESS',projects:[{id:'1',name:'眼综合',dispatchCustomers:4,share:40}]}))};
  if(section==='cities')return {values:memberIds(path).map(memberId=>({memberId,status:'LOADED',cityReport:{
-  syncStatus:'SUCCESS',totalDispatchCustomers:4,coverageCount:5,
-  cities:[{cityCode:'110000',cityName:'北京市',unresolved:false,dispatchCustomers:4,share:80},
-   {cityCode:'510100',cityName:'成都市',unresolved:false,dispatchCustomers:1,share:20}],
+  syncStatus:'SUCCESS',totalDispatchCustomers:15,coverageCount:20,
+  cities:['北京市','成都市','上海市','广州市','深圳市','武汉市','城市待确认'].map((cityName,index)=>{
+   const dispatchCustomers=[4,3,3,3,3,2,2][index];
+   return {cityCode:['110000','510100','310000','440100','440300','420100',null][index],cityName,
+    unresolved:index===6,dispatchCustomers,share:dispatchCustomers/20*100};
+  }),
  }}))};
  return data;
 };
@@ -58,7 +61,11 @@ it('shows metrics immediately and includes each member’s project name, count a
  expect(firstRow.textContent).toContain('77');
  expect(firstRow.querySelector('.comparison-project-list')?.textContent).toContain('眼综合4 人40%');
  expect(firstRow.querySelector('.comparison-dispatch-pair')?.children).toHaveLength(2);
- expect(firstRow.querySelector('.comparison-dispatch-pair > div + div')?.textContent).toContain('北京市4 人80.00%');
+ expect(firstRow.querySelector('.comparison-dispatch-pair > div + div')?.textContent).toContain('北京市4 人20.00%');
+ expect(firstRow.querySelectorAll('.comparison-city-list li')).toHaveLength(5);
+ expect(firstRow.textContent).toContain('深圳市');
+ expect(firstRow.textContent).not.toContain('武汉市');
+ expect(firstRow.textContent).toContain('查看全部');
 });
 
 it.each(['history','projects','cities'])('loads only the current member page for %s and reuses values when going back',async(section)=>{
