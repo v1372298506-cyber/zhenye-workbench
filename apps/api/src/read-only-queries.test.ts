@@ -261,7 +261,7 @@ describe('dispatch warning reports and inbox',()=>{
  });
 });
 
-describe('weekly dispatch top-five scope and ranking',()=>{
+describe('weekly dispatch queries',()=>{
  beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://fixture.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});state.store.members.push({id:'other-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});});
  it('ranks actual-dispatch project customers and requests neither deals nor the full board',async()=>{
   const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[5,40,10,0,12,20,11].map((n,i)=>({tenant_id:'1',project_id:String(i+1),name:`项目${i+1}`,dispatch_customers:n})));
@@ -294,6 +294,25 @@ describe('weekly dispatch top-five scope and ranking',()=>{
   state.store.members.find((row:any)=>row.id==='operator').crmEmployeeId=null;
   expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator')).toEqual({error:'CRM_BINDING_REQUIRED'});
   expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
+ });
+ it('scopes city coverage to the selected employee and keeps independent totals distinct',async()=>{
+  const api=controller();
+  const read=vi.fn(async()=>({total_dispatch_customers:2,cities:[
+    {city_code:'510100',city_name:'成都市',unresolved:false,dispatch_customers:1},
+    {city_code:null,city_name:'城市待确认',unresolved:true,dispatch_customers:1},
+    {city_code:'110000',city_name:'北京市',unresolved:false,dispatch_customers:1},
+  ]}));
+  (api as any).crm.dispatchCities=read;
+  const city=(actor:string,member?:string)=>api.salesBoard(actor,'team','2026-10-20','2026-10-26','ALL','dispatch-city',member);
+  expect(await city('manager','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await city('manager','operator')).toMatchObject({
+    coverageCount:3,totalDispatchCustomers:2,syncStatus:'SUCCESS',
+    cities:[{cityName:'北京市',share:33.34},{cityName:'成都市',share:33.33},{cityName:'城市待确认',share:33.33}],
+  });
+  expect(read).toHaveBeenCalledWith({brand:'ZHENYAN',bindingRequired:true,startDate:'2026-10-20',endDate:'2026-10-26',crmEmployeeIds:['123']});
+  expect(await city('manager')).toMatchObject({coverageCount:3,totalDispatchCustomers:2,syncStatus:'PARTIAL',
+    cities:[{share:null},{share:null},{share:null}]});
  });
 });
 
@@ -355,6 +374,23 @@ describe('member comparison batches and organization access',()=>{
   expect(result.rows.map((row:any)=>row.id)).toEqual(expected);
   expect(result.teams.map((row:any)=>row.id)).toEqual(expected);
   expect((api as any).crm.facts.mock.calls[0][1]).toHaveLength(expected.length);
+ });
+ it('batches city coverage only for member and team rows the actor may see',async()=>{
+  const api=setup();
+  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({cities:[],total_dispatch_customers:0})));
+  (api as any).crm.dispatchCitiesBatch=read;
+  const city=(actor:string,group:string,ids:string)=>api.memberComparison(
+    actor,'ALL','2026-10-20','2026-10-26','cities',group==='member'?ids:'',group,group==='team'?ids:'');
+  expect(await city('manager','member','operator,operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await city('head','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await city('brand-admin','team','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await city('head','team','team,team-2')).toMatchObject({values:[
+    {teamId:'team',status:'LOADED',cityReport:{syncStatus:'PARTIAL'}},
+    {teamId:'team-2',status:'LOADED',cityReport:{syncStatus:'SUCCESS'}},
+  ]});
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls[0][0].map(scope=>scope.crmEmployeeIds)).toEqual([['123'],['222']]);
  });
  it('rejects basic roles and team details outside the actor’s department or brand',async()=>{
   const api=setup();

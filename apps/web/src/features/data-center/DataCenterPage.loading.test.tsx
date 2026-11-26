@@ -8,6 +8,7 @@ import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));
 vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(props:any)=><div data-testid="historical-week-value" data-month={props.month} data-user={props.userId??''} data-team={props.teamId??''} data-brand={props.brand}>历史派单客户价值</div>}));
 vi.mock('./WeeklyDispatchTopFive',()=>({WeeklyDispatchTopFive:(props:any)=><div data-testid="weekly-top-five" data-query={props.query} data-active={String(props.active)}>派单项目 TOP5</div>}));
+vi.mock('./WeeklyDispatchCities',()=>({WeeklyDispatchCities:(props:any)=><div data-testid="weekly-cities" data-query={props.query} data-active={String(props.active)}>派单地区</div>}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
 vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:Box,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
@@ -124,11 +125,15 @@ it('admin can return to all authorized teams and switching teams clears the chos
   expect(container.querySelector('select[aria-label="全部成员"]')?.textContent).toContain('当前范围全部成员');
 });
 
-it('passes the report date, team and chosen person to the independent top-five row',async()=>{
+it('places city coverage directly after the top-five row and passes the same report scope',async()=>{
   vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();
   await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();
   const top=container.querySelector('[data-testid="weekly-top-five"]')!;const query=new URLSearchParams(top.getAttribute('data-query')!);
   expect(query.get('teamId')).toBe('team-a');expect(query.get('userId')).toBe('member-a');expect(query.get('brand')).toBe('YEMEI');expect(top.getAttribute('data-active')).toBe('true');
+  const cities=container.querySelector('[data-testid="weekly-cities"]')!;
+  expect(top.nextElementSibling).toBe(cities);
+  expect(cities.getAttribute('data-query')).toBe(top.getAttribute('data-query'));
+  expect(cities.getAttribute('data-active')).toBe('true');
 });
 
 it('computes the overall dispatch customer value from the same selected-period summary without another request',async()=>{

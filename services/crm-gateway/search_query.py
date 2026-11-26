@@ -570,6 +570,14 @@ class SearchQueries(DirectQueries):
             _logger.info(json.dumps({"event": "crm_gateway_analytics_compatibility", "requestId": query_request_id.get(),
                 "reason": "v23_capability_or_permission_missing", "operation": operation}))
             budget_seconds = max(0, deadline - time.monotonic())
+        if operation == 'dispatch_city':
+            deadline = time.monotonic() + (self.budget_seconds if budget_seconds is None else budget_seconds)
+            if self.analytics_enabled:
+                self.analytics.available(deadline)
+                if ('dispatch_city' in self.analytics.supported_dimensions
+                        and 'dispatched_customers' in self.analytics.supported_metrics):
+                    return self._analytics_dispatch_cities(scopes, deadline)
+            return [{'error': {'status': 503, 'detail': 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE'}} for _ in scopes]
         if operation in {'sales_analysis','dispatch_project_counts'} and self.analytics_enabled:
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             available=self.analytics.available(deadline)
@@ -830,20 +838,45 @@ class SearchQueries(DirectQueries):
             return [{'error':{'status':error.status,'detail':error.detail}} for _ in scopes]
         for index,scope in enumerate(scopes):
             try:
-                if scope['crm_employee_ids']:
-                    source.require_employees(scope['crm_employee_ids'],metrics.employees)
-                channels,warning=metrics.channel_scope(scope['brand'],scope['crm_employee_ids'])
-                if warning or not channels:
-                    raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED')
-                filters=self._analytics_channel_filter(metrics,channels)
-                people=scope['crm_employee_ids'] if self.analytics.employee_filters else ()
+                filters, count, people = self._dispatch_distribution_scope(source, metrics, scope)
                 body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,['dispatched_customers'],people,'dispatch_project')
-                plans.append((body,len(channels)))
+                plans.append((body,count))
                 positions.append(index)
             except OpenPlatformError as error:
                 results[index]={'error':{'status':error.status,'detail':error.detail}}
         for index,result in zip(positions,analytics_addons.dispatch_counts_batch(self.analytics,plans,deadline)):
             results[index]=result
+        return results
+
+    def _dispatch_distribution_scope(self, source, metrics, scope):
+        employees = scope['crm_employee_ids']
+        if employees:
+            source.require_employees(employees, metrics.employees)
+        channels, warning = metrics.channel_scope(scope['brand'], employees)
+        if warning or not channels:
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED')
+        return self._analytics_channel_filter(metrics, channels), len(channels), employees if self.analytics.employee_filters else ()
+
+    def _analytics_dispatch_cities(self, scopes, deadline):
+        from app import Metrics
+        source = SearchSource(self, scopes, max(0, deadline-time.monotonic()), include_details=False)
+        metrics = Metrics(source)
+        try:
+            self._prefetch_analytics_scope(source, metrics, scopes)
+        except OpenPlatformError as error:
+            return [{'error': {'status': error.status, 'detail': error.detail}} for _ in scopes]
+        results = [None] * len(scopes)
+        plans, positions = [], []
+        for index, scope in enumerate(scopes):
+            try:
+                filters, count, people = self._dispatch_distribution_scope(source, metrics, scope)
+                total = analytics_addons.request(scope['date_from'], scope['date_to'], filters, ['dispatched_customers'], people)
+                plans.append((total, count))
+                positions.append(index)
+            except OpenPlatformError as error:
+                results[index] = {'error': {'status': error.status, 'detail': error.detail}}
+        for index, result in zip(positions, analytics_addons.dispatch_city_batches(self.analytics, plans, deadline)):
+            results[index] = result
         return results
 
     def _analytics_sales(self, scopes, deadline):
@@ -1132,6 +1165,15 @@ class SearchQueries(DirectQueries):
 
     def dispatch_project_count_batches(self, scopes):
         return self._operation('dispatch_project_counts',scopes)
+
+    def dispatch_cities(self, start, end, brand, employee_ids):
+        result = self.dispatch_city_batches([self.scope(start, end, brand, employee_ids)])[0]
+        if 'error' in result:
+            raise OpenPlatformError(result['error']['status'], result['error']['detail'])
+        return result['rows'][0]
+
+    def dispatch_city_batches(self, scopes):
+        return self._operation('dispatch_city', scopes)
 
     def dispatch_project_counts(self, start, end, brand, employee_ids):
         result=self.dispatch_project_count_batches([self.scope(start,end,brand,employee_ids)])[0]

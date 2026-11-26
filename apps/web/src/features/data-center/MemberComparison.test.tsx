@@ -18,6 +18,11 @@ const fixture = (path:string) => {
   return {memberId,sameMonthFiledGmv:400+i,otherMonthFiledGmv:600};
  })};
  if(section==='projects')return {values:memberIds(path).map(memberId=>({memberId,status:'SUCCESS',projects:[{id:'1',name:'眼综合',dispatchCustomers:4,share:40}]}))};
+ if(section==='cities')return {values:memberIds(path).map(memberId=>({memberId,status:'LOADED',cityReport:{
+  syncStatus:'SUCCESS',totalDispatchCustomers:4,coverageCount:5,
+  cities:[{cityCode:'110000',cityName:'北京市',unresolved:false,dispatchCustomers:4,share:80},
+   {cityCode:'510100',cityName:'成都市',unresolved:false,dispatchCustomers:1,share:20}],
+ }}))};
  return data;
 };
 beforeEach(()=>{
@@ -49,12 +54,14 @@ it('shows metrics immediately and includes each member’s project name, count a
  expect(firstRow.textContent).toContain('1,000');
  expect(firstRow.textContent).toContain('读取中');
  await loadDetails();
- expect(api).toHaveBeenCalledTimes(4);
+ expect(api).toHaveBeenCalledTimes(5);
  expect(firstRow.textContent).toContain('77');
  expect(firstRow.querySelector('.comparison-project-list')?.textContent).toContain('眼综合4 人40%');
+ expect(firstRow.querySelector('.comparison-dispatch-pair')?.children).toHaveLength(2);
+ expect(firstRow.querySelector('.comparison-dispatch-pair > div + div')?.textContent).toContain('北京市4 人80.00%');
 });
 
-it.each(['history','projects'])('loads only the current member page for %s and reuses values when going back',async(section)=>{
+it.each(['history','projects','cities'])('loads only the current member page for %s and reuses values when going back',async(section)=>{
  await render();
  await loadDetails();
  expect(memberIds(detailCalls(section)[0])).toHaveLength(10);
@@ -75,9 +82,10 @@ it('filters departments locally and requests details only for the current member
  expect(container.textContent).toContain('乙组');
  expect(container.textContent).not.toContain('成员0');
  await loadDetails();
- expect(api).toHaveBeenCalledTimes(4);
+ expect(api).toHaveBeenCalledTimes(5);
  expect(memberIds(detailCalls('history')[0])).toEqual(['m10','m11','m12']);
  expect(memberIds(detailCalls('projects')[0])).toEqual(['m10','m11','m12']);
+ expect(memberIds(detailCalls('cities')[0])).toEqual(['m10','m11','m12']);
 });
 
 it('retries only a failed member’s projects and leaves successful rows visible',async()=>{
@@ -109,6 +117,8 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
   const teamIds=query.get('teamIds')?.split(',')??[];
   if(query.get('section')==='history')return Promise.resolve({values:teamIds.map(teamId=>({teamId,dispatchCustomerValue:250}))}) as any;
   if(query.get('section')==='projects')return Promise.resolve({values:teamIds.map(teamId=>({teamId,status:'SUCCESS',projects:[{id:'regen',name:'再生',dispatchCustomers:4,share:40}]}))}) as any;
+  if(query.get('section')==='cities')return Promise.resolve({values:teamIds.map(teamId=>({teamId,status:'LOADED',
+    cityReport:{syncStatus:'SUCCESS',totalDispatchCustomers:0,coverageCount:0,cities:[]}}))}) as any;
   return Promise.resolve({...data,rows:data.teams.map(team=>({id:team.id,teamId:team.id,name:team.name,memberCount:5,syncStatus:'SUCCESS',firstDispatchCustomers:12}))}) as any;
  });
  await render(true,'2026-11-16',true);

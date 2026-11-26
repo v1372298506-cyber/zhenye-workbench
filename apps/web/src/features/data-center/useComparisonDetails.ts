@@ -7,7 +7,7 @@ type ComparisonCache<T> = RefObject<{scope:string; values:Record<string,T>} | un
 export const useComparisonCache = <T,>(): ComparisonCache<T> => useRef(undefined);
 
 export function useComparisonDetails<T extends {memberId?:string;teamId?:string}>(
-  section: 'history' | 'projects' | 'deal-breakdown',
+  section: 'history' | 'projects' | 'cities' | 'deal-breakdown',
   query: string,
   ids: string,
   active: boolean,

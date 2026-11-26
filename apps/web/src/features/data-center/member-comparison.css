@@ -81,10 +81,20 @@
 .comparison-table thead th:first-child { border-top-left-radius: 9px; }
 .comparison-table thead th:last-child { border-top-right-radius: 9px; }
 .comparison-table .comparison-projects {
-  width: 240px;
+  width: 330px;
   text-align: left;
   padding-inline: 12px;
   border-left: 1px solid #eeebf4;
+}
+.comparison-dispatch-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.comparison-dispatch-pair > div + div {
+  border-left: 1px solid #eeebf4;
+  padding-left: 9px;
 }
 .comparison-project-list {
   display: grid;
@@ -110,6 +120,28 @@
   white-space: nowrap;
 }
 .comparison-project-status { color: #746a82; font-size: 12px; }
+.comparison-dispatch-pair .comparison-project-list li {
+  grid-template-columns: minmax(0,1fr) auto auto;
+  gap: 4px;
+}
+.comparison-dispatch-pair .comparison-project-rank { display: none; }
+.comparison-dispatch-pair .comparison-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comparison-city-more {
+  margin: 3px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-dispatch,#6b45d3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.comparison-city-more:hover { text-decoration: underline; }
+.comparison-city-note { color: #746a82; font-size: 13px; }
+.comparison-city-detail { max-height: min(58vh,540px); overflow-y: auto; }
 
 .comparison-table th button {
   width: 100%;
@@ -153,7 +185,7 @@
 .comparison-footer { padding-top: 14px; flex-wrap: wrap; color: #746a82; font-size: 12px; }
 .comparison-footer > div { white-space: nowrap; }
 
-@container member-comparison (width < 1340px) {
+@container member-comparison (width < 1450px) {
   .comparison-table, .comparison-table tbody { display: block; }
   .comparison-table thead { display: none; }
   .comparison-table tbody tr {
@@ -189,6 +221,7 @@
   }
   .comparison-projects .comparison-cell-label { margin-bottom: 6px; font-weight: 600; }
   .comparison-project-list { grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)); gap: 6px; }
+  .comparison-dispatch-pair .comparison-project-list { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .comparison-project-list li { padding: 5px 7px; background: #fff; border-radius: 5px; }
 
   .comparison-cell-label {

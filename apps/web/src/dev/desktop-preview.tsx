@@ -156,6 +156,20 @@ export function installDesktopPreview(){
       detail:`${allowedTeams[0].name}有 2 人符合提醒条件`,status:'PENDING',
       actionPath:`/dispatch-warnings?${new URLSearchParams({teamId:allowedTeams[0].id,kind:'LOW_7'})}`,
     }]:[]),{id:'demo-notification-1',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:true,title:'成员跟进需要处理',detail:'示例成员的账号改善目标即将到期，请查看约定动作。',status:'YELLOW',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'},{id:'demo-notification-2',kind:'FOLLOW_UP_SUBMISSION',createdAt:now,pending:true,title:'执行结果待验收',detail:'成员已提交行动结果，请查看任务。',status:'YELLOW',actionPath:'/tasks'},{id:'demo-notification-3',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:false,title:'一项管理跟进已闭环',detail:'成员达到约定目标，跟进已完成。',status:'GREEN',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'}]};
+    else if(path==='/metrics/member-comparison'&&q.get('section')==='cities'){
+      const byTeam=q.get('groupBy')==='team';
+      const requested=(q.get(byTeam?'teamIds':'memberIds')??'').split(',');
+      payload={section:'cities',values:requested.filter(Boolean).map((id,index)=>{
+        const cityNames=['北京市','成都市','香港','上海市','广州市','深圳市','城市待确认'];
+        const cityCodes=['110000','510100','810000','310000','440100','440300',null];
+        const counts=[30+index,26-index,20,10,7,5,2];
+        const coverageCount=counts.reduce((sum,count)=>sum+count,0);
+        const cityReport={syncStatus:'SUCCESS',totalDispatchCustomers:coverageCount-10,coverageCount,
+          cities:cityNames.map((cityName,i)=>({cityName,cityCode:cityCodes[i],unresolved:i===6,dispatchCustomers:counts[i],
+            share:Math.round(counts[i]/coverageCount*10000)/100}))};
+        return {[byTeam?'teamId':'memberId']:id,status:'LOADED',cityReport};
+      })};
+    }
     else if(path==='/metrics/member-comparison' && q.get('groupBy')==='team'){
       const isAdmin=role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
       const managedTeams=teams.filter(team=>departments.some(department=>department.id===team.departmentId&&department.headMemberId===user.id));
@@ -236,6 +250,16 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/personal-dashboard')payload={date:d,accountCount:7,privateMessages:scenario==='missing'?null:120,totalCustomers:scenario==='crm-error'?null:5,validLeads:scenario==='crm-error'?null:4,conversionRate:scenario==='missing'||scenario==='crm-error'?null:4.17,reportUpdatedAt:scenario==='missing'?null:now,reportStatus:scenario==='missing'?null:'PENDING',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',syncedAt:now,warning:scenario==='crm-error'?'演示：CRM 数据待确认':null};
     else if(path==='/metrics/personal-benchmarks')payload={benchmark:{memberCount:12,accountAverage:6.5,privateMessageAverage:108,customerAverage:4.8,conversionRate:4.4},syncStatus:'SUCCESS',warning:null};
+    else if(path==='/metrics/sales-board'&&q.get('section')==='dispatch-city'){
+      const personal=q.has('userId');
+      const counts=personal?[8,4,3,1]:[46,38,11,5];
+      const coverageCount=counts.reduce((sum,count)=>sum+count,0);
+      payload={syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,
+        cities:['北京市','成都市','香港','城市待确认'].map((cityName,index)=>({
+          cityName,cityCode:['110000','510100','810000',null][index],unresolved:index===3,
+          dispatchCustomers:counts[index],share:counts[index]/coverageCount*100,
+        }))};
+    }
     else if(path==='/metrics/sales-board'){const projects=['眼部','鼻部','面部轮廓','微整注射','皮肤管理'].map((name,i)=>({id:`demo-p${i}`,name,dispatch_customers:120-i*18,share:30-i*5,deal_customers:12-i*2,deal_orders:15-i*2,gmv:210000-i*40000,cycle_days:24+i*6,cycle_samples:8-i,children:i===0?[{id:'demo-p-eye',name:'眼部综合',dispatch_customers:80,share:20,deal_customers:8,deal_orders:10,gmv:140000,cycle_days:24,cycle_samples:7}]:i===3?[{id:'demo-micro-generic',name:'微整注射',dispatch_customers:52,share:12,deal_customers:4,deal_orders:5,gmv:60000,children:[{id:'demo-hyaluronic',name:'玻尿酸填充',dispatch_customers:40,share:9,deal_customers:3,deal_orders:4,gmv:40000},{id:'demo-toxin',name:'肉毒注射',dispatch_customers:12,share:3,deal_customers:1,deal_orders:1,gmv:20000}]},{id:'demo-regenerative',name:'再生/胶原',focus:'REGENERATIVE',dispatch_customers:14,share:3,deal_customers:2,deal_orders:2,gmv:30000,children:[{id:'demo-collagen',name:'再生',dispatch_customers:10,share:2,deal_customers:2,deal_orders:2,gmv:30000},{id:'demo-collagen-only',name:'胶原',dispatch_customers:4,share:1,deal_customers:0,deal_orders:0,gmv:0}]}]:undefined}));const overview={gmv:145000,deal_orders:10,deal_customers:9,average_order_value:14500,cycle_days:28,cycle_samples:8,cycle_buckets:[2,4,2],dispatch_projects:projects,deal_projects:projects};const leafProjects=(rows:typeof projects):typeof projects=>rows.flatMap(row=>row.children?.length?leafProjects(row.children as typeof projects):[row]);payload=q.get('section')==='dispatch-top'?{projects:leafProjects(projects).sort((a,b)=>b.dispatch_customers-a.dispatch_customers).slice(0,5).map(row=>({id:row.id,name:row.name,dispatchCustomers:row.dispatch_customers,share:row.share})),syncStatus:'SUCCESS'}:q.get('section')==='summary'?{startDate:q.get('startDate'),endDate:q.get('endDate'),summary:{gmv:145000,deal_orders:10,deal_customers:9,average_order_value:14500},syncStatus:'SUCCESS',syncedAt:now,updatedAt:now}:q.get('section')==='members'?{members:allowedMembers.filter(member=>member.teamId===teamId).map((member,i)=>({id:member.id,name:member.name,role:member.role,status:'SUCCESS',previousStatus:'SUCCESS',current:values(.06+i*.008),previous:values(.05+i*.008)}))}:{startDate:q.get('startDate'),endDate:q.get('endDate'),previousStart:dayjs(q.get('startDate')??currentDate).subtract(1,'month').format('YYYY-MM-DD'),previousEnd:dayjs(q.get('endDate')??currentDate).subtract(1,'month').format('YYYY-MM-DD'),current:overview,previous:{...overview,gmv:126000,cycle_days:32},syncStatus:'SUCCESS',syncedAt:now,updatedAt:now};}
     else if(path==='/metrics/recent-deals')payload={month:m,syncStatus:'SUCCESS',deals:[{id:'demo-deal',amount:23600,createdAt:now,dealDate:yesterday,organization:'示例机构',projects:'眼部综合',cycleDays:23}]};
     else payload={error:'本地预览暂未提供此模块的演示数据，不会连接真实服务。'};

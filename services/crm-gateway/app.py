@@ -891,6 +891,19 @@ def dispatch_projects(body: DeepDiveQuery, authorization: Optional[str] = Header
         raise to_http(error)
 
 
+@app.post('/v1/dispatch-cities')
+def dispatch_cities(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)):
+    authorize(authorization)
+    start, end = query_range(body.model_dump(exclude_none=True))
+    try:
+        reader = direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader, SearchQueries):
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
+        return reader.dispatch_cities(start, end, body.brand, body.crm_employee_ids)
+    except Exception as error:
+        raise to_http(error)
+
+
 @app.post('/v1/dispatch-project-counts')
 def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Header(default=None)):
     authorize(authorization)
@@ -900,6 +913,22 @@ def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Heade
         if not isinstance(reader,SearchQueries):raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
         return reader.dispatch_project_counts(start,end,body.brand,body.crm_employee_ids)
     except Exception as error:raise to_http(error)
+
+
+@app.post('/v1/dispatch-cities-batch')
+def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[str] = Header(default=None)):
+    authorize(authorization)
+    if not 1 <= len(items) <= 10 or any(not item.crm_employee_ids for item in items):
+        raise HTTPException(400, 'invalid batch scope')
+    try:
+        reader = direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader, SearchQueries):
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
+        scopes = [reader.scope(*query_range(item.model_dump(exclude_none=True)), item.brand, item.crm_employee_ids)
+                  for item in items]
+        return {'results': reader.dispatch_city_batches(scopes)}
+    except Exception as error:
+        raise to_http(error)
 
 
 @app.post('/v1/dispatch-project-counts-batch')

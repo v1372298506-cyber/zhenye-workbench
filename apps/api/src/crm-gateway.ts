@@ -6,6 +6,7 @@ import { InFlightScopeReads } from './crm-summary-flight';
 import { summaryScopeKey } from './crm-scope-key';
 import {currentQuerySignal,queryCheckpoint} from './query-lifecycle';
 import {gatewayReadFetch} from './gateway-read-fetch';
+import type {DispatchCityCounts} from './dispatch-city-coverage';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
@@ -56,6 +57,20 @@ const dispatchProjectRows = (body:any): DispatchProjectCount[] | null =>
     row&&typeof row.name==='string'&&row.name.trim()&&(row.tenant_id===null||typeof row.tenant_id==='string')
     &&(row.project_id===null||typeof row.project_id==='string'&&/^[1-9]\d*$/.test(row.project_id))
     &&Number.isSafeInteger(row.dispatch_customers)&&row.dispatch_customers>=0) ? body.dispatch_projects : null;
+
+const dispatchCityRows = (body:Partial<DispatchCityCounts>|null|undefined):DispatchCityCounts|null => {
+  const count=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+  if(!body||!Array.isArray(body.cities)||body.cities.length>373
+    || !(body.total_dispatch_customers===null||count(body.total_dispatch_customers))
+    || !body.cities.every(row=>row&&typeof row.city_name==='string'&&row.city_name.trim()
+      && (row.unresolved===true ? row.city_code===null && row.city_name==='城市待确认'
+        : row.unresolved===false && typeof row.city_code==='string' && /^[1-9]\d{5}$/.test(row.city_code))
+      && count(row.dispatch_customers))
+    || new Set(body.cities.map(row=>row.city_code)).size!==body.cities.length) return null;
+  return {cities:body.cities,total_dispatch_customers:body.total_dispatch_customers};
+};
+const dispatchCityScope=(scope:GatewayScope)=>({date_from:scope.startDate,date_to:scope.endDate,
+  brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]});
 
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
@@ -435,6 +450,42 @@ export class CrmGatewayClient {
 
   async dispatchProjects(scope:GatewayScope):Promise<DispatchProjectSummary> {
     return this.readDeepDive(scope,true);
+  }
+
+  async dispatchCities(scope:GatewayScope):Promise<DispatchCityCounts> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');
+    if(!url||!token)throw new Error('CRM 数据网关尚未配置');
+    return this.cached(`dispatch-cities:${crmPriority()}:${summaryScopeKey(scope)}`,0,async()=>{
+      const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities`,{
+        method:'POST', headers:gatewayHeaders(token),
+        body:JSON.stringify(dispatchCityScope(scope)),
+        signal:AbortSignal.timeout(gatewayReadTimeout()),
+      });
+      if(!response.ok)throw await gatewayFailure(response);
+      const result=dispatchCityRows(await response.json());
+      if(!result)throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+      return result;
+    });
+  }
+
+  async dispatchCitiesBatch(scopes:GatewayScope[]):Promise<Array<DispatchCityCounts|null>> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(!scopes.length)return [];
+    if(!url||!token||!directCrmQueries())return scopes.map(()=>null);
+    const key=`dispatch-cities-batch:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
+    try {
+      return await this.cached(key,0,async()=>{
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities-batch`,{
+          method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(scopes.map(dispatchCityScope)),
+          signal:AbortSignal.timeout(gatewayReadTimeout()),
+        });
+        if(!response.ok)throw await gatewayFailure(response);
+        const payload=await response.json() as {results?:Array<{rows?:DispatchCityCounts[]}>};
+        if(!Array.isArray(payload.results)||payload.results.length!==scopes.length)throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+        return payload.results.map(result=>dispatchCityRows(result?.rows?.[0]));
+      });
+    }catch{return scopes.map(()=>null);}
   }
 
   async dispatchProjectCounts(scope:GatewayScope):Promise<DispatchProjectCount[]> {

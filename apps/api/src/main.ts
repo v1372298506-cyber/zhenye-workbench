@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import {rankDispatchProjects} from './dispatch-project-ranking';
+import {dispatchCityCoverage} from './dispatch-city-coverage';
 import {comparisonTeams,comparisonMetrics,validComparisonPeriod} from './member-comparison';
 import {PointsController} from './points/api';
 import {PointsShopController} from './points-shop/api';
@@ -1178,6 +1179,11 @@ export class ApiController {
     const scope={brand:effectiveBrand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:!!teamId||!!userId};
     const scopeIds=teamId||userId?ids:[];
     try {
+      if(section==='dispatch-city'){
+        const raw=await this.crm.dispatchCities({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
+        const partial=scope.bindingRequired&&members.some(member=>!member.crmEmployeeId);
+        return {section,teamId,brand:effectiveBrand,...period,...dispatchCityCoverage(raw,partial),updatedAt:new Date().toISOString()};
+      }
       if(section==='dispatch-top'){
         const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
         const projects=rankDispatchProjects(rows);
@@ -1308,6 +1314,20 @@ export class ApiController {
     });
   }
 
+  private async comparisonCityCoverage<Row extends {scope:GatewayScope; partial?:boolean}>(targets:Row[]) {
+    const bound=targets.filter(({scope})=>!!scope.crmEmployeeIds?.length);
+    const results=await withCrmPriority('reference',()=>this.crm.dispatchCitiesBatch(bound.map(({scope})=>scope)));
+    const byTarget=new Map(bound.map((target,index)=>[target,results[index]]));
+    return targets.map(target=>{
+      const raw=byTarget.get(target);
+      if(raw){
+        try{return {...target,cityReport:dispatchCityCoverage(raw,!!target.partial),status:'LOADED' as const};}
+        catch{/* A malformed city result affects only this row. */}
+      }
+      return {...target,cityReport:null,status:target.scope.crmEmployeeIds?.length?'UNAVAILABLE' as const:'UNBOUND' as const};
+    });
+  }
+
   private async comparisonDealBreakdown<Row extends {scope:GatewayScope}>(targets:Row[]) {
     const bound = targets.filter(({scope}) => !!scope.crmEmployeeIds?.length);
     const results = bound.length
@@ -1364,6 +1384,13 @@ export class ApiController {
       const values=rows.map(({team,projects,status})=>({teamId:team.id,projects,status}));
       return {section,groupBy:'team',values};
     }
+    if (section === 'cities') {
+      const rows=await this.comparisonCityCoverage(targets.map(target=>({...target,
+        partial:target.members.some(member=>!member.crmEmployeeId),
+      })));
+      const values=rows.map(({team,cityReport,status})=>({teamId:team.id,cityReport,status}));
+      return {section,groupBy:'team',values};
+    }
 
     // Each CRM scope contains one team's distinct channels, even if several
     // employees are attached to the same channel.
@@ -1405,7 +1432,7 @@ export class ApiController {
     const actor=accountUser(id);
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
-    if(!['performance','history','projects','deal-breakdown'].includes(section))return {error:'INVALID_SECTION'};
+    if(!['performance','history','projects','cities','deal-breakdown'].includes(section))return {error:'INVALID_SECTION'};
     if (!['member','team'].includes(groupBy)) return {error:'INVALID_SCOPE'};
     const departments = store.departments ?? [];
     const leadDepartments = departments.filter(department => leadsDepartment(actor,department,store.teams));
@@ -1442,6 +1469,11 @@ export class ApiController {
         const rows = await this.comparisonDealBreakdown(targets);
         const values = rows.map(({memberId,sameMonthFiledGmv,otherMonthFiledGmv}) =>
           ({memberId,sameMonthFiledGmv,otherMonthFiledGmv}));
+        return {section,values};
+      }
+      if (section === 'cities') {
+        const rows=await this.comparisonCityCoverage(targets);
+        const values=rows.map(({memberId,cityReport,status})=>({memberId,cityReport,status}));
         return {section,values};
       }
       const rows=await this.comparisonProjectRankings(targets);

@@ -1,0 +1,39 @@
+.weekly-dispatch-cities {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--wb-border, #eeebf5);
+}
+.weekly-city-totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.weekly-city-totals div {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--wb-surface-subtle, #f7f5fc);
+}
+.weekly-city-totals dt { font-size: 12px; color: var(--wb-text-secondary, #858093); }
+.weekly-city-totals dd {
+  margin: 3px 0 0;
+  font-size: 16px;
+  font-weight: 675;
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-dispatch, #6645d4);
+}
+.dispatch-city-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.dispatch-city-table th, .dispatch-city-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--wb-border, #eeebf5);
+  text-align: right;
+}
+.dispatch-city-table th:first-child { text-align: left; overflow-wrap: anywhere; }
+.dispatch-city-table td { white-space: nowrap; }
+.dispatch-city-table thead { background: var(--wb-surface-subtle, #f7f5fc); }
+.weekly-city-share { color: var(--wb-dispatch, #6645d4); font-weight: 650; }

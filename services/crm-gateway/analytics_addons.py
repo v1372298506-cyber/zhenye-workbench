@@ -1,4 +1,5 @@
-"""v26-v29 aggregates. Request-local facts; no business records are retained."""
+"""Statistics add-ons. Request-local facts; no business records are retained."""
+import re
 from decimal import Decimal
 from analytics_query import CONTRACT, FACTS, fact_values, scalar, row_window, invalid
 from statistics_query import period
@@ -205,3 +206,51 @@ def projects(analytics, body, count, deadline, counts_only=False):
         if token is None:return rows,(safe_reconciliation if reconciliation is not None else None)
         if not isinstance(token,str) or not token or token in tokens or len(tokens)>=199:raise invalid()
         tokens.add(token);body={**requested,'page_token':token}
+
+
+def dispatch_city_batches(analytics, plans, deadline):
+    def parse(response, body, count, batch=False):
+        meta = response.get("meta")
+        if batch and meta is None and body["filters"].get("employee_ids"):
+            raise invalid()
+        if not body.get("dimensions"):
+            return analytics._facts(response, body, count, batch=batch)
+        if not batch or meta is not None:
+            analytics._meta(meta, body, count, batch=batch, effective=response.get("effective_period"))
+        rows, paging = response.get("rows"), response.get("paging")
+        if (not isinstance(rows, list) or len(rows) > 373 or not isinstance(paging, dict)
+                or "next_page_token" not in paging or paging["next_page_token"] is not None
+                or type(paging.get("row_count")) is not int or paging["row_count"] != len(rows)):
+            raise invalid()
+        effective = response.get("effective_period") if batch else meta.get("effective_period")
+        cities, seen = [], set()
+        for row in rows:
+            dimensions = row.get("dimensions") if isinstance(row, dict) else None
+            city = dimensions.get("dispatch_city") if isinstance(dimensions, dict) else None
+            if not isinstance(city, dict) or set(dimensions) != {"dispatch_city"}:
+                raise invalid()
+            code, name, unresolved = city.get("city_code"), city.get("city_name"), city.get("unresolved")
+            if "city_code" not in city or type(unresolved) is not bool or not isinstance(name, str) or not name.strip():
+                raise invalid()
+            if unresolved:
+                if code is not None or name != "城市待确认":
+                    raise invalid()
+            elif not isinstance(code, str) or not re.fullmatch(r"[1-9][0-9]{5}", code):
+                raise invalid()
+            metrics = row.get("metrics")
+            if code in seen or not isinstance(metrics, dict):
+                raise invalid()
+            row_window(row, body, effective)
+            seen.add(code)
+            cities.append({"city_code": code, "city_name": name, "unresolved": unresolved,
+                           "dispatch_customers": scalar(metrics.get("dispatched_customers"))})
+        return {"cities": cities}
+
+    queries = []
+    for total, channel_count in plans:
+        queries.extend([({**total, "dimensions": ["dispatch_city"]}, channel_count), (total, channel_count)])
+    results = analytics._plans(queries, deadline, parse)
+    # City rows can succeed when the independent C03 result cannot be confirmed.
+    return [cities if "error" in cities else {
+        "rows": [{**cities, "total_dispatch_customers": independent.get("dispatch_customers")}],
+    } for cities, independent in zip(results[::2], results[1::2])]

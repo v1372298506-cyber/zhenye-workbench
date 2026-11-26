@@ -1,9 +1,10 @@
 import {useEffect,useMemo,useState} from 'react';
-import {Alert,Button,Select} from 'antd';
+import {Alert,Button,Modal,Select} from 'antd';
 import dayjs from 'dayjs';
 import {api} from '../../api';
 import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
 import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
+import {DispatchCityTable,displayCityShare,type DispatchCityReport} from './WeeklyDispatchCities';
 import './member-comparison.css';
 
 type History = {
@@ -22,6 +23,15 @@ type MemberProjects = {
   projects: DispatchProjectRank[] | null;
   status: 'SUCCESS' | 'UNBOUND' | 'UNAVAILABLE';
 };
+type ComparisonCities = {
+  memberId?: string;
+  teamId?: string;
+  cityReport: DispatchCityReport | null;
+  status: 'LOADED' | 'UNBOUND' | 'UNAVAILABLE';
+};
+const validCities = ({cityReport,status}: ComparisonCities) => status === 'LOADED'
+  ? !!cityReport && ['SUCCESS','PARTIAL'].includes(cityReport.syncStatus) && Array.isArray(cityReport.cities)
+  : (status === 'UNBOUND' || status === 'UNAVAILABLE') && cityReport === null;
 
 const validHistory = ({dispatchCustomerValue:value}: History) =>
   value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -74,6 +84,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const [search,setSearch] = useState('');
   const [page,setPage] = useState(1);
   const [sort,setSort] = useState({key:'firstDispatchCustomers',descending:true});
+  const [cityDetails,setCityDetails] = useState<{scope:string; memberId:string}>();
   const current = loaded?.scope === scope ? loaded.data : undefined;
   const rows = current?.rows ?? emptyRows;
   const teams = current?.teams ?? emptyTeams;
@@ -154,6 +165,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory,historyCache);
   const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown,breakdownCache);
   const projects = useComparisonDetails('projects',scope,ids,active,revision,groupBy,validProjects);
+  const cities = useComparisonDetails('cities',scope,ids,active,revision,groupBy,validCities);
   const incompleteRows = filtered.filter(row => row.syncStatus === 'STALE' && row.warning).length;
   const historyRead = sortHistory ? allHistory : history;
   const breakdownRead = sortBreakdown ? allBreakdown : breakdown;
@@ -163,6 +175,12 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const retryableProjects = visible.filter(row =>
     projects.values?.[row.id]?.status === 'UNAVAILABLE'
   ).map(row => row.id);
+  const retryableCities = visible.filter(row => {
+    const item=cities.values?.[row.id];
+    return item?.status==='UNAVAILABLE'||item?.cityReport?.syncStatus==='PARTIAL';
+  }).map(row=>row.id);
+  const detailRow = cityDetails?.scope === scope ? visible.find(row => row.id === cityDetails.memberId) : undefined;
+  const detailCities = detailRow ? cities.values?.[detailRow.id]?.cityReport : undefined;
 
   if (!active) return null;
 
@@ -251,6 +269,9 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     {(projects.error || retryableProjects.length > 0) && <Alert type="warning" message="部分派单项目暂时无法读取" action={
       <Button size="small" onClick={() => projects.retry(retryableProjects)}>重试派单项目</Button>
     }/>}
+    {(cities.error || retryableCities.length > 0) && <Alert type="warning" message="部分派单地区数据待确认" action={
+      <Button size="small" onClick={() => cities.retry(retryableCities)}>重试派单地区</Button>
+    }/>}
     {busy && !current && <div className="comparison-empty" role="status">正在读取{entityName}数据…</div>}
 
     {visible.length > 0 && <table className="comparison-table" role="table" aria-label={`${entityName}全部经营指标`}>
@@ -266,8 +287,11 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
               </span></small>
             </button>
         </th>)}
-        <th scope="col" role="columnheader" className="comparison-projects" title={`项目人数 ÷ 该${entityName}同期全部实际派单客户数`}>
-          派单项目 TOP5<small>人数 · 占比</small>
+        <th scope="col" role="columnheader" className="comparison-projects">
+          <div className="comparison-dispatch-pair">
+            <div title={`项目人数 ÷ 该${entityName}同期全部实际派单客户数`}>派单项目 TOP5<small>人数 · 占比</small></div>
+            <div title="城市人数 ÷ 含城市待确认的城市覆盖人次">派单地区<small>人数 · 占比</small></div>
+          </div>
         </th>
       </tr></thead>
       <tbody role="rowgroup">{visible.map(row => {
@@ -302,8 +326,17 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
             </td>;
           })}
           <td role="cell" className="comparison-projects">
-            <span className="comparison-cell-label">派单项目 TOP5</span>
-            <MemberProjectList result={projects.values?.[row.id]} loading={projects.loading} byTeam={byTeam}/>
+            <div className="comparison-dispatch-pair">
+              <div>
+                <span className="comparison-cell-label">派单项目 TOP5</span>
+                <MemberProjectList result={projects.values?.[row.id]} loading={projects.loading} byTeam={byTeam}/>
+              </div>
+              <div>
+                <span className="comparison-cell-label">派单地区</span>
+                <ComparisonCityList result={cities.values?.[row.id]} loading={cities.loading} byTeam={byTeam}
+                  onOpen={() => setCityDetails({scope,memberId:row.id})}/>
+              </div>
+            </div>
           </td>
         </tr>;
       })}</tbody>
@@ -318,6 +351,11 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
         <Button size="small" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>下一页</Button>
       </div>}
     </footer>
+    {detailRow && detailCities && <Modal open title={`${detailRow.name} · 派单地区`} footer={null} onCancel={() => setCityDetails(undefined)}>
+      <p className="comparison-city-note">同城按客户去重，跨城市分别计入。占比含城市待确认。</p>
+      {detailCities.warning && <p role="status" className="weekly-top-five-warning">{detailCities.warning}</p>}
+      <div className="comparison-city-detail"><DispatchCityTable cities={detailCities.cities}/></div>
+    </Modal>}
   </section>;
 }
 
@@ -333,4 +371,25 @@ function MemberProjectList({result,loading,byTeam}: {result?:MemberProjects; loa
       <strong>{displayComparisonValue(project.share)}%</strong>
     </li>)}
   </ol>;
+}
+
+function ComparisonCityList({result,loading,byTeam,onOpen}: {
+  result?:ComparisonCities; loading:boolean; byTeam:boolean; onOpen:()=>void;
+}) {
+  if (!result) return <span className="comparison-project-status">{loading ? '读取中' : '—'}</span>;
+  const report = result.cityReport;
+  if (!report) return <span className="comparison-project-status">{result.status==='UNBOUND'
+    ? (byTeam?'团队暂无 CRM 绑定':'待绑定 CRM 员工 ID') : '派单地区待确认'}</span>;
+  if (!report.cities.length) return <span className="comparison-project-status">{report.syncStatus==='SUCCESS'?'本期无派单地区':'派单地区待确认'}</span>;
+  const hasMore = report.cities.length > 5;
+  return <>
+    <ul className="comparison-project-list comparison-city-list" title={report.warning}>
+      {report.cities.slice(0,hasMore?4:5).map(city => <li key={city.cityCode??'unresolved'}>
+        <span className="comparison-project-name" title={city.cityName}>{city.cityName}</span>
+        <span className="comparison-project-count">{displayComparisonValue(city.dispatchCustomers)} 人</span>
+        <strong>{displayCityShare(city.share)}</strong>
+      </li>)}
+    </ul>
+    {hasMore && <button className="comparison-city-more" type="button" onClick={onOpen}>全部 {report.cities.length} 项</button>}
+  </>;
 }

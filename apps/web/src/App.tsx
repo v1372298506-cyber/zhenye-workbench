@@ -25,6 +25,7 @@ import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
 import { SectionReads,type DataSection } from './features/data-center/section-reads';
 import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
+import {WeeklyDispatchCities} from './features/data-center/WeeklyDispatchCities';
 import {periodDispatchCustomerValue} from './features/data-center/weekly-metrics';
 import {WeeklyHistoricalDispatchValue} from './features/data-center/WeeklyHistoricalDispatchValue';
 import './features/data-center/weekly-dispatch-value.css';
@@ -1701,6 +1702,8 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const activeView=useRef(centerView);
   activeView.current=centerView;
   const sameMonthRange=range[0].format('YYYY-MM-DD')===range[1].startOf('month').format('YYYY-MM-DD');
+  const weeklyDispatchQuery=new URLSearchParams({teamId:teamId??'',brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(userId?{userId}:{})}).toString();
+  const weeklyDispatchActive=centerView==='WEEK'&&(!!weekly||!!weeklyError);
   const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD')});if(teamId)query.set('teamId',teamId);if(userId)query.set('userId',userId);
     const centerQuery=new URLSearchParams(query);
@@ -1838,7 +1841,13 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       {monthReliable&&monthly?.monthData.firstDispatchCustomers==null&&<Typography.Text type="warning">月度派单进度待确认</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本周新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="周工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
-      <div className="weekly-metric-group"><h3>前端数据</h3><Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>{renderMetrics(frontMetrics)}<WeeklyDispatchTopFive active={centerView==='WEEK'&&(!!weekly||!!weeklyError)} refreshKey={weekly?.syncedAt} query={new URLSearchParams({teamId:teamId??'',brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(userId?{userId}:{})}).toString()}/></div>
+      <div className="weekly-metric-group">
+        <h3>前端数据</h3>
+        <Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>
+        {renderMetrics(frontMetrics)}
+        <WeeklyDispatchTopFive active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
+        <WeeklyDispatchCities active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
+      </div>
       <div className="weekly-metric-group"><h3>后端数据</h3><Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>{renderMetrics(backMetrics,'weekly-back-metric-row',<Col xs={12} md={6} xl={4} key="historical-dispatch-value"><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={centerView==='WEEK'&&(!!weekly||!!weeklyError)}/></Col>)}</div>
       {weeklyReliable&&week&&(week.firstDispatchCustomers==null||week.arrivalCustomers==null||week.wechatPassRate==null)&&
         <Alert type="warning" showIcon
