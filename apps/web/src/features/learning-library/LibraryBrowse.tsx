@@ -135,6 +135,7 @@ const filterCount = (filters: FilterState) => [filters.query.trim(), filters.cat
 export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: LibraryWorkspaceData; options: LibraryOptions; refreshToken: number; onOpen: (id: string) => void }) {
   const [filters, setFilters] = useState<FilterState>({ query: '', onlyFavorites: false });
   const [collectionId, setCollectionId] = useState<string>();
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [items, setItems] = useState<LibraryResource[]>([]);
   const [total, setTotal] = useState(0);
@@ -181,13 +182,6 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); setCollectionId(undefined); };
 
   return <div className="library-browse">
-    <LibraryCollections
-      options={options}
-      refreshToken={refreshToken + reloadToken}
-      activeId={collectionId}
-      onSelect={setCollectionId}
-      onChanged={() => setReloadToken((value) => value + 1)}
-    />
     <Card className="panel library-toolbar">
       <div className="library-toolbar-row">
         <Input
@@ -241,6 +235,17 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
         {active > 0 && <Button type="link" size="small" icon={<CloseCircleOutlined />} onClick={clearFilters}>清除筛选</Button>}
       </div>
     </Card>
+
+    <div className="library-collection-toggle"><Button onClick={() => setCollectionsOpen((open) => !open)} aria-expanded={collectionsOpen}>{collectionsOpen ? '收起专题合集' : '查看专题合集'}{collectionId ? ' · 已选择合集' : ''}</Button></div>
+    <div hidden={!collectionsOpen}>
+    <LibraryCollections
+      options={options}
+      refreshToken={refreshToken + reloadToken}
+      activeId={collectionId}
+      onSelect={setCollectionId}
+      onChanged={() => setReloadToken((value) => value + 1)}
+    />
+    </div>
 
     {error
       ? <Card className="panel"><FeedbackState kind="error" title="学习库列表读取失败" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card>

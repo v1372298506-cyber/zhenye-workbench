@@ -12,6 +12,9 @@ from query_observation import observe_stage, record_stage
 
 PREFIX = "/analytics"  # StatisticsQueries owns the common /api/open/crm/v1 prefix.
 CONTRACT = "analytics-query-v1"
+# v27 permits up to 2,000 channel predicates; the old 1,000 limit belongs
+# to legacy aggregates/details, not explicit analytics channel_ids.
+MAX_ANALYTICS_CHANNEL_IDS = 2000
 FACTS = {
     "total_customers": "total_customers", "valid_customers": "valid_customers",
     "dispatched_customers": "dispatch_customers",
@@ -23,14 +26,19 @@ FACTS = {
 }
 REASONS = REASONS | {"source_value_invalid"}
 FACT_PROFILES={
+    'comparison':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel','deal_orders'],
     'customer_count':['total_customers'],
     'management':['total_customers','valid_customers','dispatched_customers'],
     'performance':['valid_customers','dispatched_customers','deal_gmv_current_channel'],
     'ranking':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel'],
     'trend':['total_customers','valid_customers','dispatched_customers','current_channel_deal_customers','deal_gmv_current_channel','dispatched_deal_customers'],
     'member_progress':['total_customers','valid_customers','dispatched_customers','deal_gmv_current_channel','deal_orders','dispatched_deal_customers'],
+    'member_progress_core':['total_customers','valid_customers','dispatched_customers','deal_gmv_current_channel','deal_orders','dispatched_deal_customers'],
+    'summary_core':['total_customers','valid_customers','dispatched_customers','filed_dispatched_customers','dispatch_orgs','current_channel_deal_customers','deal_gmv_current_channel','deal_orders','deal_orgs','dispatched_deal_customers'],
+    'sales_core':['current_channel_deal_customers','deal_gmv_current_channel','deal_orders'],
     'historical_value':['dispatched_customers','deal_gmv_current_channel'],
 }
+DISPATCH_GOAL_PROFILE = 'dispatch_goal'
 
 
 def invalid():
@@ -51,7 +59,7 @@ def query(start, end, filters, metrics, projects=False):
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
     field = next(iter(fields))
     selected = ids(filters[field])
-    if len(selected) > 1000:
+    if len(selected) > (MAX_ANALYTICS_CHANNEL_IDS if field == "channel_ids" else 1000):
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT")
     result = {"view": "rows", "period": period(start, end), "metrics": sorted(set(metrics)),
               "filters": {field: selected, "include_disabled": True}, "contract_version": CONTRACT}
@@ -64,7 +72,7 @@ def query(start, end, filters, metrics, projects=False):
 
 def employee_query(start, end, filters, metrics, employee_ids):
     people = ids(employee_ids)
-    if len(people) > 50:
+    if len(people) > 2000:
         raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT")
     body = query(start, end, filters, metrics)
     return {**body, "dimensions": ["employee"], "filters": {**body["filters"], "employee_ids": people}}
@@ -139,6 +147,10 @@ class AnalyticsQueries:
         self._capabilities = None
         self._capabilities_until = 0.0
         self.employee_groups = False
+        self.supported_metrics = set()
+        self.employee_filters = False
+        self.employee_group_metrics = set()
+        self.supported_dimensions = set()
 
     def available(self, deadline):
         """60s capability/permission metadata only. No records or metric results."""
@@ -156,6 +168,10 @@ class AnalyticsQueries:
             if self._capabilities_until > time.monotonic():
                 return self._capabilities
             employee_groups = False
+            self.supported_metrics = set()
+            self.employee_filters = False
+            self.employee_group_metrics = set()
+            self.supported_dimensions = set()
             try:
                 with observe_stage('capabilityReadMs'):
                     response = self.statistics._request(PREFIX + "/catalog", {}, deadline)
@@ -168,13 +184,19 @@ class AnalyticsQueries:
                 if not isinstance(metrics, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in metrics):
                     raise invalid()
                 allowed = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"}
+                self.supported_metrics = allowed
+                self.employee_filters = any(row.get("id")=="first_dispatched_customers" and "employee_ids" in row.get("supported_filters",[]) for row in metrics)
                 available = set(FACTS).issubset(allowed)
                 declared = {row["id"] for row in metrics if row.get("basis_group") == "channel_current"
                             and isinstance(row.get("supported_filters"), list) and "employee_ids" in row["supported_filters"]}
                 dimensions = response.get("dimensions", [])
-                employee_groups = available and set(FACTS).issubset(declared) and isinstance(dimensions, list) and any(
+                self.supported_dimensions = {row['id'] for row in dimensions if isinstance(row,dict) and isinstance(row.get('id'),str)
+                    and isinstance(row.get('supported_groups'),list) and 'channel_current' in row['supported_groups']} if isinstance(dimensions,list) else set()
+                has_employee_dimension = isinstance(dimensions, list) and any(
                     isinstance(row, dict) and row.get("id") == "employee" and isinstance(row.get("supported_groups"), list) and "channel_current" in row["supported_groups"]
                     for row in dimensions)
+                self.employee_group_metrics = declared if has_employee_dimension else set()
+                employee_groups = available and set(FACTS).issubset(self.employee_group_metrics)
             self._capabilities = available
             self.employee_groups = employee_groups
             self._capabilities_until = time.monotonic() + 60
@@ -182,15 +204,17 @@ class AnalyticsQueries:
         finally:
             self._capability_lock.release()
 
-    def _meta(self, meta, requested, resolved_count):
-        if (not isinstance(meta, dict) or meta.get("contract_version") != CONTRACT
-                or meta.get("basis_group") != "channel_current"
-                or meta.get("channel_basis") != "customer_current"
-                or meta.get("consistency") != "source_snapshot"):
-            raise invalid()
-        window(meta.get("effective_period"), requested["period"])
+    def _meta(self, meta, requested, resolved_count, batch=False, effective=None):
+        if not isinstance(meta,dict):raise invalid()
+        expected={'contract_version':CONTRACT,'basis_group':'channel_current','channel_basis':'customer_current','consistency':'source_snapshot'}
+        if any((not batch or key in meta) and meta.get(key)!=value for key,value in expected.items()):raise invalid()
+        window(effective if batch else meta.get("effective_period"),requested['period'])
         if meta.get("resolved_channel_count") != str(resolved_count):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
+        if requested.get('filters',{}).get('employee_ids') and self.employee_filters:
+            employee_scope=meta.get('employee_scope')
+            if not isinstance(employee_scope,dict) or employee_scope.get('basis')!='employee_current_channels' or employee_scope.get('dedup')!='channel_union' or employee_scope.get('requested_employees')!=str(len(set(requested['filters']['employee_ids']))):
+                raise invalid()
         watermark, complete = meta.get("watermark_status"), meta.get("data_complete_through")
         if watermark not in {"known", "unknown", "stopped"} or (watermark != "known" and complete is not None):
             raise invalid()
@@ -208,7 +232,7 @@ class AnalyticsQueries:
         if not isinstance(response, dict):
             raise invalid()
         if not batch or response.get("meta") is not None:
-            self._meta(response.get("meta"), requested, count)
+            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
         rows, paging = response.get("rows"), response.get("paging")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(paging, dict) or "next_page_token" not in paging or paging["next_page_token"] is not None or type(paging.get("row_count")) is not int or paging["row_count"] != 1:
             raise invalid()
@@ -226,7 +250,7 @@ class AnalyticsQueries:
         if not batch or response.get("meta") is not None:
             # This counts the explicit OUTER channel scope, not the sum or
             # union of individual employee rows. The rows may overlap.
-            self._meta(response.get("meta"), requested, count)
+            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
         effective = response.get("effective_period") if batch else response.get("meta", {}).get("effective_period")
         window(effective, requested["period"])
         rows, paging = response.get("rows"), response.get("paging")

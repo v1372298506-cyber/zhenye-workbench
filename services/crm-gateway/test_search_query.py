@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import app
 from open_platform import OpenPlatformError
-from search_query import SearchQueries, SearchSource, uncovered_ranges
+from search_query import DEAL_FILING_PROFILE, SearchQueries, SearchSource, uncovered_ranges
 
 
 class Provider:
@@ -85,6 +85,42 @@ class Provider:
 class SearchQueryTest(unittest.TestCase):
     def query(self, provider=None):
         return SearchQueries(provider or Provider())
+
+    def test_deal_filing_breakdown_uses_each_deals_month_and_only_scoped_effective_orders(self):
+        provider = Provider()
+        template = provider.datasets["deals"][0]
+        provider.datasets["deals"] += [
+            {**template, "deal_id": 304, "customer_id": 102, "amount": 500.25, "dispatch_id": None},
+            {**template, "deal_id": 305, "customer_id": 102, "amount": 250, "create_time": "2026-11-01 09:00:00"},
+            {**template, "deal_id": 306, "customer_id": 102, "amount": 900, "deal_status": 2},
+            {**template, "deal_id": 307, "customer_id": 102, "amount": 900, "del_flag": 1},
+            {**template, "deal_id": 308, "customer_id": 104, "amount": 12},
+        ]
+        query = self.query(provider)
+        scopes = [
+            query.scope("2026-10-13", "2026-11-01", "ZHENYAN", ["1"]),
+            query.scope("2026-10-13", "2026-11-01", "YEMEI", ["2"]),
+        ]
+        actual = query.projected_summaries(scopes, DEAL_FILING_PROFILE)
+        self.assertEqual(
+            [item["rows"][0] for item in actual],
+            [
+                {"same_month_filed_deal_amount": 500.25, "other_month_filed_deal_amount": 250.30, "metric_source": "OPEN_PLATFORM_QUERY"},
+                {"same_month_filed_deal_amount": 12, "other_month_filed_deal_amount": 0, "metric_source": "OPEN_PLATFORM_QUERY"},
+            ],
+        )
+        deal_reads = [body for _, path, body in provider.calls if path.endswith("/deals/search")]
+        self.assertEqual(len(deal_reads), 1)
+        self.assertEqual(set(deal_reads[0]["channel_id"]), {"10", "20"})
+        self.assertFalse(any(path.endswith(("/dispatches/search", "/customers/search")) for _, path, _ in provider.calls))
+
+    def test_deal_filing_breakdown_does_not_classify_unknown_filing_dates(self):
+        provider = Provider()
+        provider.datasets["customers"][2]["create_time"] = None
+        query = self.query(provider)
+        scope = query.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        result = query.projected_summaries([scope], DEAL_FILING_PROFILE)
+        self.assertEqual(result[0]["error"]["detail"], "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
 
     def test_week_month_plan_reuses_only_uncovered_windows_and_preserves_order(self):
         provider=Provider()
@@ -272,6 +308,24 @@ class SearchQueryTest(unittest.TestCase):
         self.assertEqual(sum(project["dispatch_customers"] for project in row["dispatch_projects"]), 2)
         self.assertEqual({project["name"] for project in row["dispatch_projects"]}, {"A", "B"})
         self.assertEqual(row["gmv"], .3)
+
+    def test_sales_analysis_preserves_projects_and_cycles_without_organization_reads(self):
+        provider = Provider()
+        full = self.query(provider).deep_dive("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertTrue(any(path.endswith("organizations/search") for _, path, _ in provider.calls))
+        provider = Provider()
+        provider.fail_kind = "organizations"
+        lite = self.query(provider).sales_analysis("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        self.assertEqual({key: value for key, value in full.items() if key != "organization_types"}, {key: value for key, value in lite.items() if key != "organization_types"})
+        self.assertFalse(any("organizations/" in path or "organization-types/" in path for _, path, _ in provider.calls))
+        self.assertEqual(lite["organization_types"], [])
+
+    def test_sales_analysis_route_respects_optional_organization_flag(self):
+        provider = Provider()
+        with patch.object(app, "authorize"), patch.object(app, "direct_queries_enabled", return_value=True), patch.object(app, "direct_queries", return_value=self.query(provider)):
+            result = app.deep_dive(app.DeepDiveQuery(date="2026-10-13", crm_employee_ids=["1"], include_organizations=False))
+        self.assertEqual(result["gmv"], .3)
+        self.assertFalse(any("organizations/" in path or "organization-types/" in path for _, path, _ in provider.calls))
 
     def test_cross_year_period_is_not_split_by_the_removed_thirty_day_limit(self):
         provider = Provider()

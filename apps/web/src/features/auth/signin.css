@@ -1,0 +1,53 @@
+@tailwind utilities;
+
+.signin-screen{
+ --auth-ink:#17161f;--auth-paper:#fff;--auth-text:#17161f;--auth-muted:#5a5866;
+ --auth-line:#e4e2ec;--auth-accent:#3f2fd6;--auth-soft:#8b899a;
+ --auth-danger:#c22a2a;--auth-danger-bg:#fdeceb;--auth-danger-border:#f0b8b3;
+ display:flex;align-items:center;justify-content:center;min-height:100vh;min-height:100svh;width:100%;padding:40px 20px;
+ color:var(--auth-text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,"PingFang SC",sans-serif;line-height:normal;
+ background:radial-gradient(circle at 78% 30%,rgba(24,120,110,.55),transparent 45%),radial-gradient(circle at 15% 75%,rgba(63,47,214,.45),transparent 50%),linear-gradient(135deg,#0d0a1f,#241b52 45%,#0f3a3a 100%);background-attachment:fixed;
+ -webkit-font-smoothing:antialiased;
+}
+.signin-screen *,.signin-screen *::before,.signin-screen *::after{box-sizing:border-box}
+.signin-card{border-radius:18px;padding:44px 44px 36px;box-shadow:0 30px 70px rgba(10,8,30,.45),0 2px 6px rgba(10,8,30,.08)}
+.signin-wordmark span{font-size:19px;font-weight:800;font-style:italic;letter-spacing:-.02em;line-height:normal}
+.signin-screen input,.signin-screen button{font-family:inherit}
+.signin-input{border-color:var(--auth-line);transition:border-color .15s ease,box-shadow .15s ease}
+.signin-input::placeholder{color:#8b899a;opacity:1}
+.signin-input:hover{border-color:#c9c5dc}
+.signin-input:focus-visible{border-color:var(--auth-accent);box-shadow:0 0 0 3px #3f2fd613}
+.signin-input[aria-invalid="true"]{background:var(--auth-danger-bg)!important;border-color:var(--auth-danger-border)}
+.signin-input[aria-invalid="true"]:focus-visible{border-color:var(--auth-danger);box-shadow:0 0 0 3px #c22a2a0d}
+.signin-password-toggle{cursor:pointer;transition:color .15s ease}
+.signin-password-toggle:hover{color:var(--auth-accent)}
+.signin-screen button:focus-visible,.signin-checkbox:focus-visible{outline:2px solid var(--auth-accent);outline-offset:3px}
+.signin-checkbox{width:14px;height:14px;accent-color:var(--auth-accent);margin:0;cursor:pointer}
+.signin-remember{padding-top:0}
+.signin-submit{color:#fff;background:var(--auth-ink);transition:background .15s ease,transform .1s ease}
+.signin-submit:hover:enabled{background:#2f2e38}
+.signin-submit:active:enabled{transform:translateY(1px)}
+.signin-submit:disabled{cursor:wait;opacity:.7}
+.signin-error{color:var(--auth-danger);font-weight:500}
+.signin-error p{margin:0}
+.signin-error>span{display:flex;align-items:center;justify-content:center;flex:0 0 15px;width:15px;height:15px;background:var(--auth-danger);color:#fff;border-radius:50%;font-size:10px;margin-top:2px}
+.signin-divider{color:var(--auth-soft)}
+.signin-divider::before,.signin-divider::after{content:"";flex:1;height:1px;background:var(--auth-line)}
+.signin-entry-button{background:#f7f6fb;border-color:var(--auth-line);color:var(--auth-ink);transition:background .15s ease,transform .1s ease}
+.signin-entry-button:hover{background:#eeedf5}
+.signin-entry-button:active{transform:translateY(1px)}
+.signin-text-link{font:inherit;color:var(--auth-accent);background:none;border:0;padding:0;text-decoration:none;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;transition:color .15s ease}
+.signin-text-link:hover{color:#2d20a8;text-decoration:underline}
+.signin-footer{color:var(--auth-soft)}
+.signin-footer button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;transition:color .15s ease}
+.signin-footer button:hover{color:var(--auth-muted)}
+.signin-spinner{width:14px;height:14px;border:1.5px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:signin-spin .7s linear infinite}
+.signin-info-dialog{width:min(400px,calc(100vw - 40px));max-height:calc(100svh - 40px);overflow:auto;margin:auto;box-shadow:0 24px 80px #100a0b45}
+.signin-info-dialog::backdrop{background:#100a0b88;backdrop-filter:blur(3px)}
+body:has(#signin-screen){padding-bottom:0}
+@keyframes signin-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.signin-screen *{transition:none!important;animation:none!important}}
+/* Basic fit only; dedicated mobile design is outside this desktop iteration. */
+@media(max-width:520px){.signin-card{padding:32px 24px 28px;border-radius:14px}}
+
+.signin-field-label{line-height:16px}.signin-subtitle,.signin-signup{line-height:17px}.signin-divider{line-height:16px}.signin-footer{line-height:15px}

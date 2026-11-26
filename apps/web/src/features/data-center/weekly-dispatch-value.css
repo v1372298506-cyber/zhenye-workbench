@@ -1,0 +1,14 @@
+.weekly-back-metric-row .weekly-metric{height:100px}
+/* Keep smaller desktops readable; wide screens show all eight metrics in a row. */
+@media(min-width:1200px){
+  .weekly-back-metric-row{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:12px;margin-inline:0!important}
+  .weekly-back-metric-row>.ant-col{width:auto;min-width:0;max-width:none;padding-inline:0!important}
+  .weekly-back-metric-row .weekly-metric{padding-inline:12px;height:100px}
+  .weekly-back-metric-row .weekly-metric b{font-size:19px;white-space:nowrap}
+  .weekly-back-metric-row .weekly-metric small{font-size:11px}
+}
+@media(min-width:1440px){.weekly-back-metric-row{grid-template-columns:repeat(8,minmax(0,1fr))}}
+
+.weekly-history-value{height:100px}.weekly-history-value .weekly-history-caption{display:flex;align-items:center;justify-content:space-between;gap:2px;margin:3px 0 0;line-height:18px;font-size:10px}
+.weekly-history-caption>span{min-width:0;margin:0!important;font-size:10px!important;white-space:nowrap}.weekly-history-caption .ant-btn{width:18px;min-width:18px;height:18px;padding:0;font-size:11px;color:var(--wb-primary,#7258ee)}
+.weekly-history-partial{color:#a16a16!important}

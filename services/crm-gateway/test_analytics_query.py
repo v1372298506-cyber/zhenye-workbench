@@ -166,7 +166,7 @@ class AnalyticsContractTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError):
             self.reader(provider).dispatch_distribution("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
 
-    def test_full_facts_equal_old_counts_and_amount_without_business_detail_reads(self):
+    def test_full_facts_stay_aggregated_and_only_rate_reads_scoped_dispatches(self):
         provider = AnalyticsProvider()
         # Include NULL status and a new nonzero transaction enum: do not use old whitelist GMV.
         provider.datasets["deals"][0].update(deal_status=None, transaction_type=9)
@@ -175,7 +175,11 @@ class AnalyticsContractTest(unittest.TestCase):
         actual = reader.summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
         for field in FACTS.values(): self.assertEqual(actual[field], expected[field], field)
         self.assertEqual(actual["deal_amount"], .3)
-        self.assertFalse(any(path.endswith(f"/{kind}/search") for _, path, _ in provider.calls for kind in ("customers", "dispatches", "deals")))
+        self.assertFalse(any(path.endswith(f"/{kind}/search") for _, path, _ in provider.calls for kind in ("customers", "deals")))
+        customer_reads = [body for _, path, body in provider.calls if path.endswith("/dispatches/search")]
+        self.assertEqual(len(customer_reads), 1)
+        self.assertEqual(customer_reads[0]["channel_id"], ["10"])
+        self.assertEqual(customer_reads[0]["create_time"], ["2026-10-13 00:00:00", "2026-10-13 23:59:59"])
         self.assertEqual(reader.scheduler.active, 0)
         self.assertEqual(reader._flights, {})
 
@@ -318,13 +322,39 @@ class AnalyticsContractTest(unittest.TestCase):
 
     def test_large_scope_is_not_split_and_personal_directory_cannot_expand_to_a_category(self):
         from types import SimpleNamespace
-        channels = {str(i) for i in range(1, 1002)}
+        channels = {str(i) for i in range(1, 2002)}
         fake = SimpleNamespace(source=SimpleNamespace(global_scope=False))
         with self.assertRaises(OpenPlatformError): SearchQueries._analytics_channel_filter(fake, channels)
         fake.source.global_scope = True
         fake.channels = [{'channel_id': value, 'channel_type_id': '2000'} for value in channels]
         fake.channel_types = {'2000': {'parent_id': None}}
         self.assertEqual(SearchQueries._analytics_channel_filter(fake, channels), {'channel_type_ids': ['2000'], 'include_disabled': True})
+
+    def test_v27_explicit_channels_above_legacy_limit_preserve_exact_scope(self):
+        from types import SimpleNamespace
+        from analytics_query import query
+        for count in (1001, 2000):
+            with self.subTest(count=count):
+                channels = {str(i) for i in range(1, count+1)}
+                # The explicit scope fits v27. A personal directory must not be
+                # expanded to categories, truncated, or split into summed DISTINCTs.
+                filters = SearchQueries._analytics_channel_filter(SimpleNamespace(source=SimpleNamespace(global_scope=False)), channels)
+                body = query('2026-11-01','2026-11-24',filters,['total_customers','dispatched_customers'])
+                self.assertEqual(body['filters']['channel_ids'], sorted(channels,key=int))
+                self.assertNotIn('channel_type_ids',body['filters'])
+                self.assertEqual(body['period']['end'],'2026-11-25T00:00:00+08:00')
+
+    def test_v27_still_rejects_oversized_personal_scope_and_keeps_old_type_limit(self):
+        from types import SimpleNamespace
+        from analytics_query import query
+        oversized=[str(i) for i in range(1,2002)]
+        with self.assertRaises(OpenPlatformError) as error:
+            SearchQueries._analytics_channel_filter(SimpleNamespace(source=SimpleNamespace(global_scope=False)),set(oversized))
+        self.assertEqual(error.exception.detail,'OPEN_PLATFORM_QUERY_ANALYTICS_SCOPE_LIMIT')
+        with self.assertRaises(OpenPlatformError):
+            query('2026-11-01','2026-11-24',{'channel_ids':oversized,'include_disabled':True},['total_customers'])
+        with self.assertRaises(OpenPlatformError):
+            query('2026-11-01','2026-11-24',{'channel_type_ids':oversized[:1001],'include_disabled':True},['total_customers'])
 
     def test_batch_item_failure_does_not_erase_completed_other_item_or_trigger_a_full_scan(self):
         provider = AnalyticsProvider(); reader = self.reader(provider)
@@ -351,3 +381,85 @@ class AnalyticsContractTest(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+class MemberProgressCoreSpeedTest(unittest.TestCase):
+    def test_core_projection_preserves_numbers_without_scanning_first_dispatch_details(self):
+        provider=AnalyticsProvider()
+        reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        row=reader.projected_summaries([scope],'member_progress_core')[0]['rows'][0]
+        self.assertEqual((row['total_customers'],row['valid_customers'],row['dispatch_customers'],row['deal_amount']),(2,1,2,.3))
+        self.assertNotIn('first_dispatch_customers',row)
+        self.assertFalse(any(path.endswith('/dispatches/search') for _,path,_ in provider.calls))
+
+class SalesCoreSpeedTest(unittest.TestCase):
+    def test_sales_totals_use_aggregate_without_dispatch_or_deal_detail_scans(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        result=reader.projected_summaries([scope],'sales_core')[0]['rows'][0]
+        self.assertEqual((result['deal_customers'],result['deal_orders'],result['deal_amount']),(1,2,.3))
+        self.assertFalse(any(path.endswith('/dispatches/search') or path.endswith('/deals/search') for _,path,_ in provider.calls))
+
+class SalesCoreReconciliationTest(unittest.TestCase):
+    def test_sales_core_matches_deep_dive_for_same_scope(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        core=reader.projected_summaries([scope],'sales_core')[0]['rows'][0]
+        details=reader.deep_dive('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        self.assertEqual((core['deal_customers'],core['deal_orders'],core['deal_amount']),
+                         (details['deal_customers'],details['deal_orders'],details['gmv']))
+
+class SummaryCoreSpeedTest(unittest.TestCase):
+    def test_manager_month_summary_uses_aggregate_without_first_dispatch_scan(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        scope=reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        result=reader.projected_summaries([scope],'summary_core')[0]['rows'][0]
+        self.assertEqual((result['total_customers'],result['valid_customers'],result['dispatch_customers'],result['deal_amount']),(2,1,2,.3))
+        self.assertNotIn('first_dispatch_customers',result)
+        self.assertFalse(any(path.endswith('/dispatches/search') or path.endswith('/deals/search') for _,path,_ in provider.calls))
+
+class MonthlyPerformanceProjectionTest(unittest.TestCase):
+    def test_analytics_monthly_performance_uses_aggregate_without_dispatch_scan(self):
+        provider = AnalyticsProvider(); reader = SearchQueries(provider, analytics_enabled=True)
+        scope = reader.scope('2026-10-13', '2026-10-13', 'ZHENYAN', ['1'])
+        row = reader.projected_summaries([scope], 'performance')[0]['rows'][0]
+        self.assertEqual((row['valid_customers'], row['dispatch_customers'], row['deal_amount']), (1, 2, .3))
+        self.assertFalse(any(path.endswith('/dispatches/search') for _, path, _ in provider.calls))
+
+    def test_older_provider_keeps_monthly_values_without_first_dispatch_scan(self):
+        provider = Provider(); reader = SearchQueries(provider, analytics_enabled=False)
+        scope = reader.scope('2026-10-13', '2026-10-13', 'ZHENYAN', ['1'])
+        with patch('dispatch_rate.rate_facts', side_effect=AssertionError('unneeded first dispatch scan')):
+            row = reader.projected_summaries([scope], 'performance')[0]['rows'][0]
+        self.assertEqual((row['valid_customers'], row['dispatch_customers'], row['deal_amount']), (1, 2, .3))
+        self.assertNotIn('first_dispatch_customers', row)
+
+
+class EmployeeBatchIsolationTest(unittest.TestCase):
+    def test_a_forbidden_employee_does_not_blank_the_other_team_scopes(self):
+        class ProviderWithRestrictedEmployee(AnalyticsProvider):
+            def request(self, method, path, payload):
+                if path.endswith("/employees/search") and "99" in payload.get("crm_employee_id", []):
+                    self.calls.append((method, path, copy.deepcopy(payload)))
+                    raise OpenPlatformError(403, "OPEN_PLATFORM_ACCESS_DENIED")
+                return super().request(method, path, payload)
+
+        provider = ProviderWithRestrictedEmployee()
+        reader = SearchQueries(provider, analytics_enabled=True)
+        scopes = [
+            reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"]),
+            reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2", "99"]),
+            reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2"]),
+        ]
+        results = reader.summaries(scopes)
+        self.assertEqual(results[0]["rows"][0]["total_customers"], 2)
+        self.assertEqual(results[1]["error"]["detail"], "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+        self.assertEqual(results[2]["rows"][0]["total_customers"], 1)
+        reads = [body["crm_employee_id"] for _, path, body in provider.calls if path.endswith("/employees/search")]
+        self.assertEqual(reads[0], ["1", "2", "99"])
+        self.assertTrue(all(reads))
+        self.assertLessEqual(len(reads), 5)
+
+        isolated = reader.summaries([scopes[1]])
+        self.assertEqual(isolated[0]["error"]["detail"], "OPEN_PLATFORM_ACCESS_DENIED")
+        self.assertEqual(sum(path.endswith("/employees/search") for _,path,_ in provider.calls),len(reads)+1)

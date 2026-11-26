@@ -1,0 +1,112 @@
+import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest';
+import {SignJWT} from 'jose';
+import {ApiController,AuthMiddleware} from './main';
+import type {StoredDepartment,StoredTeam} from './store';
+
+const store=vi.hoisted(()=>({
+  teams:[] as StoredTeam[],
+  departments:[] as StoredDepartment[],
+  members:[] as Array<{id:string;name:string;role:string;teamId:string|null;active:boolean;tokenVersion:number}>,
+  goals:[] as unknown[],
+  metrics:[{code:'valid_leads'}],
+  dailyReports:[{id:'report-a',userId:'member-a'},{id:'report-b',userId:'member-b'}],
+  updateDailyReport:vi.fn(async(id:string,data:object)=>({id,...data})),
+  upsertManagementReview:vi.fn(async(input:object)=>input),
+  save:vi.fn(),audit:vi.fn(),
+}));
+vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return store;}}}));
+vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
+
+const brand='ZHENYAN';
+const secret='unit-test-department-auth-key';
+const person=(id:string,role:string,teamId:string|null)=>({id,name:id,role,teamId,active:true,tokenVersion:0});
+const batch={scope:'USER',month:'2026-11',targetIds:['member-b'],metricTargets:[{metricCode:'valid_leads',target:8}]};
+
+beforeEach(()=>{
+  vi.stubEnv('AUTH_MODE','local');
+  vi.stubEnv('SESSION_SECRET',secret);
+  store.teams=[
+    {id:'a',companyId:'1',name:'甲组',brand,departmentId:'one'},
+    {id:'b',companyId:'1',name:'乙组',brand,departmentId:'one'},
+    {id:'outside',companyId:'1',name:'丙组',brand,departmentId:'two'},
+    {id:'other-brand',companyId:'1',name:'丁组',brand:'YEMEI',departmentId:'other'},
+  ];
+  store.departments=[
+    {id:'one',name:'一部',brand,headMemberId:'head'},
+    {id:'two',name:'二部',brand,headMemberId:null},
+    {id:'other',name:'其他部门',brand:'YEMEI',headMemberId:null},
+  ];
+  store.members=[
+    person('global','SUPER_ADMIN',null),person('brand-admin','ZHENYAN_ADMIN',null),person('head','MANAGER','a'),
+    person('ordinary','MANAGER','a'),person('member-a','OPERATOR','a'),person('member-b','OPERATOR','b'),
+    person('other-member','OPERATOR','other-brand'),
+  ];
+  store.goals=[];
+  vi.clearAllMocks();
+});
+afterEach(()=>vi.unstubAllEnvs());
+
+async function scoped(id:string,teamId:string,operation:()=>unknown){
+  const token=await new SignJWT({version:0}).setSubject(id).setProtectedHeader({alg:'HS256'}).sign(new TextEncoder().encode(secret));
+  const req={path:'/api/me',headers:{authorization:`Bearer ${token}`,'x-workbench-department-team':teamId}};
+  let result:unknown,status=200;
+  const res={status(code:number){status=code;return this;},json(payload:unknown){result=payload;return this;}};
+  await new AuthMiddleware().use(req as never,res as never,()=>{result=operation();});
+  return {status,result:await result};
+}
+
+describe('department organization',()=>{
+  it('validates the full move before changing any existing group and preserves group IDs on rename',async()=>{
+    const api=new ApiController();
+    expect(await api.createDepartment('brand-admin',{name:'新部门',teamIds:['a','other-brand']})).toEqual({error:'INVALID_DEPARTMENT_TEAMS'});
+    expect(await api.updateTeam('brand-admin','a',{departmentId:'other'})).toEqual({error:'INVALID_TEAM_DEPARTMENT'});
+    expect(await api.createDepartment('brand-admin',{name:'新部门',headMemberId:'other-member'})).toEqual({error:'INVALID_DEPARTMENT_HEAD'});
+    expect(store.save).not.toHaveBeenCalled();
+    const saved=await api.createDepartment('brand-admin',{name:'新部门',headMemberId:'head',teamIds:['a','b']});
+    expect(saved).toMatchObject({name:'新部门',brand,headMemberId:'head'});
+    const id='id' in saved?saved.id:undefined;
+    expect(id).toBeTruthy();
+    expect(await api.updateTeam('brand-admin','a',{name:' 甲组新版 '})).toMatchObject({id:'a',name:'甲组新版',departmentId:id});
+    expect(store.members.find(member=>member.id==='member-a')?.teamId).toBe('a');
+    expect(await api.updateTeam('global','a',{brand:'YEMEI'})).toMatchObject({brand:'YEMEI',departmentId:null});
+  });
+
+  it('delegates the selected team with real reviewer identity and existing manager boundaries',async()=>{
+    const api=new ApiController();
+    expect(api.listManagedDepartmentTeams('head').map(team=>team.id)).toEqual(['a','b']);
+    expect(api.listManagedDepartmentTeams('ordinary')).toEqual([]);
+    expect((await scoped('head','b',async()=>{
+      expect(api.me('head')).toMatchObject({id:'head',role:'MANAGER',teamId:'b',departmentTeamId:'b'});
+      expect(api.listMembers('head').map(member=>member.id)).toEqual(['member-b']);
+      expect(await api.reviewDailyReport('head','report-a',{status:'APPROVED'})).toEqual({error:'OUTSIDE_TEAM'});
+      await api.reviewDailyReport('head','report-b',{status:'APPROVED'});
+      expect(store.updateDailyReport).toHaveBeenCalledWith('report-b',expect.objectContaining({reviewerId:'head'}));
+      expect(await api.createGoal('head',batch)).toMatchObject({created:1});
+      expect(await api.createGoal('head',{...batch,scope:'TEAM',targetIds:['b']})).toMatchObject({error:'TEAM_GOAL_ADMIN_REQUIRED'});
+      return 'ok';
+    })).result).toBe('ok');
+    expect(api.me('head').teamId).toBe('a');
+  });
+
+  it('rejects ordinary group leaders, other departments and stale scope after reassignment',async()=>{
+    const denied={status:403,result:{error:'DEPARTMENT_TEAM_FORBIDDEN'}};
+    const operation=vi.fn();
+    expect(await scoped('ordinary','b',operation)).toEqual(denied);
+    expect(await scoped('head','outside',operation)).toEqual(denied);
+    expect(await scoped('head','other-brand',operation)).toEqual(denied);
+    store.teams[1].departmentId='two';
+    expect(await scoped('head','b',operation)).toEqual(denied);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same department head’s daily reviews separate for each group',async()=>{
+    const api=new ApiController();
+    const review={issueSummary:'问题',actions:'已跟进',tomorrowPlan:'复查'};
+    await scoped('head','a',()=>api.saveManagementReview('head',review));
+    await scoped('head','b',()=>api.saveManagementReview('head',review));
+    const saved=store.upsertManagementReview.mock.calls.map(([record])=>record as {id:string;date:string;teamId:string;managerId:string});
+    expect(saved.map(item=>[item.teamId,item.managerId])).toEqual([['a','head'],['b','head']]);
+    expect(saved[0].date).toBe(saved[1].date);
+    expect(saved[0].id).not.toBe(saved[1].id);
+  });
+});

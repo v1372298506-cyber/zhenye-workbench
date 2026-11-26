@@ -3,6 +3,7 @@ const state=vi.hoisted(()=>({store:{} as any}));
 vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}}));
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 import {ApiController} from './main';
+import {crmPriority} from './crm-priority';
 const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
@@ -22,10 +23,40 @@ describe('production GET write separation',()=>{
   expect(result.snapshotSaved).toBe(false);expect(result.teams).toHaveLength(1);expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
   const snapshot=await api.effectivenessSnapshot('test-internal-only') as any;expect(snapshot.snapshotSaved).toBe(true);expect(state.store.upsertEffectivenessSnapshots).toHaveBeenCalledTimes(1);
  });
+ it('runs scheduled snapshot reads as background work',async()=>{
+  const api=controller(),priorities:string[]=[];
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>{priorities.push(crmPriority());return scopes.map(()=>structuredClone(summary));});
+  expect((await api.effectivenessSnapshot('test-internal-only') as any).snapshotSaved).toBe(true);expect(priorities).toEqual(['background']);
+ });
+ it('does not query an inverted month-to-yesterday range on the first day',async()=>{
+  vi.setSystemTime(new Date('2026-11-01T10:00:00+08:00'));const api=controller();
+  const result=await api.effectivenessSnapshot('test-internal-only') as any;
+  expect(result.error).toBe('CRM_DATA_UNAVAILABLE');expect(result.message).toContain('尚无完整自然日');
+  expect((api as any).crm.facts).not.toHaveBeenCalled();expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
+ });
+ it('saves only complete teams in a background snapshot while retaining the incomplete state',async()=>{
+  state.store.teams.push({id:'bad-team',brand:'YEMEI',name:'Other team'});
+  state.store.members.push({id:'bad-operator',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'bad-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00',joinedAtSource:'CRM'});
+  const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(scope=>scope.crmEmployeeIds.includes('456')?{...summary,syncStatus:'STALE',values:{},warning:'not available'}:structuredClone(summary)));
+  const result=await api.effectivenessSnapshot('test-internal-only') as any;
+  expect(result.snapshotSaved).toBe(false);expect(result.snapshotPartialSaved).toBe(true);expect(result.incompleteTeamCount).toBe(1);
+  const snapshots=state.store.upsertEffectivenessSnapshots.mock.calls[0][0];expect(snapshots.length).toBeGreaterThan(0);expect(snapshots.every((item:any)=>item.teamId==='team')).toBe(true);
+  expect(await api.effectiveness('admin','2026-10','2026-10-27')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});
+ });
  it('computes a manager preview without writes, while explicit refresh preserves automatic approval and alert recording',async()=>{
   const api=controller(),result=await api.managerDashboard('manager','2026-10-26') as any;
   expect(result.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertState).not.toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).not.toHaveBeenCalled();
   const refreshed=await api.refreshManagerDashboard('manager','2026-10-26') as any;expect(refreshed.rows).toHaveLength(1);expect(state.store.updateManagementFollowUp).toHaveBeenCalled();expect(state.store.upsertManagementAlertState).toHaveBeenCalled();expect(state.store.upsertManagementAlertEvent).toHaveBeenCalled();
+ });
+ it('manager rows expose first dispatch separately and preserve unknown first-dispatch data',async()=>{
+  const api=controller();
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...structuredClone(summary),values:{...summary.values,dispatch_customers:9,first_dispatch_customers:3}})));
+  const result=await api.managerDashboard('manager','2026-10-26') as any;
+  expect(result.rows[0]).toMatchObject({dispatchCustomers:9,firstDispatchCustomers:3});
+  expect((api as any).crm.facts).toHaveBeenCalledWith('management',[{date:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true}],1);
+  (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary)));
+  const missing=await api.managerDashboard('manager','2026-10-26') as any;
+  expect(missing.rows[0]).toMatchObject({crmReadable:true,dispatchCustomers:1,firstDispatchCustomers:null});
  });
  it('does not turn incomplete facts into a ranking, snapshot or trend; real zero facts remain valid',async()=>{
   const api=controller();(api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,syncStatus:'STALE',values:{}})));
@@ -33,5 +64,435 @@ describe('production GET write separation',()=>{
   expect(await api.effectiveness('manager','2026-10','2026-10-27')).toMatchObject({error:'CRM_DATA_UNAVAILABLE'});expect(state.store.upsertEffectivenessSnapshots).not.toHaveBeenCalled();
   (api as any).crm.facts.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,values:{total_customers:0,valid_leads:0,dispatch_customers:0,deal_customers:0,gmv:0}})));
   const ranking=await api.teamRanking('manager','2026-10-26') as any;expect(ranking.rows[0].validLeads).toBe(0);
+ });
+});
+
+describe('data center scoped weekly and sales views',()=>{
+ beforeEach(()=>{
+  vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://example.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');
+  state.store.brandGoals=[];
+  state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});
+  state.store.members.push({id:'other-user',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});
+  state.store.goals.push({scope:'TEAM',teamId:'team',month:'2026-10',metricCode:'gmv',target:999},{scope:'USER',userId:'operator',month:'2026-10',metricCode:'gmv',target:100});
+ });
+ it('weekly member filter uses that member CRM ID, report workload and personal target',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  const result=await api.weeklyReport('manager','ALL','2026-10-20','2026-10-26',undefined,'week','operator') as any;
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+  expect(result.goals.gmv).toBe(100);expect(result.week.privateMessages).toBe(20);expect(result.week.memberCount).toBe(1);
+ });
+ it('shares the weekly CRM summary with the matching monthly range and omits other month data',async()=>{
+  const api=controller();const read=vi.fn(async()=>structuredClone(summary));
+  (api as any).crm.summary=read;
+  const exact=await api.weeklyReport('manager','ALL','2026-10-01','2026-10-26',undefined,'week','operator','true');
+  expect(exact).toMatchObject({summary,monthData:{gmv:30,syncStatus:'SUCCESS'}});
+  expect(read).toHaveBeenCalledExactlyOnceWith({startDate:'2026-10-01',endDate:'2026-10-26',brand:'ZHENYAN',bindingRequired:true,crmEmployeeIds:['123']},8);
+  read.mockClear();
+  const short=await api.weeklyReport('manager','ALL','2026-10-20','2026-10-26',undefined,'week','operator','true');
+  expect(short).toMatchObject({summary,monthData:undefined});
+  expect(read).toHaveBeenCalledTimes(1);
+ });
+ it('enforces team and brand boundaries for both views and prevents operator impersonation',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true});
+  expect(await api.weeklyReport('manager','ALL','2026-10-20','2026-10-26',undefined,'week','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','summary','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.weeklyReport('brand-admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'week','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.salesBoard('brand-admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.weeklyReport('operator','ALL','2026-10-20','2026-10-26',undefined,'week','other-user');
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+ });
+ it('sales and monthly scope agree for a selected person and global scope remains brand-wide',async()=>{
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  (api as any).crm.facts=vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>({...structuredClone(summary),values:{deal_customers:1,deal_orders:1,gmv:30}})));
+  await api.weeklyReport('admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'month','operator');
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator');
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
+  expect((api as any).crm.facts.mock.calls[0][1][0]).toMatchObject({brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true});
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary');
+  expect((api as any).crm.facts.mock.calls[1][1][0]).toMatchObject({brand:'ZHENYAN',crmEmployeeIds:[],bindingRequired:false});
+ });
+ it('member contributions request only sales facts and keep unavailable member values null',async()=>{
+  const api=controller();(api as any).crm.summaries=vi.fn();
+  (api as any).crm.facts=vi.fn(async(profile:string,scopes:any[])=>{expect(profile).toBe('sales_core');return scopes.map((scope,index)=>({...summary,syncStatus:index%2?'STALE':'SUCCESS',warning:index%2?'unavailable':undefined,values:index%2?{}:{gmv:30,deal_orders:1,deal_customers:1}}));});
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','members') as any;
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+  const bound=result.members.find((member:any)=>member.id==='operator');expect(bound.current).toEqual({gmv:30,deal_orders:1,deal_customers:1});expect(bound.previous).toBeNull();expect(bound.previousStatus).toBe('UNAVAILABLE');
+  expect((api as any).crm.facts.mock.calls[0][1].every((scope:any)=>scope.brand==='ZHENYAN'&&scope.bindingRequired&&(!scope.crmEmployeeIds.length||scope.crmEmployeeIds[0]==='123'))).toBe(true);
+ });
+ it('does not broaden an unbound member into team or brand sales data',async()=>{
+  state.store.members.find((member:any)=>member.id==='operator').crmEmployeeId=null;
+  const api=controller();(api as any).crm.summary=vi.fn(async()=>({...summary,syncStatus:'STALE',warning:'待绑定',values:{}}));
+  const week=await api.weeklyReport('admin','ZHENYAN','2026-10-20','2026-10-26',undefined,'week','operator') as any;
+  expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:[],bindingRequired:true});expect(week.syncStatus).toBe('STALE');
+  expect(await api.salesBoard('admin','','2026-10-20','2026-10-26','ZHENYAN','summary','operator')).toEqual({error:'CRM_BINDING_REQUIRED'});
+  expect((api as any).crm.facts).not.toHaveBeenCalled();
+ });
+});
+
+describe('daily dispatch target integration',()=>{
+ it('ignores historical lead targets and compares first dispatch, not valid leads or repeat dispatch',async()=>{
+  state.store.dailyGoals=[{id:'old',date:'LONG_TERM',userId:'operator',target:99}];
+  const api=controller();(api as any).crm.facts.mockImplementation(async(profile:string,scopes:any[])=>{expect(profile).toBe('dispatch_goal');return scopes.map(()=>({...summary,values:{first_dispatch_customers:2}}));});
+  expect((api.listDailyGoals('operator','2026-10-26') as any[])[0]).toMatchObject({target:3,metricCode:'first_dispatch_customers'});
+  const result=await api.yesterdayLeadCompletion('manager') as any;
+  expect(result.rows[0]).toMatchObject({target:3,validLeads:null,firstDispatchCustomers:2,status:'BELOW_TARGET',missing:1});
+  const guidance=await api.dailyGuidance('operator') as any;
+  expect(guidance).toMatchObject({todayActual:2,requiredToday:3,remainingToday:1});
+  expect(state.store.dailyGoals[0].target).toBe(99);
+ });
+ it('keeps missing first-dispatch data unknown and out of missed-day counts',async()=>{
+  const result=await controller().yesterdayLeadCompletion('manager') as any;
+  expect(result.rows[0]).toMatchObject({firstDispatchCustomers:null,status:'UNAVAILABLE',consecutiveMissedDays:null});
+  expect(result.summary.belowTarget).toBe(0);
+ });
+});
+
+describe('dispatch warning reports and inbox',()=>{
+ const operator=(id:string,teamId:string,crmEmployeeId:string,joined='2026-01-01')=>({
+  id,name:id,username:id,role:'OPERATOR',teamId,active:true,employmentStatus:'IN_SERVICE',crmEmployeeId,joinedAt:joined+'T00:00:00+08:00',
+ });
+ const prepare=()=>{
+  vi.stubEnv('CRM_GATEWAY_MODE','gateway');
+  state.store.teams=[
+   {id:'team',brand:'ZHENYAN',name:'甲组',departmentId:'dept-a'},
+   {id:'team-2',brand:'ZHENYAN',name:'乙组',departmentId:'dept-a'},
+   {id:'outside',brand:'YEMEI',name:'野美组',departmentId:'dept-b'},
+  ];
+  state.store.departments=[{id:'dept-a',brand:'ZHENYAN',headMemberId:'head',name:'一部'},{id:'dept-b',brand:'YEMEI',headMemberId:null,name:'二部'}];
+  state.store.members.push(
+   {...operator('head','team','124'),joinedAt:'2026-10-27T00:00:00+08:00'},
+   operator('two-days','team','456'),operator('edge-seven','team','457','2026-10-20'),
+   operator('under-seven','team','458','2026-10-21'),operator('pending','team','459'),
+   operator('other-team','team-2','460'),operator('other-brand','outside','461'),
+   {id:'brand-admin',role:'ZHENYAN_ADMIN',active:true},
+  );
+  const saved=new Map<string,any>();
+  state.store.leaveRequests=[];
+  state.store.managementFollowUps.mockResolvedValue([]);
+  state.store.dispatchWarningDays=vi.fn(async(date:string,teamIds:string[])=>teamIds
+   .map(teamId=>saved.get(date+':'+teamId)).filter(Boolean));
+  state.store.saveDispatchWarningDays=vi.fn(async(days:any[])=>days.forEach(day=>saved.set(day.sourceDate+':'+day.teamId,day)));
+  const api=controller();
+  const read=(api as any).crm.facts;
+  read.mockImplementation(async(_profile:string,scopes:any[])=>{
+   expect(crmPriority()).toBe('background');
+   return scopes.map(scope=>{
+    const id=scope.crmEmployeeIds[0];
+    if(id==='459')return {...summary,syncStatus:'STALE',values:{}};
+    const count=scope.startDate?id==='457'?7:id==='456'?8:6:id==='456'&&scope.date<='2026-10-24'?3:1;
+    return {...summary,values:{first_dispatch_customers:count}};
+   });
+  });
+  return {api,read};
+ };
+
+ it('uses a seven-day range once per eligible member, counts seven, and keeps an unknown member out',async()=>{
+  const {api,read}=prepare();
+  await api.refreshDispatchWarnings();
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report).toMatchObject({date:'2026-10-26',startDate:'2026-10-20',pendingMembers:1,pendingTeams:0});
+  expect(report.rows.find((row:any)=>row.memberId==='edge-seven')).toMatchObject({sevenDayCount:7,kinds:['LOW_7']});
+  expect(report.rows.find((row:any)=>row.memberId==='two-days')).toMatchObject({missedDays:2,kinds:['YESTERDAY','MISSED_2']});
+  expect(report.rows.find((row:any)=>row.memberId==='operator')).toMatchObject({missedDays:4,kinds:['YESTERDAY','MISSED_3','LOW_7']});
+  expect(report.rows.map((row:any)=>row.memberId)).not.toContain('under-seven');
+  expect(report.rows.map((row:any)=>row.memberId)).not.toContain('pending');
+  const windows=read.mock.calls.flatMap(([,scopes]:any)=>scopes).filter((scope:any)=>scope.startDate);
+  expect(windows.filter((scope:any)=>scope.crmEmployeeIds[0]==='457')).toMatchObject([{startDate:'2026-10-20',endDate:'2026-10-26'}]);
+  expect(windows.some((scope:any)=>scope.crmEmployeeIds[0]==='458')).toBe(false);
+  const count=read.mock.calls.length;
+  await api.refreshDispatchWarnings();
+  expect(read).toHaveBeenCalledTimes(count);
+  await api.refreshDispatchWarnings(true);
+  expect(read).toHaveBeenCalledTimes(count+1);
+  expect(read.mock.calls.at(-1)[1].every((scope:any)=>scope.brand==='ZHENYAN'&&
+   !scope.crmEmployeeIds.includes('460'))).toBe(true);
+ });
+
+ it('sends large background warning queries in sequential batches and preserves result order',async()=>{
+  const {api,read}=prepare();
+  state.store.members.push(...Array.from({length:25},(_,index)=>operator('extra-'+index,'team',String(500+index))));
+  const dispatch=new Map<string,number>();
+  let inFlight=0,peak=0;
+  read.mockImplementation(async(_profile:string,scopes:any[])=>{
+   peak=Math.max(peak,++inFlight);
+   await Promise.resolve();
+   const results=scopes.map(scope=>{
+    const id=scope.crmEmployeeIds[0],rolling=!!scope.startDate;
+    const count=rolling?(Number(id)%2?6:12):3;
+    if(rolling)dispatch.set(id,count);
+    return {...summary,values:{first_dispatch_customers:count}};
+   });
+   inFlight--;
+   return results;
+  });
+  await api.refreshDispatchWarnings();
+  expect(peak).toBe(1);
+  expect(read.mock.calls.some(([,scopes]:any)=>scopes.length===100)).toBe(true);
+  expect(read.mock.calls.every(([,scopes]:any)=>scopes.length<=100)).toBe(true);
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report.pendingMembers).toBe(0);
+  expect(report.rows.filter((row:any)=>row.memberId.startsWith('extra-')).map((row:any)=>row.memberId).sort())
+   .toEqual(Array.from({length:25},(_,index)=>index).filter(index=>dispatch.get(String(500+index))===6).map(index=>'extra-'+index).sort());
+ });
+
+ it('restricts lists by assignment and only pushes inbox notices to managers and same-brand admins',async()=>{
+  const {api,read}=prepare();
+  await api.refreshDispatchWarnings();
+  const count=read.mock.calls.length;
+  expect(await api.dispatchWarnings('operator')).toEqual({error:'FORBIDDEN'});
+  expect(await api.dispatchWarnings('head','outside')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('manager','team-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('brand-admin','outside')).toEqual({error:'OUTSIDE_SCOPE'});
+  for(const actor of ['head','brand-admin']){
+   const report=await api.dispatchWarnings(actor) as any;
+   expect(report.teams.map((team:any)=>team.id)).toEqual(['team','team-2']);
+  }
+  expect((await api.dispatchWarnings('admin') as any).teams.map((team:any)=>team.id)).toEqual(['team','team-2','outside']);
+  const notices=async(actor:string)=>(await api.notifications(actor)).items.filter(item=>item.kind==='DISPATCH_WARNING');
+  expect((await notices('manager')).map(item=>item.actionPath).sort()).toEqual([
+   '/dispatch-warnings?teamId=team&kind=LOW_7','/dispatch-warnings?teamId=team&kind=MISSED_2','/dispatch-warnings?teamId=team&kind=MISSED_3',
+  ]);
+  expect((await notices('brand-admin')).some(item=>item.actionPath.includes('teamId=team-2'))).toBe(true);
+  expect((await notices('brand-admin')).every(item=>!item.actionPath.includes('outside'))).toBe(true);
+  expect(await notices('admin')).toEqual([]);
+  expect(await notices('head')).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(count);
+ });
+});
+
+describe('weekly dispatch queries',()=>{
+ beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://fixture.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-only');state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});state.store.members.push({id:'other-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});});
+ it('ranks actual-dispatch project customers and requests neither deals nor the full board',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[5,40,10,0,12,20,11].map((n,i)=>({tenant_id:'1',project_id:String(i+1),name:`项目${i+1}`,dispatch_customers:n})));
+  (api as any).crm.salesAnalysis=vi.fn();
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator') as any;
+  expect(result.projects.map((row:any)=>row.dispatchCustomers)).toEqual([40,20,12,11,10]);
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledWith({brand:'ZHENYAN',bindingRequired:true,startDate:'2026-10-20',endDate:'2026-10-26',crmEmployeeIds:['123']});
+  expect((api as any).crm.salesAnalysis).not.toHaveBeenCalled();
+ });
+ it('ranks the count-only legacy shape without a tenant and preserves stable row identity',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[2,1].map(id=>({tenant_id:null,project_id:String(id),name:'同名项目',dispatch_customers:3})));
+  const result=await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator') as any;
+  expect(result.syncStatus).toBe('SUCCESS');
+  expect(result.projects.map((row:any)=>row.id)).toEqual(['null:1','null:2']);
+ });
+ it('enforces personal, team and brand scope for the added section',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>[]);
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true});
+  expect(await api.salesBoard('brand-admin','','2026-10-20','2026-10-26','ZHENYAN','dispatch-top','operator')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.salesBoard('operator','team','2026-10-20','2026-10-26','ALL','dispatch-top','other-user');
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
+  expect((api as any).crm.dispatchProjectCounts.mock.calls[0][0].crmEmployeeIds).toEqual(['123']);
+  await api.salesBoard('admin','','2026-10-20','2026-10-26','ALL','dispatch-top');
+  expect((api as any).crm.dispatchProjectCounts.mock.calls[1][0]).toMatchObject({brand:'ALL',bindingRequired:false,crmEmployeeIds:[]});
+ });
+ it('does not broaden an unbound member or disguise a failed ranking as empty',async()=>{
+  const api=controller();(api as any).crm.dispatchProjectCounts=vi.fn(async()=>{throw Error('unavailable');});
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator')).toEqual({error:'CRM_QUERY_FAILED'});
+  state.store.members.find((row:any)=>row.id==='operator').crmEmployeeId=null;
+  expect(await api.salesBoard('manager','team','2026-10-20','2026-10-26','ALL','dispatch-top','operator')).toEqual({error:'CRM_BINDING_REQUIRED'});
+  expect((api as any).crm.dispatchProjectCounts).toHaveBeenCalledTimes(1);
+ });
+ it('scopes city coverage to the selected employee and keeps independent totals distinct',async()=>{
+  const api=controller();
+  const read=vi.fn(async()=>({total_dispatch_customers:2,cities:[
+    {city_code:'510100',city_name:'成都市',unresolved:false,dispatch_customers:1},
+    {city_code:null,city_name:'城市待确认',unresolved:true,dispatch_customers:1},
+    {city_code:'110000',city_name:'北京市',unresolved:false,dispatch_customers:1},
+  ]}));
+  (api as any).crm.dispatchCities=read;
+  const city=(actor:string,member?:string)=>api.salesBoard(actor,'team','2026-10-20','2026-10-26','ALL','dispatch-city',member);
+  expect(await city('manager','other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await city('manager','operator')).toMatchObject({
+    coverageCount:3,totalDispatchCustomers:2,syncStatus:'SUCCESS',
+    cities:[{cityName:'北京市',share:33.34},{cityName:'成都市',share:33.33},{cityName:'城市待确认',share:33.33}],
+  });
+  expect(read).toHaveBeenCalledWith({brand:'ZHENYAN',bindingRequired:true,startDate:'2026-10-20',endDate:'2026-10-26',crmEmployeeIds:['123']});
+  expect(await city('manager')).toMatchObject({coverageCount:3,totalDispatchCustomers:2,syncStatus:'PARTIAL',
+    cities:[{share:null},{share:null},{share:null}]});
+ });
+});
+
+describe('weekly historical value reuses the existing goal-board calculation',()=>{
+ beforeEach(()=>{
+  state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});
+  state.store.members.push({id:'other-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-02-03T00:00:00+08:00'});
+  state.store.members.find((member:any)=>member.id==='manager').crmEmployeeId='122';
+ });
+ const reader=()=>{const api=controller();(api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(scope=>({...summary,values:scope.crmEmployeeIds.includes('122')?{gmv:900,dispatch_customers:3}:{gmv:100,dispatch_customers:1}})));return api;};
+ it('retains the mean of personal historical values and the prior-month cutoff in one batch',async()=>{
+  const api=reader();const result=await api.historicalDispatchValue('manager','2026-10',undefined,'team',undefined,'ZHENYAN') as any;
+  expect(result).toMatchObject({dispatchCustomerValue:200,endDate:'2026-09-30',memberCount:2,sampleCount:2,syncStatus:'SUCCESS'});
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);
+  const scopes=(api as any).crm.historicalValueSummaries.mock.calls[0][0];expect(scopes).toHaveLength(2);
+  expect(scopes.every((scope:any)=>scope.startDate==='2026-01-01'&&scope.endDate==='2026-09-30'&&scope.brand==='ZHENYAN')).toBe(true);
+  expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
+ });
+ it('honors personal, team and brand selection without allowing impersonation',async()=>{
+  const api=reader();
+  const person=await api.historicalDispatchValue('manager','2026-10',undefined,'team','operator','ZHENYAN') as any;expect(person.dispatchCustomerValue).toBe(100);
+  expect(await api.historicalDispatchValue('manager','2026-10',undefined,'team','other-user','ZHENYAN')).toEqual({error:'OUTSIDE_SCOPE'});
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true,teamId:null});
+  expect(await api.historicalDispatchValue('brand-admin','2026-10',undefined,undefined,undefined,'ZHENYAN')).toEqual({error:'OUTSIDE_SCOPE'});
+  await api.historicalDispatchValue('operator','2026-10',undefined,'team','other-user','ZHENYAN');
+  expect((api as any).crm.historicalValueSummaries.mock.calls.at(-1)[0][0].crmEmployeeIds).toEqual(['123']);
+  await api.historicalDispatchValue('admin','2026-10',undefined,undefined,undefined,'YEMEI');
+  expect((api as any).crm.historicalValueSummaries.mock.calls.at(-1)[0].map((scope:any)=>scope.crmEmployeeIds)).toEqual([['456']]);
+ });
+ it('does not change the legacy team-goal request without the new filters',async()=>{
+  const api=reader();const old=await api.historicalDispatchValue('manager','2026-10',undefined,'team') as any;
+  const added=await api.historicalDispatchValue('manager','2026-10',undefined,'team',undefined,'ZHENYAN') as any;
+  expect(added).toEqual(old);
+ });
+});
+
+describe('member comparison batches and organization access',()=>{
+ beforeEach(()=>{
+  state.store.teams=[{id:'team',name:'A组',brand:'ZHENYAN',departmentId:'dept-a'},{id:'team-2',name:'B组',brand:'ZHENYAN',departmentId:'dept-a'},{id:'team-3',name:'C组',brand:'ZHENYAN',departmentId:'dept-b'},{id:'team-y',name:'Y组',brand:'YEMEI',departmentId:'dept-y'}];
+  state.store.departments=[{id:'dept-a',name:'一部',brand:'ZHENYAN',headMemberId:'head'},{id:'dept-b',name:'二部',brand:'ZHENYAN',headMemberId:null},{id:'dept-y',name:'野美一部',brand:'YEMEI',headMemberId:null}];
+  state.store.members.push(...[{id:'head',role:'MANAGER',teamId:'team'},{id:'operator-2',role:'OPERATOR',teamId:'team-2',crmEmployeeId:'222'},{id:'operator-3',role:'OPERATOR',teamId:'team-3',crmEmployeeId:'333'},{id:'operator-y',role:'OPERATOR',teamId:'team-y',crmEmployeeId:'444'},{id:'brand-admin',role:'ZHENYAN_ADMIN',teamId:null}].map(member=>({...member,active:true,joinedAt:'2026-01-01T00:00:00+08:00'})));
+ });
+ const setup=()=>{const api=controller();(api as any).crm.summaries=vi.fn();(api as any).crm.facts=vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>({...structuredClone(summary),metricSource:'OPEN_PLATFORM_QUERY',values:{...summary.values,first_dispatch_customers:3,dispatch_rate:150,wechat_pass_rate:50,arrival_customers:2,deal_orders:2}})));return api;};
+ it.each([['operator',['operator']],['manager',['manager','operator','head']],['head',['manager','operator','head','operator-2']],['brand-admin',['manager','operator','head','operator-2','operator-3']],['admin',['manager','operator','head','operator-2','operator-3','operator-y']]])('limits %s to its exact organization scope',async(id,expected)=>{
+  const api=setup(),result=await api.memberComparison(id,'ALL','2026-10-20','2026-10-26') as any;
+  expect(result.rows.map((row:any)=>row.id).sort()).toEqual([...expected].sort());
+  expect((api as any).crm.facts).toHaveBeenCalledTimes(1);
+  expect((api as any).crm.facts.mock.calls[0][0]).toBe('comparison');
+  const scopes=(api as any).crm.facts.mock.calls[0][1];expect(scopes.every((scope:any)=>scope.bindingRequired&&scope.crmEmployeeIds.length===1&&scope.startDate==='2026-10-20'&&scope.endDate==='2026-10-26')).toBe(true);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();expect((api as any).crm.employees).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
+ });
+ it.each([
+  ['head',['team','team-2']],
+  ['brand-admin',['team','team-2','team-3']],
+  ['admin',['team','team-2','team-3','team-y']],
+ ])('allows %s to compare only the teams they manage',async(id,expected)=>{
+  const api=setup();
+  const result=await api.memberComparison(id,'ALL','2026-10-20','2026-10-26','performance','','team') as any;
+  expect(result.rows.map((row:any)=>row.id)).toEqual(expected);
+  expect(result.teams.map((row:any)=>row.id)).toEqual(expected);
+  expect((api as any).crm.facts.mock.calls[0][1]).toHaveLength(expected.length);
+ });
+ it('batches city coverage only for member and team rows the actor may see',async()=>{
+  const api=setup();
+  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({cities:[],total_dispatch_customers:0})));
+  (api as any).crm.dispatchCitiesBatch=read;
+  const city=(actor:string,group:string,ids:string)=>api.memberComparison(
+    actor,'ALL','2026-10-20','2026-10-26','cities',group==='member'?ids:'',group,group==='team'?ids:'');
+  expect(await city('manager','member','operator,operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await city('head','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await city('brand-admin','team','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await city('head','team','team,team-2')).toMatchObject({values:[
+    {teamId:'team',status:'LOADED',cityReport:{syncStatus:'PARTIAL'}},
+    {teamId:'team-2',status:'LOADED',cityReport:{syncStatus:'SUCCESS'}},
+  ]});
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls[0][0].map(scope=>scope.crmEmployeeIds)).toEqual([['123'],['222']]);
+ });
+ it('rejects basic roles and team details outside the actor’s department or brand',async()=>{
+  const api=setup();
+  const ranking=vi.fn();
+  (api as any).crm.dispatchProjectCountsBatch=ranking;
+  expect(await api.memberComparison('operator','ALL','2026-10-20','2026-10-26','performance','','team')).toEqual({error:'FORBIDDEN'});
+  expect(await api.memberComparison('manager','ALL','2026-10-20','2026-10-26','performance','','team')).toEqual({error:'FORBIDDEN'});
+  expect(await api.memberComparison('head','ALL','2026-10-20','2026-10-26','projects','','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('brand-admin','ALL','2026-10-20','2026-10-26','history','','team','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+  expect(ranking).not.toHaveBeenCalled();
+ });
+ it('uses one CRM scope per team with deduplicated bindings for metrics and TOP5',async()=>{
+  state.store.members.push(
+    {id:'duplicate-binding',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'123',joinedAt:'2026-01-01T00:00:00+08:00'},
+    {id:'another-binding',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'654',joinedAt:'2026-01-01T00:00:00+08:00'},
+  );
+  const api=setup();
+  const ranking=vi.fn(async(scopes:any[])=>scopes.map(()=>[{tenant_id:null,project_id:'1',name:'再生',dispatch_customers:20}]));
+  (api as any).crm.dispatchProjectCountsBatch=ranking;
+  const result=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','performance','','team') as any;
+  const scope={brand:'ZHENYAN',startDate:'2026-10-20',endDate:'2026-10-26',bindingRequired:true,crmEmployeeIds:['123','654']};
+  expect((api as any).crm.facts.mock.calls[0][1]).toEqual([scope,{...scope,crmEmployeeIds:['222']}]);
+  expect(result.rows[0]).toMatchObject({id:'team',firstDispatchCustomers:3,dispatchRate:150,periodDispatchValue:30});
+  const projects=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','projects','','team','team,team-2') as any;
+  expect(ranking).toHaveBeenCalledExactlyOnceWith([scope,{...scope,crmEmployeeIds:['222']}]);
+  expect(projects.values[0]).toMatchObject({teamId:'team',status:'SUCCESS',projects:[{name:'再生',dispatchCustomers:20,share:100}]});
+ });
+ it('returns the existing historical mean per team from one authorized member batch',async()=>{
+  state.store.members.push({id:'a-team-operator',role:'OPERATOR',teamId:'team',active:true,crmEmployeeId:'654',joinedAt:'2026-01-01T00:00:00+08:00'});
+  const api=setup();
+  (api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(scope=>({...summary,values:
+   scope.crmEmployeeIds.includes('123')?{dispatch_customers:2,gmv:40}:scope.crmEmployeeIds.includes('654')?{dispatch_customers:8,gmv:480}:{dispatch_customers:4,gmv:100},
+  })));
+  const result=await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','','team','team,team-2') as any;
+  expect(result.endDate).toBe('2026-09-30');
+  expect(result.values).toMatchObject([{teamId:'team',dispatchCustomerValue:40,sampleCount:2},{teamId:'team-2',dispatchCustomerValue:25,sampleCount:1}]);
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);
+  expect((api as any).crm.historicalValueSummaries.mock.calls[0][0]).toHaveLength(3);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+ it('batch-reads deal breakdown only for authorized member and team scopes',async()=>{
+  const api=setup();
+  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({sameMonthFiledGmv:125.5,otherMonthFiledGmv:45})));
+  (api as any).crm.dealFilingBreakdowns=read;
+  const period=['2026-10-20','2026-10-26'] as const;
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','','team','team,team-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('operator','ALL',...period,'deal-breakdown','operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(read).not.toHaveBeenCalled();
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','operator,manager')).toMatchObject({values:[
+   {memberId:'manager',sameMonthFiledGmv:null,otherMonthFiledGmv:null},
+   {memberId:'operator',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+  ]});
+  expect(await api.memberComparison('head','ALL',...period,'deal-breakdown','','team','team,team-2')).toMatchObject({values:[
+   {teamId:'team',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+   {teamId:'team-2',sameMonthFiledGmv:125.5,otherMonthFiledGmv:45},
+  ]});
+  expect(read.mock.calls.map(([scopes])=>scopes.map(scope=>scope.crmEmployeeIds))).toEqual([[['123']],[['123'],['222']]]);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+ it('keeps unbound data unknown, does not cap rates, and reuses the weekly order denominator',async()=>{
+  const result=await setup().memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26') as any;
+  expect(result.rows.find((row:any)=>row.id==='manager')).toMatchObject({totalCustomers:null,firstDispatchCustomers:null,warning:'待绑定 CRM 员工 ID'});
+  expect(result.rows.find((row:any)=>row.id==='operator')).toMatchObject({firstDispatchCustomers:3,dispatchRate:150,acquisitionRate:10,averageOrderValue:15,periodDispatchValue:30,arrivalRate:200,arrivalDealRate:50});
+ });
+ it('rejects cross-brand and invalid dates before reading, and validates all history member IDs',async()=>{
+  const api=setup();expect(await api.memberComparison('brand-admin','YEMEI','2026-10-20','2026-10-26')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('admin','ALL','2026-10-32','2026-10-33')).toEqual({error:'INVALID_DATE_RANGE'});
+  expect(await api.memberComparison('operator','ALL','2026-10-20','2026-10-26','history','operator-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','operator-3')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.memberComparison('admin','ALL','2026-10-20','2026-10-26','history',Array.from({length:11},(_,i)=>String(i)).join(','))).toEqual({error:'INVALID_SCOPE'});
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+ it('loads at most the requested page of history as a batch with the unchanged hire-date cutoff',async()=>{
+  const api=setup();(api as any).crm.historicalValueSummaries=vi.fn(async(scopes:any[])=>scopes.map(()=>({...summary,values:{dispatch_customers:2,gmv:40}})));
+  const result=await api.memberComparison('head','ALL','2026-10-20','2026-10-26','history','operator,operator-2') as any;
+  expect(result.endDate).toBe('2026-09-30');expect(result.values.map((value:any)=>value.memberId).sort()).toEqual(['operator','operator-2']);
+  expect(result.values.every((value:any)=>value.startDate==='2026-01-01'&&value.dispatchCustomerValue===20)).toBe(true);
+  expect((api as any).crm.historicalValueSummaries).toHaveBeenCalledTimes(1);expect((api as any).crm.historicalValueSummaries.mock.calls[0][0]).toHaveLength(2);
+  expect((api as any).crm.summaries).not.toHaveBeenCalled();
+ });
+});
+
+
+describe('member comparison project ranking',()=>{
+ it('authorizes every requested member before reading and distinguishes an unbound member',async()=>{
+  const api=controller();
+  const counts=vi.fn(async(scopes:any[]):Promise<Array<Array<{tenant_id:null;project_id:string|null;name:string;dispatch_customers:number}>|null>>=>scopes.map(()=>[25,20,15,10,9,7,14].map((count,i)=>({
+   tenant_id:null,project_id:i===6?null:String(i+1),name:i===6?'未标记项目':`项目${i+1}`,dispatch_customers:count,
+  }))));
+  (api as any).crm.dispatchProjectCountsBatch=counts;
+  state.store.members.push({id:'other-team-user',role:'OPERATOR',active:true,teamId:'other-team',crmEmployeeId:'88',joinedAt:'2026-01-01T00:00:00+08:00'});
+  expect(await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator,other-team-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(counts).not.toHaveBeenCalled();
+  const result=await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator,manager') as any;
+  expect(result.values.find((row:any)=>row.memberId==='manager')).toEqual({memberId:'manager',status:'UNBOUND',projects:null});
+  const projects=result.values.find((row:any)=>row.memberId==='operator').projects;
+  expect(projects.map((row:any)=>[row.dispatchCustomers,row.share])).toEqual([[25,25],[20,20],[15,15],[14,14],[10,10]]);
+  expect(counts).toHaveBeenCalledWith([{startDate:'2026-10-20',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true}]);
+  expect(counts).toHaveBeenCalledTimes(1);
+  counts.mockResolvedValueOnce([null]);
+  const failure=await api.memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26','projects','operator') as any;
+  expect(failure.values).toEqual([{memberId:'operator',status:'UNAVAILABLE',projects:null}]);
  });
 });

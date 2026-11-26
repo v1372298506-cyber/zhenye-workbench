@@ -1,19 +1,18 @@
 /** Registered GET query templates only. Never log actual IDs or query strings. */
 export const GET_QUERY_ROUTES=[
-  'health','evidence-files/:fileId','me','companies','teams','members','admin/leave-requests','member-vacations',
+  'health','evidence-files/:fileId','me','companies','teams','departments','departments/managed-teams','members','admin/leave-requests','member-vacations',
   'management-reviews','management-alert-rules','apps','battle-steps','admin/battle-steps','learning/modules',
   'learning/submissions','admin/learning/modules','learning-library/options','learning-library/collections',
   'learning-library/resources','learning-library/my-submissions','learning-library/resources/:id',
   'admin/learning-library/review-queue','learning-library/local-objects','admin/apps','admin/operations',
   'metric-definitions','goals','daily-goals','operating-accounts','daily-reports','admin/brand-goals',
   'management-follow-ups','notifications','management-follow-ups/center','management-follow-ups/manager-ranking','tasks',
-  'dispatch-reference/model',
   'metrics/daily-guidance','metrics/summary','metrics/historical-dispatch-value','metrics/historical-dispatch-values',
   'metrics/brand-summary','metrics/sales-board','metrics/member-progress','metrics/personal-dashboard',
-  'metrics/personal-benchmarks','metrics/data-center','metrics/weekly-report','metrics/weekly-report/projects',
+  'metrics/personal-benchmarks','metrics/data-center','metrics/member-comparison','metrics/weekly-report','metrics/weekly-report/projects',
   'metrics/deep-dive','metrics/acquisition-direction','metrics/effectiveness','metrics/recent-deals','metrics/today',
   'metrics/team-ranking','metrics/manager-dashboard/records','metrics/manager-dashboard/benchmark',
-  'metrics/manager-dashboard','metrics/yesterday-lead-completion','metrics/admin-yesterday-briefing',
+  'metrics/manager-dashboard','metrics/yesterday-lead-completion','metrics/admin-yesterday-briefing','metrics/dispatch-warnings',
   'metrics/team-overview','metrics/team-performance','metrics/intervention-effects',
 ] as const;
 // Separate explicit write/assessment entrypoints; never remove their CRM read latency from reports.

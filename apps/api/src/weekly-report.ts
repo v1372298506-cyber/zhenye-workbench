@@ -16,8 +16,10 @@ export const weeklyCrmScope=(teamId:string|null|undefined,employeeIds:string[])=
   ? {crmEmployeeIds:[...new Set(employeeIds)],bindingRequired:true}
   : {crmEmployeeIds:[],bindingRequired:false};
 
-export const reliableSummaryValue=(summary:{syncStatus:string;warning?:string;values:Record<string,number>},metric:string):number|null=>
-  summary.syncStatus==='SUCCESS'&&!summary.warning?Number(summary.values[metric]??0):null;
+export const reliableSummaryValue=(summary:{syncStatus:string;warning?:string;values:Record<string,number>},metric:string):number|null=>{
+  const value=summary.values[metric];
+  return summary.syncStatus==='SUCCESS'&&!summary.warning&&typeof value==='number'&&Number.isFinite(value)?value:null;
+};
 
 /** Customer price must always divide the GMV and order count from one CRM result. */
 export const consistentAverageOrderValue=(gmv:number|undefined|null,dealOrders:number|undefined|null)=>{

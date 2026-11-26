@@ -8,3 +8,5 @@
 .manager-checklist-list{display:grid}.manager-checklist-row{display:grid;grid-template-columns:38px 1fr auto;align-items:center;gap:13px;padding:14px 6px;border-bottom:1px solid #f0eef4}.manager-checklist-row:last-child{border-bottom:0}.manager-checklist-row.is-done{opacity:.68}.manager-checklist-row.is-urgent{background:linear-gradient(90deg,#fff7f6,transparent);border-radius:11px}
 .manager-checklist-index{width:29px;height:29px;border-radius:50%;background:#f0edff;color:#6c5bd2;display:grid;place-items:center;font-size:12px;font-weight:700}.manager-checklist-row.is-done .manager-checklist-index{background:#e7f8ef;color:#24925d}.manager-checklist-title{display:flex;align-items:center;gap:8px}.manager-checklist-title .ant-tag{margin:0}.manager-checklist-row p{margin:3px 0 0;color:#95909f;font-size:12px}.manager-checklist-row>.ant-tag{margin:0}
 .manager-today-checklist footer{padding-top:13px;color:#789486;font-size:12px;display:flex;align-items:center;gap:6px}
+
+.manager-checklist-progress-linear{display:none}

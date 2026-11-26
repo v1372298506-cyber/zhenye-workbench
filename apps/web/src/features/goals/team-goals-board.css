@@ -8,7 +8,7 @@
 .team-goals-board .goal-calendar-pace b { color:#6054ba; font-size:15px; }
 .team-goals-board .goal-calendar-track { height:5px; margin:9px 0 7px; background:#e5e3ed; border-radius:4px; overflow:hidden; }
 .team-goals-board .goal-calendar-track span { height:100%; display:block; background:#9d91d5; }
-.team-goals-board .team-goal-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+.team-goals-board .team-goal-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .team-goals-board .team-month-goal { border:1px solid #eae9f0; border-radius:20px; box-shadow:0 6px 24px #29233c04; overflow:hidden; }
 .team-goals-board .team-month-goal .ant-card-body { padding:22px 22px 0; }
 .team-goals-board .goal-card-top { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:600; font-size:14px; }
@@ -59,7 +59,7 @@
 .team-goals-board .goal-cell-status.on_track { color:#6f66ba; }
 .team-goals-board .member-period-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; gap:14px; margin-bottom:18px; }
 .team-goals-board .member-period-toolbar .ant-input-affix-wrapper { width:220px; }
-.team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
+.team-goals-board .member-range-totals { display:grid; grid-template-columns:repeat(3,1fr); border:1px solid #e9e6f5; background:#faf9ff; border-radius:14px; padding:20px 0; margin-bottom:14px; }
 .team-goals-board .member-range-totals>div { padding:0 24px; border-right:1px solid #e9e6f5; }
 .team-goals-board .member-range-totals>div:last-child { border:0; }
 .team-goals-board .member-range-totals span { color:#88879a; font-size:13px; display:block; margin-bottom:9px; }
@@ -73,3 +73,18 @@
 .team-goals-board .member-goals-panel .ant-table-tbody > tr > td { padding:20px 14px; vertical-align:middle; }
 .team-goals-board .team-month-goal{border-radius:16px;box-shadow:none}.team-goals-board .member-goals-panel{border-radius:18px}.team-goals-board .goal-month-strip{padding-top:2px}
 @media(max-width:767px){.team-goals-board{gap:12px}.team-goals-board .goal-month-strip{align-items:flex-start;flex-direction:column;gap:10px}.team-goals-board .goal-calendar-pace{width:100%}.team-goals-board .team-goal-cards{grid-template-columns:1fr;gap:10px}.team-goals-board .team-month-goal .ant-card-body{padding:17px 17px 0}.team-goals-board .goal-card-value{padding:15px 0 8px}.team-goals-board .goal-card-value b{font-size:30px}.team-goals-board .goal-assignment{margin:0 -17px;padding:12px 17px}.team-goals-board .member-goals-overview .ant-card-body,.team-goals-board .member-goals-panel .ant-card-body{padding:16px 14px}.team-goals-board .member-goals-heading{align-items:flex-start;flex-direction:column;gap:12px;margin-bottom:14px}.team-goals-board .member-goals-heading h3{font-size:21px}.team-goals-board .member-goals-heading .ant-btn{width:100%}.team-goals-board .member-period-toolbar{align-items:stretch;flex-direction:column;gap:10px}.team-goals-board .member-period-toolbar .ant-space{width:100%;overflow:auto;padding-bottom:2px}.team-goals-board .member-period-toolbar .ant-input-affix-wrapper{width:100%}.team-goals-board .member-range-totals{grid-template-columns:repeat(2,1fr);padding:0}.team-goals-board .member-range-totals>div{padding:14px;border-right:1px solid #e9e6f5;border-bottom:1px solid #e9e6f5}.team-goals-board .member-range-totals>div:nth-child(2n){border-right:0}.team-goals-board .member-range-totals>div:nth-last-child(-n+2){border-bottom:0}.team-goals-board .member-range-totals b{font-size:23px}.member-goals-panel>.ant-card-body>.member-conversion-grid,.member-goals-overview>.ant-card-body>.member-conversion-grid{grid-template-columns:repeat(2,1fr);padding:13px}.team-goals-board .member-goals-filters{width:100%;flex-direction:column}.team-goals-board .member-goals-filters .ant-input-affix-wrapper,.team-goals-board .member-goals-filters .ant-select{width:100%}}
+
+/* Keep all member metrics visible within the available desktop width. */
+@media (min-width:768px){
+  .team-goals-board .member-progress-table .ant-table { width:100%; }
+  .team-goals-board .member-progress-table .ant-table-thead > tr > th { padding:12px 8px; white-space:normal; overflow-wrap:anywhere; }
+  .team-goals-board .member-progress-table .ant-table-tbody > tr > td { padding:14px 8px; overflow-wrap:anywhere; }
+  .team-goals-board .member-progress-table .goal-member-metric,.team-goals-board .member-progress-table .goal-member-history-value { min-width:0; padding-right:0; }
+  .team-goals-board .member-progress-table .goal-member-metric>div:not(.goal-pace-track) { flex-wrap:wrap; gap:2px 6px; }
+  .team-goals-board .member-progress-table .goal-member-metric .goal-pace-track { margin:8px 0; }
+  .team-goals-board .member-progress-table .member-conversion-grid { gap:7px 9px; padding:0; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .team-goals-board .member-progress-table .goal-member .ant-tag { margin-top:6px; white-space:normal; }
+  .team-goals-board .member-progress-table .goal-member .ant-btn { display:block; margin-top:6px; }
+}
+.mobile-member-progress-card .member-conversion-grid { margin:0 0 12px; padding:12px 0; border-top:1px solid #eeecf2; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.mobile-member-progress-metrics > span { min-width:0; overflow-wrap:anywhere; }

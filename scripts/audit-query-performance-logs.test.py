@@ -15,6 +15,10 @@ class PrivacyTest(unittest.TestCase):
        'crm':{'summary':{'calls':1,'headers':'DO_NOT_RETAIN'},'private-identifier':{'calls':9}}}
   result=run([row])[0]
   self.assertEqual(result,{'event':'workbench_request_timing','route':'/metrics/summary','durationMs':16.2,'status':200,'crm':{'summary':{'calls':1}}})
+ def test_only_known_query_variants_are_retained(self):
+  rows=run([{'event':'workbench_request_timing','route':'/metrics/sales-board','variant':'summary','durationMs':12},{'event':'workbench_request_timing','route':'/metrics/member-progress','variant':'private-name','durationMs':13}])
+  self.assertEqual(rows[0]['variant'],'summary')
+  self.assertNotIn('variant',rows[1])
  def test_unknown_route_cannot_log_an_account_or_parameter(self):
   self.assertEqual(run([{'event':'workbench_request_timing','route':'/metrics/private-user-id','durationMs':1}]),[])
  def test_explicit_assessments_and_fact_profiles_keep_only_fixed_status_and_numeric_evidence(self):

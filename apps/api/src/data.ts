@@ -28,7 +28,7 @@ export const goals = [
   { id: 'g3', month: '2026-08', scope: 'TEAM', userId: null, teamId: 'team-1', metricCode: 'gmv', target: 500000 },
 ];
 export const brandGoals: Array<{id:string;month:string;brand:string;metricCode:string;target:number}> = [];
-export const dailyGoals: Array<{id:string;date:string;userId:string;target:number;creatorId:string;createdAt:string}> = [];
+export const dailyGoals: Array<{id:string;date:string;userId:string;metricCode?:string;target:number;creatorId:string;createdAt:string}> = [];
 export type DailyAccount = { id:string; account:string; profileUrl:string; platform:string; status:'NORMAL'|'ABNORMAL'; privateMessages:number; contentCount?:number|null };
 export const dailyReports: Array<{id:string;date:string;userId:string;accountCount:number;activeAccounts:number;privateMessages:number;accountDetails?:DailyAccount[];evidenceUrl?:string|null;evidenceNote?:string|null;status:'PENDING'|'APPROVED'|'NEEDS补充';reviewerId?:string|null;reviewNote?:string|null;reviewedAt?:string|null;createdAt:string;updatedAt:string}> = [];
 export const battleSteps = [

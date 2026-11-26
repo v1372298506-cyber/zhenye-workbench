@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const require = createRequire(resolve(root, 'package.json'));
 const ts = require('typescript');
-const files = ['apps/api/src/main.ts', 'apps/api/src/dispatch-reference/api.ts'];
+const files = ['apps/api/src/main.ts'];
 const inventorySource = readFileSync(resolve(root, 'apps/api/src/query-inventory.ts'), 'utf8');
 const expected = [...inventorySource.match(/GET_QUERY_ROUTES=\[([\s\S]*?)\] as const/)[1].matchAll(/'([^']+)'/g)].map(match => '/api/' + match[1]);
 const output = [];

@@ -27,10 +27,10 @@ from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
-from search_query import SearchQueries
+from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
-from analytics_query import FACTS,FACT_PROFILES
+from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -111,6 +111,7 @@ class DeepDiveQuery(BaseModel):
     date_to: Optional[str] = None
     brand: str = "ZHENYAN"
     crm_employee_ids: list[str] = []
+    include_organizations: bool = True
 
 
 class RecentDealsQuery(BaseModel):
@@ -470,7 +471,7 @@ class Metrics:
                 "new_customer_dispatch_customers": sum(in_range(customers[identity].get("create_time"), start, end) for identity in selected),
                 "dispatch_projects": [{"name": name, "dispatch_customers": count, "share": round(count / total * 100, 2) if total else 0} for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]}
 
-    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False) -> dict[str, Any]:
+    def deep_dive(self, start: str, end: str, brand: str, employee_ids: list[str], dispatch_only: bool = False, include_organizations: bool = True) -> dict[str, Any]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return {**self._empty(warning), "gmv": 0, "average_order_value": 0, "dispatch_projects": [], "deal_projects": [], "organization_types": [], "cycle_days": None, "cycle_samples": 0, "cycle_buckets": [0, 0, 0]}
@@ -541,7 +542,7 @@ class Metrics:
         deal_projects = [{"name": row["name"], "deal_orders": len(row["deal_orders"]), "deal_customers": len(row["deal_customers"]), "gmv": round(row["gmv"], 2), "cycle_days": round(sum(row["cycles"]) / len(row["cycles"]), 1) if row["cycles"] else None, "cycle_samples": len(row["cycles"])} for row in deal_summary.values()]
         deal_projects.sort(key=lambda row: (-row["deal_orders"], row["name"]))
         organization_summary: dict[str, dict[str, Any]] = {}
-        for source_name, rows in (("dispatch", dispatches), ("deal", valid_deals)):
+        for source_name, rows in ((("dispatch", dispatches), ("deal", valid_deals)) if include_organizations else ()):
             for row in rows:
                 organization_id = row.get("org_id")
                 if organization_id is None:
@@ -766,7 +767,7 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         raise HTTPException(400, "invalid batch size")
     scopes = []
     for item in body.queries:
-        allowed_measures = {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
+        allowed_measures = DEAL_FILING_MEASURES if profile == DEAL_FILING_PROFILE else {'first_dispatch_customers'} if profile==DISPATCH_GOAL_PROFILE else {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
         if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != allowed_measures:
             raise HTTPException(400, "unsupported query shape")
         if any(value.op != "eq" or value.field not in ALLOWED_FILTERS for value in item.filters):
@@ -781,6 +782,11 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         except Exception as error:
             raise to_http(error)
     try:
+        if profile == DEAL_FILING_PROFILE:
+            reader = direct_queries() if direct_queries_enabled() else None
+            if isinstance(reader, SearchQueries):
+                return {"results": reader.projected_summaries(scopes, profile)}
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
         if direct_queries_enabled():
             reader = direct_queries()
             if profile and isinstance(reader, SearchQueries):
@@ -846,7 +852,7 @@ def customer_count_batch(body: BatchQuery, authorization: Optional[str] = Header
 @app.post('/v1/facts-batch/{profile}')
 def facts_batch(profile:str,body:BatchQuery,authorization:Optional[str]=Header(default=None)):
     authorize(authorization)
-    if profile not in FACT_PROFILES:raise HTTPException(400,'unsupported facts profile')
+    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE}:raise HTTPException(400,'unsupported facts profile')
     return _query_batch(body,authorization,profile=profile)
 
 
@@ -885,6 +891,65 @@ def dispatch_projects(body: DeepDiveQuery, authorization: Optional[str] = Header
         raise to_http(error)
 
 
+@app.post('/v1/dispatch-cities')
+def dispatch_cities(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)):
+    authorize(authorization)
+    start, end = query_range(body.model_dump(exclude_none=True))
+    try:
+        reader = direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader, SearchQueries):
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
+        return reader.dispatch_cities(start, end, body.brand, body.crm_employee_ids)
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post('/v1/dispatch-project-counts')
+def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Header(default=None)):
+    authorize(authorization)
+    start,end=query_range({key:value for key,value in {'month':body.month,'date':body.date,'date_from':body.date_from,'date_to':body.date_to}.items() if value})
+    try:
+        reader=direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader,SearchQueries):raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
+        return reader.dispatch_project_counts(start,end,body.brand,body.crm_employee_ids)
+    except Exception as error:raise to_http(error)
+
+
+@app.post('/v1/dispatch-cities-batch')
+def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[str] = Header(default=None)):
+    authorize(authorization)
+    if not 1 <= len(items) <= 10 or any(not item.crm_employee_ids for item in items):
+        raise HTTPException(400, 'invalid batch scope')
+    try:
+        reader = direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader, SearchQueries):
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
+        scopes = [reader.scope(*query_range(item.model_dump(exclude_none=True)), item.brand, item.crm_employee_ids)
+                  for item in items]
+        return {'results': reader.dispatch_city_batches(scopes)}
+    except Exception as error:
+        raise to_http(error)
+
+
+@app.post('/v1/dispatch-project-counts-batch')
+def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Optional[str]=Header(default=None)):
+    authorize(authorization)
+    if not 1 <= len(items) <= 10:
+        raise HTTPException(400, "invalid batch size")
+    try:
+        reader=direct_queries() if direct_queries_enabled() else None
+        if not isinstance(reader,SearchQueries):
+            raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
+        scopes=[]
+        for item in items:
+            start,end=query_range({key:value for key,value in {'date_from':item.date_from,'date_to':item.date_to}.items() if value})
+            if not item.crm_employee_ids:
+                raise OpenPlatformError(400,'OPEN_PLATFORM_QUERY_INVALID_SCOPE')
+            scopes.append(reader.scope(start,end,item.brand,item.crm_employee_ids))
+        return {'results':reader.dispatch_project_count_batches(scopes)}
+    except Exception as error:
+        raise to_http(error)
+
 @app.post("/v1/dispatch-distribution")
 def dispatch_distribution(body: DeepDiveQuery, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     authorize(authorization)
@@ -914,8 +979,11 @@ def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
         if direct_queries_enabled():
-            return direct_queries().deep_dive(start, end, body.brand, body.crm_employee_ids)
-        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
+            reader = direct_queries()
+            if not body.include_organizations and isinstance(reader, SearchQueries):
+                return reader.sales_analysis(start, end, body.brand, body.crm_employee_ids)
+            return reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
+        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, include_organizations=body.include_organizations)
     except Exception as error:
         raise to_http(error)
 

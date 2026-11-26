@@ -47,12 +47,12 @@ describe('scoped CRM read plans',()=>{
     expect(await readWeeklySections({summary,summaries},week,month,'week')).toEqual({week:{values:{total_customers:7}}});
     expect(summary).toHaveBeenCalledExactlyOnceWith(week,8);expect(summaries).not.toHaveBeenCalled();
   });
-  it('month-only retries retain the original full month cutoff without rereading week',async()=>{
-    const week={startDate:'2026-10-12',endDate:'2026-10-18'},month={...week,startDate:'2026-10-01'};
-    const summary=vi.fn().mockResolvedValue({values:{gmv:42}}),summaries=vi.fn();
-    expect(await readWeeklySections({summary,summaries},week,month,'month')).toEqual({monthData:{values:{gmv:42}}});
-    expect(summary).toHaveBeenCalledExactlyOnceWith(month,8);expect(summaries).not.toHaveBeenCalled();
-  });
+  it('month goal reads include first dispatch facts without rereading the week',async()=>{
+ const week={startDate:'2026-10-12',endDate:'2026-10-18'},month={...week,startDate:'2026-10-01'};
+ const summary=vi.fn().mockResolvedValue({values:{first_dispatch_customers:68,gmv:100}}),reader=vi.fn();
+ const result=await readWeeklySections({summary,summaries:vi.fn(),reader},week,month,'month');
+ expect(summary).toHaveBeenCalledExactlyOnceWith(month,8);expect(reader).not.toHaveBeenCalled();expect(result.monthData?.values.first_dispatch_customers).toBe(68);
+ });
   it('retains the original combined response for clients omitting the section',async()=>{
     vi.stubEnv('CRM_GATEWAY_MODE','gateway');const summary=vi.fn(),summaries=vi.fn().mockResolvedValue([{values:{gmv:7}},{values:{gmv:18}}]);
     expect(await readWeeklySections({summary,summaries},{date:'2026-10-18'},{month:'2026-10'},'all')).toEqual({week:{values:{gmv:7}},monthData:{values:{gmv:18}}});
@@ -66,6 +66,6 @@ describe('scoped CRM read plans',()=>{
     }
     const effect=source.split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
     expect(effect.match(/this\.crm\.facts\('performance'/g)).toHaveLength(1);
-    expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(plannedTeams'));
+    expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(readyTeams'));
   });
 });

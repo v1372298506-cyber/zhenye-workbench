@@ -1,3 +1,4 @@
+import { dispatchRateFacts, funnelFacts } from './dispatch-rate';
 import { performance } from 'node:perf_hooks';
 import { currentRequestId, recordCrmCoalescedWait, recordCrmTiming } from './request-timing';
 import { crmPriority } from './crm-priority';
@@ -5,6 +6,7 @@ import { InFlightScopeReads } from './crm-summary-flight';
 import { summaryScopeKey } from './crm-scope-key';
 import {currentQuerySignal,queryCheckpoint} from './query-lifecycle';
 import {gatewayReadFetch} from './gateway-read-fetch';
+import type {DispatchCityCounts} from './dispatch-city-coverage';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
@@ -36,17 +38,40 @@ export type MetricSummary = {
   dataAsOf?: string;
   values: Record<string, number>;
   warning?: string;
+  funnelWarning?: string;
 };
-export type MemberProgressMetric='total_customers'|'valid_leads'|'dispatch_customers'|'gmv'|'deal_orders'|'dispatch_deal_customers'|'valid_rate'|'dispatch_rate';
+export type MemberProgressMetric='total_customers'|'valid_leads'|'dispatch_customers'|'gmv'|'deal_orders'|'dispatch_deal_customers'|'valid_rate'|'dispatch_rate'|'first_dispatch_customers';
 export type MemberProgressSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<MemberProgressMetric,number>>};
 export type HistoricalValueSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<'dispatch_customers'|'gmv',number>>};
-type SummaryProfile='member_progress'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend';
-const projectedFields={member_progress:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},historical_value:{dispatch_customers:'dispatch_customers',deal_amount:'gmv'},customer_count:{total_customers:'total_customers'},management:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers'},performance:{valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv'},ranking:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv'},trend:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',dispatch_deal_customers:'dispatch_deal_customers'}} as const;
+type SummaryProfile='comparison'|'deal_filing_breakdown'|'dispatch_goal'|'member_progress'|'member_progress_core'|'summary_core'|'sales_core'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend';
+const dealFilingFields = {same_month_filed_deal_amount:'sameMonthFiledGmv',other_month_filed_deal_amount:'otherMonthFiledGmv'} as const;
+const projectedFields={comparison:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},deal_filing_breakdown:dealFilingFields,dispatch_goal:{first_dispatch_customers:'first_dispatch_customers'},member_progress:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},member_progress_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},summary_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',new_customer_dispatch_customers:'new_customer_dispatch_customers',dispatch_organizations:'dispatch_organizations',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders',deal_organizations:'deal_organizations',dispatch_deal_customers:'dispatch_deal_customers'},sales_core:{deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},historical_value:{dispatch_customers:'dispatch_customers',deal_amount:'gmv'},customer_count:{total_customers:'total_customers'},management:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers'},performance:{valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv'},ranking:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv'},trend:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',dispatch_deal_customers:'dispatch_deal_customers'}} as const;
 export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
 export type DeepDiveProject = CycleMetrics & {name:string;dispatch_customers:number;share:number;deal_customers:number;deal_orders:number;gmv:number;focus?:'MAJOR'|'REGENERATIVE';children?:DeepDiveProject[]};
 export type OrganizationTypeBreakdown = {id:string;name:string;path:string;dispatch_organizations:number;dispatch_customers:number;deal_organizations:number;deal_customers:number;gmv:number};
 export type DeepDive = CycleMetrics & { deal_orders:number; deal_customers:number; deal_organizations:number; dispatch_organizations:number; gmv:number; average_order_value:number; new_customer_dispatch_customers:number; dispatch_projects:DeepDiveProject[]; deal_projects:Array<CycleMetrics & {name:string;deal_orders:number;deal_customers:number;gmv:number}>; organization_types:OrganizationTypeBreakdown[]; warning?:string; syncedAt?:string; cacheValidUntil?:string; cacheTtlSeconds?:number };
 type DispatchProjectSummary=Pick<DeepDive,'deal_orders'|'gmv'|'dispatch_projects'|'warning'|'syncedAt'|'cacheValidUntil'|'cacheTtlSeconds'>;
+type DispatchProjectCount = {project_id:string|null;tenant_id:string|null;name:string;dispatch_customers:number};
+const dispatchProjectRows = (body:any): DispatchProjectCount[] | null =>
+  body?.metric_source==='OPEN_PLATFORM_QUERY'&&Array.isArray(body.dispatch_projects)&&body.dispatch_projects.every((row:any)=>
+    row&&typeof row.name==='string'&&row.name.trim()&&(row.tenant_id===null||typeof row.tenant_id==='string')
+    &&(row.project_id===null||typeof row.project_id==='string'&&/^[1-9]\d*$/.test(row.project_id))
+    &&Number.isSafeInteger(row.dispatch_customers)&&row.dispatch_customers>=0) ? body.dispatch_projects : null;
+
+const dispatchCityRows = (body:Partial<DispatchCityCounts>|null|undefined):DispatchCityCounts|null => {
+  const count=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+  if(!body||!Array.isArray(body.cities)||body.cities.length>373
+    || !(body.total_dispatch_customers===null||count(body.total_dispatch_customers))
+    || !body.cities.every(row=>row&&typeof row.city_name==='string'&&row.city_name.trim()
+      && (row.unresolved===true ? row.city_code===null && row.city_name==='城市待确认'
+        : row.unresolved===false && typeof row.city_code==='string' && /^[1-9]\d{5}$/.test(row.city_code))
+      && count(row.dispatch_customers))
+    || new Set(body.cities.map(row=>row.city_code)).size!==body.cities.length) return null;
+  return {cities:body.cities,total_dispatch_customers:body.total_dispatch_customers};
+};
+const dispatchCityScope=(scope:GatewayScope)=>({date_from:scope.startDate,date_to:scope.endDate,
+  brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]});
+
 export type RecentDeal = { id:string; amount:number; createdAt:string; dealDate:string; organization:string; projects:string; cycleDays:number };
 export type CrmEmployee = { crmEmployeeId:string; createdAt:string };
 
@@ -94,6 +119,7 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_QUERY_INVALID_RESPONSE') return '开放平台查询结果缺少必需字段或格式不完整，请联系接口方核对。';
   if (code === 'OPEN_PLATFORM_QUERY_HISTORY_NOT_AVAILABLE') return '开放平台未覆盖请求的历史范围，请由平台补充历史查询能力。';
   if (code === 'OPEN_PLATFORM_QUERY_OPERATION_NOT_SUPPORTED' || code === 'OPEN_PLATFORM_HTTP_404' || code === 'OPEN_PLATFORM_HTTP_501') return '开放平台尚未提供当前查询能力，请联系接口方补充。';
+  if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_SCOPE_UNVERIFIED') return '本次未完成 CRM 员工授权核对，请单独刷新该团队的数据。';
   if (code === 'OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE' || code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND') return '开放平台未授权当前员工范围，或该 CRM 员工不存在，请核对关联。';
   if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED') return 'CRM 员工 ID 尚未关联任何渠道，请在开放平台维护员工与渠道关联。';
   if (code === 'OPEN_PLATFORM_QUERY_DATA_NOT_READY' || code === 'OPEN_PLATFORM_QUERY_ITEM_UNAVAILABLE') return '开放平台当前范围的数据暂未就绪，请稍后重试。';
@@ -118,6 +144,13 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_UNREACHABLE' || code === 'OPEN_PLATFORM_SYNC_FAILED' || code === 'OPEN_PLATFORM_REFRESH_FAILED') return directCrmQueries()?'暂时无法读取 CRM 开放平台；请稍后刷新当前模块重试。本次数值待确认，不用 0 代替。':'CRM 数据同步暂时不可用，系统会自动重试；请稍后刷新查看。';
   return `数据网关暂不可用：${detail}`;
 };
+const optionalFactsWarning = (row:Record<string,unknown>) => {
+  const warning=row.funnel_warning??row.dispatch_rate_warning;
+  if (typeof warning!=='string' || !warning) return undefined;
+  const code=warning.match(/：(OPEN_PLATFORM_[A-Z0-9_]+)$/)?.[1];
+  return code ? syncWarning(code) : '开放平台未确认所选范围的部分首次派单、微信或到院数据。';
+};
+
 class GatewayReadError extends Error {
   readonly retryable:boolean;
   constructor(detail:string,status:number){
@@ -252,7 +285,7 @@ export class CrmGatewayClient {
           new_customer_dispatch_customers: toNumber(row.new_customer_dispatch_customers),
           dispatch_organizations: toNumber(row.dispatch_organizations),
           valid_rate: total ? Math.round(valid / total * 10_000) / 100 : 0,
-          dispatch_rate: total ? Math.round(dispatched / total * 10_000) / 100 : 0,
+          ...dispatchRateFacts(row),...funnelFacts(row),
           deal_customers: toNumber(row.deal_customers),
           deal_organizations: toNumber(row.deal_organizations),
           ...(row.deal_orders !== undefined ? {deal_orders:toNumber(row.deal_orders)} : {}),
@@ -260,6 +293,7 @@ export class CrmGatewayClient {
           gmv: toNumber(row.deal_amount),
         },
         warning: typeof row.warning === 'string' ? row.warning : undefined,
+        funnelWarning: optionalFactsWarning(row),
       };
       if(!directCrmQueries())this.lastGood.set(key, result);
       return result;
@@ -297,6 +331,17 @@ export class CrmGatewayClient {
   async historicalValueSummaries(scopes:GatewayScope[]):Promise<HistoricalValueSummary[]> {
     return this.projectedSummaries(scopes,'historical_value',1);
   }
+  async dealFilingBreakdowns(scopes:GatewayScope[]) {
+    const unavailable = {sameMonthFiledGmv:null,otherMonthFiledGmv:null};
+    if (!this.shareDirectSummary()) return scopes.map(() => unavailable);
+    const results = await this.projectedSummaries(scopes,'deal_filing_breakdown',1);
+    return results.map(result => {
+      const {sameMonthFiledGmv,otherMonthFiledGmv}=result.values;
+      if (result.syncStatus!=='SUCCESS' || result.metricSource!=='OPEN_PLATFORM_QUERY' || result.warning
+        || sameMonthFiledGmv===undefined || otherMonthFiledGmv===undefined) return unavailable;
+      return {sameMonthFiledGmv,otherMonthFiledGmv};
+    });
+  }
   async customerSummaries(scopes:GatewayScope[]):Promise<MetricSummary[]> {
     return this.projectedSummaries(scopes,'customer_count',1);
   }
@@ -309,7 +354,8 @@ export class CrmGatewayClient {
     if(!this.shareDirectSummary()){
       const values=profile==='historical_value'?await this.historicalSummaries(scopes as Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):await this.summaries(scopes,mockSeed);
       const allowed=new Set<string>(Object.values(projectedFields[profile]));
-      if(profile==='member_progress'){allowed.add('valid_rate');allowed.add('dispatch_rate');}
+      if(profile==='comparison'){for(const key of ['wechat_passed_customers','wechat_pass_rate','arrival_customers'])allowed.add(key);}
+      if(['comparison','member_progress','ranking','trend','management'].includes(profile)){allowed.add('first_dispatch_customers');allowed.add('valid_rate');allowed.add('dispatch_rate');allowed.add('rate_total_customers');}
       return values.map(value=>({...value,values:Object.fromEntries(Object.entries(value.values).filter(([field])=>allowed.has(field)))}));
     }
     let flights=profile==='member_progress'?this.memberProgressFlights:profile==='customer_count'?this.customerCountFlights:profile==='historical_value'?this.historicalValueFlights:this.profileFlights.get(profile);
@@ -351,7 +397,7 @@ export class CrmGatewayClient {
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
           }
           const total=toNumber(row.total_customers),valid=toNumber(row.valid_customers),dispatched=toNumber(row.dispatch_customers);
-          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,dispatch_rate:total?Math.round(dispatched/total*10_000)/100:0,deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
+          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,funnelWarning:optionalFactsWarning(row),values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),...funnelFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
           if(historical)result.values={dispatch_customers:dispatched,deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)};
           if(leadsOnly){
             if(typeof row.valid_customers!=='number'||!Number.isSafeInteger(row.valid_customers)){
@@ -360,11 +406,13 @@ export class CrmGatewayClient {
             result.values={valid_leads:valid};
           }
           if(profile){
-            if(!required.every(field=>typeof row[field]==='number'&&(field==='deal_amount'?Number.isSafeInteger(Math.round(Number(row[field])*100))&&Math.abs(Number(row[field])*100-Math.round(Number(row[field])*100))<0.00001:Number.isSafeInteger(row[field])))){
+            if(!required.every(field=>typeof row[field]==='number'&&((field==='deal_amount'||Object.hasOwn(dealFilingFields,field))?Number.isSafeInteger(Math.round(Number(row[field])*100))&&Math.abs(Number(row[field])*100-Math.round(Number(row[field])*100))<0.00001:Number.isSafeInteger(row[field])))){
               values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
             }
             result.values=Object.fromEntries(Object.entries(projectedFields[profile]).map(([field,target])=>[target,Number(row[field])]));
-            if(profile==='member_progress')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0,dispatch_rate:total?Math.round(dispatched/total*10_000)/100:0});
+            if(profile==='member_progress'||profile==='summary_core')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0});
+            if(['comparison','member_progress','ranking','trend','management'].includes(profile))Object.assign(result.values,dispatchRateFacts(row));
+            if(profile==='comparison')Object.assign(result.values,funnelFacts(row));
           }
           values.set(itemKey,result);
           if(ttl>0&&!profile&&!result.warning){this.cache.set(`${historical?'historical-summary':'summary'}:${itemKey}`,{value:result,expiresAt:Date.now()+ttl,cachedAt:result.syncedAt});this.lastGood.set(itemKey,result);}
@@ -396,8 +444,82 @@ export class CrmGatewayClient {
     return this.readDeepDive(scope);
   }
 
+  async salesAnalysis(scope: GatewayScope): Promise<DeepDive> {
+    return this.readDeepDive(scope,false,false);
+  }
+
   async dispatchProjects(scope:GatewayScope):Promise<DispatchProjectSummary> {
     return this.readDeepDive(scope,true);
+  }
+
+  async dispatchCities(scope:GatewayScope):Promise<DispatchCityCounts> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');
+    if(!url||!token)throw new Error('CRM 数据网关尚未配置');
+    return this.cached(`dispatch-cities:${crmPriority()}:${summaryScopeKey(scope)}`,0,async()=>{
+      const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities`,{
+        method:'POST', headers:gatewayHeaders(token),
+        body:JSON.stringify(dispatchCityScope(scope)),
+        signal:AbortSignal.timeout(gatewayReadTimeout()),
+      });
+      if(!response.ok)throw await gatewayFailure(response);
+      const result=dispatchCityRows(await response.json());
+      if(!result)throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+      return result;
+    });
+  }
+
+  async dispatchCitiesBatch(scopes:GatewayScope[]):Promise<Array<DispatchCityCounts|null>> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(!scopes.length)return [];
+    if(!url||!token||!directCrmQueries())return scopes.map(()=>null);
+    const key=`dispatch-cities-batch:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
+    try {
+      return await this.cached(key,0,async()=>{
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities-batch`,{
+          method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(scopes.map(dispatchCityScope)),
+          signal:AbortSignal.timeout(gatewayReadTimeout()),
+        });
+        if(!response.ok)throw await gatewayFailure(response);
+        const payload=await response.json() as {results?:Array<{rows?:DispatchCityCounts[]}>};
+        if(!Array.isArray(payload.results)||payload.results.length!==scopes.length)throw new GatewayReadError('OPEN_PLATFORM_QUERY_INVALID_RESPONSE',502);
+        return payload.results.map(result=>dispatchCityRows(result?.rows?.[0]));
+      });
+    }catch{return scopes.map(()=>null);}
+  }
+
+  async dispatchProjectCounts(scope:GatewayScope):Promise<DispatchProjectCount[]> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');
+    if(!url||!token)throw new Error('CRM 数据网关尚未配置');
+    return this.cached(`dispatch-project-counts:${crmPriority()}:${summaryScopeKey(scope)}`,0,async()=>{
+      const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(gatewayReadTimeout())});
+      if(!response.ok)throw await gatewayFailure(response);
+      const rows=dispatchProjectRows(await response.json());
+      if(!rows)throw new Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
+      return rows;
+    });
+  }
+
+  async dispatchProjectCountsBatch(scopes:GatewayScope[]):Promise<Array<DispatchProjectCount[]|null>> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(!scopes.length)return [];
+    if(!url||!token||!directCrmQueries())return scopes.map(()=>null);
+    const key=`dispatch-project-counts-batch:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
+    try {
+      return await this.cached(key,0,async()=>{
+        const body=scopes.map(scope=>({date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}));
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts-batch`,{
+          method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(body),signal:AbortSignal.timeout(gatewayReadTimeout()),
+        });
+        if(!response.ok)throw await gatewayFailure(response);
+        const payload=await response.json();
+        if(!Array.isArray(payload.results)||payload.results.length!==body.length)throw new Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
+        return payload.results.map((result:any)=>dispatchProjectRows(result?.rows?.[0]));
+      });
+    } catch {
+      return scopes.map(()=>null);
+    }
   }
 
   async dispatchDistribution(scope:GatewayScope):Promise<{dispatch_customers:number;new_customer_dispatch_customers:number;dispatch_projects:Array<{name:string;dispatch_customers:number;share:number}>;syncedAt:string}> {
@@ -416,16 +538,17 @@ export class CrmGatewayClient {
   }
 
   private readDeepDive(scope:GatewayScope):Promise<DeepDive>;
+  private readDeepDive(scope:GatewayScope,dispatchOnly:false,includeOrganizations:false):Promise<DeepDive>;
   private readDeepDive(scope:GatewayScope,dispatchOnly:true):Promise<DispatchProjectSummary>;
-  private async readDeepDive(scope:GatewayScope,dispatchOnly=false):Promise<DeepDive|DispatchProjectSummary> {
+  private async readDeepDive(scope:GatewayScope,dispatchOnly=false,includeOrganizations=true):Promise<DeepDive|DispatchProjectSummary> {
     const empty={deal_orders:0,deal_customers:0,deal_organizations:0,dispatch_organizations:0,gmv:0,average_order_value:0,new_customer_dispatch_customers:0,dispatch_projects:[],deal_projects:[],organization_types:[]};
     const url=process.env.CRM_GATEWAY_URL;const token=process.env.CRM_GATEWAY_TOKEN;
     if((scope.bindingRequired&&!scope.crmEmployeeIds?.length)||!url||!token)return empty;
     // 项目归因与历史派单价值需要扫描较长周期；不要被首页摘要的短超时提前中断。
-    const operation=dispatchOnly?'dispatch-projects':'deep-dive',key=`${operation}:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
+    const operation=dispatchOnly?'dispatch-projects':'deep-dive',key=`${includeOrganizations?operation:'sales-analysis'}:${JSON.stringify(scope)}`,ttl=directCrmQueries()?0:this.metricCacheMs;
     try{
       const value=await this.cached(key,ttl,async()=>{
-        const response=await retryGatewayRead(()=>gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/${operation}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[]}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
+        const response=await retryGatewayRead(()=>gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/${operation}`,{method:'POST',headers:gatewayHeaders(token),body:JSON.stringify({month:scope.month,date:scope.date,date_from:scope.startDate,date_to:scope.endDate,brand:scope.brand??'ZHENYAN',crm_employee_ids:scope.crmEmployeeIds??[],...(!includeOrganizations?{include_organizations:false}:{})}),signal:AbortSignal.timeout(directCrmQueries()?gatewayReadTimeout():Math.max(20_000,Number(process.env.CRM_GATEWAY_TIMEOUT_MS??20_000)))}).then(async(response)=>{if(!response.ok)throw await gatewayFailure(response);return response;}));
         const payload=await response.json() as DeepDive;
         if(!dispatchOnly)return payload;
         const number=(value:unknown,integer=false)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&(!integer||Number.isInteger(value));

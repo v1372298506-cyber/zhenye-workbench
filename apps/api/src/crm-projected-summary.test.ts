@@ -3,7 +3,7 @@ import {CrmGatewayClient,type GatewayScope} from './crm-gateway';
 import {withCrmPriority} from './crm-priority';
 
 const scope:GatewayScope={startDate:'2024-01-01',endDate:'2026-09-30',brand:'YEMEI',crmEmployeeIds:['9007199254740993123'],bindingRequired:true};
-const row={total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2,deal_customers:3};
+const row={first_dispatch_customers:4,dispatch_rate_basis:'first-dispatched-v2',total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2,deal_customers:3};
 const response=(rows:any[]=[row])=>({ok:true,json:async()=>({results:rows.map(value=>({rows:[value]}))})});
 const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
 describe('typed consumer projections',()=>{
@@ -18,7 +18,7 @@ describe('typed consumer projections',()=>{
     expect(query.filters).toContainEqual({field:'crm_employee_ids',op:'eq',value:scope.crmEmployeeIds![0]});
     expect(query.filters).toContainEqual({field:'date_from',op:'eq',value:scope.startDate});
     expect(query.filters).toContainEqual({field:'brand',op:'eq',value:'YEMEI'});
-    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,dispatch_rate:62.5});
+    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,first_dispatch_customers:4,dispatch_rate:50});
     expect(value.values).not.toHaveProperty('deal_customers');
   });
   it('reads history from its own full start through the closed cutoff with only two facts',async()=>{
@@ -56,5 +56,27 @@ describe('typed consumer projections',()=>{
     const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
     const [value]=await new CrmGatewayClient().memberProgressSummaries([{...scope,crmEmployeeIds:[]}]);
     expect(fetch).not.toHaveBeenCalled();expect(value.syncStatus).toBe('STALE');expect(value.values).toEqual({});
+  });
+});
+
+describe('fast member progress without the first-dispatch-rate scan',()=>{
+  beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-token');});
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it('uses the core projection and does not invent a first-dispatch rate',async()=>{
+    const fetch=vi.fn().mockResolvedValue(response([{total_customers:8,valid_customers:6,dispatch_customers:5,deal_amount:1234.56,deal_orders:3,dispatch_deal_customers:2}]));vi.stubGlobal('fetch',fetch);
+    const [value]=await new CrmGatewayClient().facts('member_progress_core',[scope]);
+    expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/facts-batch/member_progress_core');
+    expect(value.values).toMatchObject({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56});
+    expect(value.values.first_dispatch_customers).toBeUndefined();
+  });
+});
+describe('fast sales summary',()=>{
+  beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-token');});
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it('reads only customer, order and amount aggregates',async()=>{
+    const fetch=vi.fn().mockResolvedValue(response([{deal_customers:3,deal_amount:1234.56,deal_orders:3}]));vi.stubGlobal('fetch',fetch);
+    const [value]=await new CrmGatewayClient().facts('sales_core',[scope]);
+    expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/facts-batch/sales_core');
+    expect(value.values).toEqual({deal_customers:3,gmv:1234.56,deal_orders:3});
   });
 });

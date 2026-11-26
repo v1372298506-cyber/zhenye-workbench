@@ -1,9 +1,12 @@
+import {PointsShopRepository} from './points-shop/repository';
+import {PointsRepository} from './points/repository';
 import { GoalScope, LeaveRequestStatus, OpenMode, PrismaClient } from '@prisma/client';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { recordQueryStage } from './request-timing';
+import type { DispatchWarningDay } from './dispatch-warnings';
 import type { Role } from './data';
 import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
@@ -13,7 +16,8 @@ const targetKeyOf = (target: SnapshotTarget = { targetType: 'BRAND', targetId: '
 
 export type StoredApp = (typeof seedApps)[number];
 export type StoredTask = (typeof seedTasks)[number];
-export type StoredTeam = (typeof seedTeams)[number];
+export type StoredTeam = (typeof seedTeams)[number] & {departmentId?:string|null};
+export type StoredDepartment = {id:string;name:string;brand:StoredTeam['brand'];headMemberId:string|null};
 export type StoredMember = { id:string; name:string; username:string; authSubject:string|null; crmEmployeeId:string|null; role:Role; teamId:string|null; active:boolean; passwordHash:string|null; passwordSalt:string|null; mustChangePassword:boolean; tokenVersion:number;permissions:string[];joinedAt:string;joinedAtSource:string;employmentStatus:'IN_SERVICE'|'LEFT';leftAt:string|null;managerAssignedAt:string|null };
 export type StoredLeaveRequest = { id:string; memberId:string; teamId:string; requestedBy:string; leaveDate:string; status:'PENDING'|'APPROVED'|'REJECTED'; submittedAt:string; reviewerId:string|null; reviewedAt:string|null; reviewNote:string|null };
 export type StoredMetric = (typeof seedMetrics)[number];
@@ -24,9 +28,9 @@ export type StoredDailyReport = (typeof import('./data').dailyReports)[number];
 export type StoredBattleStep = (typeof seedBattleSteps)[number];
 export type StoredLearningModule = (typeof seedLearningModules)[number];
 export type StoredLearningProgress = (typeof seedLearningProgress)[number];
-type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; members: StoredMember[]; leaveRequests:StoredLeaveRequest[]; metrics: StoredMetric[]; goals: StoredGoal[]; brandGoals:StoredBrandGoal[]; dailyGoals: StoredDailyGoal[]; dailyReports:StoredDailyReport[]; battleSteps: StoredBattleStep[]; learningModules:StoredLearningModule[]; learningProgress:StoredLearningProgress[] };
+type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; departments: StoredDepartment[]; members: StoredMember[]; leaveRequests:StoredLeaveRequest[]; metrics: StoredMetric[]; goals: StoredGoal[]; brandGoals:StoredBrandGoal[]; dailyGoals: StoredDailyGoal[]; dailyReports:StoredDailyReport[]; battleSteps: StoredBattleStep[]; learningModules:StoredLearningModule[]; learningProgress:StoredLearningProgress[] };
 
-const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),members:structuredClone(seedMembers).map(member=>({...member,managerAssignedAt:member.role==='MANAGER'?member.joinedAt:null})),leaveRequests:[],metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),brandGoals:structuredClone(seedBrandGoals),dailyGoals:structuredClone(seedDailyGoals),dailyReports:[],battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
+const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),departments:[],members:structuredClone(seedMembers).map(member=>({...member,managerAssignedAt:member.role==='MANAGER'?member.joinedAt:null})),leaveRequests:[],metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),brandGoals:structuredClone(seedBrandGoals),dailyGoals:structuredClone(seedDailyGoals),dailyReports:[],battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
 const clone = <T>(value:T):T => structuredClone(value);
 
 export class WorkbenchStore {
@@ -36,11 +40,14 @@ export class WorkbenchStore {
     try{return await query(args);}catch(error){failed=true;throw error;}finally{recordQueryStage('database',performance.now()-started,failed);}
   }}}});
   private data:StoreData;
+  get points(){return new PointsRepository(this.prisma as unknown as PrismaClient);}
+  get pointsShop(){return new PointsShopRepository(this.prisma as unknown as PrismaClient);}
   // 配置类数据仍保留内存镜像，但写入必须按调用顺序串行化；否则多人同时
   // 操作时，较早取得的全量快照可能在较晚请求之后落库并覆盖新数据。
   private saveQueue:Promise<void>=Promise.resolve();
   constructor(){this.data=this.loadFile();}
   get apps(){return this.data.apps;} get tasks(){return this.data.tasks;} get teams(){return this.data.teams;}
+  get departments(){return this.data.departments;}
   get members(){return this.data.members;} get leaveRequests(){return this.data.leaveRequests;} get metrics(){return this.data.metrics;} get goals(){return this.data.goals;} get brandGoals(){return this.data.brandGoals;} get dailyGoals(){return this.data.dailyGoals;} get dailyReports(){return this.data.dailyReports;} get battleSteps(){return this.data.battleSteps;} get learningModules(){return this.data.learningModules;} get learningProgress(){return this.data.learningProgress;}
 
   async initialize(){
@@ -49,9 +56,17 @@ export class WorkbenchStore {
     if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
-  async save(){
+  async save({requireRecoveryFile=true}={}){
     const snapshot=clone(this.data);
-    const persist=async()=>{if(process.env.NODE_ENV!=='test')await this.persistDatabase(snapshot);this.writeRecoveryFile();};
+    const persist=async()=>{
+      const useDatabase=process.env.NODE_ENV!=='test';
+      if(useDatabase)await this.persistDatabase(snapshot);
+      try { this.writeRecoveryFile(); }
+      catch(error) {
+        if(!useDatabase||requireRecoveryFile)throw error;
+        console.error('Workbench recovery file update failed after database commit');
+      }
+    };
     const queued=this.saveQueue.then(persist,persist);
     this.saveQueue=queued.catch(()=>undefined);
     await queued;
@@ -95,7 +110,7 @@ export class WorkbenchStore {
   }
   async salesForecastBacktests(input:{brand:string;modelVersion?:string;take?:number}){return this.prisma.salesForecastBacktest.findMany({where:{brand:input.brand,modelVersion:input.modelVersion},orderBy:[{asOfMonth:'desc'},{lag:'asc'}],take:Math.min(200,Math.max(1,input.take??120))});}
   async managementReviews(input:{date:string;teamId?:string;managerId?:string}){return this.prisma.managementReview.findMany({where:{date:input.date,teamId:input.teamId,managerId:input.managerId},orderBy:{submittedAt:'desc'}});}
-  async upsertManagementReview(input:{id:string;date:string;managerId:string;teamId:string;issueSummary:string;actions:string;followUpMemberIds:string[];tomorrowPlan:string;submittedAt:Date}){return this.prisma.managementReview.upsert({where:{date_managerId:{date:input.date,managerId:input.managerId}},create:input,update:{teamId:input.teamId,issueSummary:input.issueSummary,actions:input.actions,followUpMemberIds:input.followUpMemberIds,tomorrowPlan:input.tomorrowPlan,submittedAt:input.submittedAt}});}
+  async upsertManagementReview(input:{id:string;date:string;managerId:string;teamId:string;issueSummary:string;actions:string;followUpMemberIds:string[];tomorrowPlan:string;submittedAt:Date}){return this.prisma.managementReview.upsert({where:{date_managerId_teamId:{date:input.date,managerId:input.managerId,teamId:input.teamId}},create:input,update:{teamId:input.teamId,issueSummary:input.issueSummary,actions:input.actions,followUpMemberIds:input.followUpMemberIds,tomorrowPlan:input.tomorrowPlan,submittedAt:input.submittedAt}});}
   async learningSubmissions(input:{teamId?:string;userId?:string}){return this.prisma.learningSubmission.findMany({where:{teamId:input.teamId,userId:input.userId},orderBy:{submittedAt:'desc'}});}
   async upsertLearningSubmission(input:{id:string;userId:string;moduleId:string;teamId:string;answer:string}){return this.prisma.learningSubmission.upsert({where:{userId_moduleId:{userId:input.userId,moduleId:input.moduleId}},create:input,update:{answer:input.answer,status:'SUBMITTED',reviewerId:null,feedback:null,submittedAt:new Date(),reviewedAt:null}});}
   async reviewLearningSubmission(id:string,input:{status:string;reviewerId:string;feedback:string}){return this.prisma.learningSubmission.update({where:{id},data:{...input,reviewedAt:new Date()}});}
@@ -228,6 +243,19 @@ export class WorkbenchStore {
   async updateManagementFollowUp(id:string,input:{status?:string;submissionStatus?:string|null;submittedAt?:Date|null;submissionNote?:string|null;submissionEvidenceUrl?:string|null;reviewedAt?:Date|null;reviewNote?:string|null;redAt?:Date|null;resolvedAt?:Date|null;targetValue?:number;dueAt?:Date;note?:string;evidenceUrl?:string|null}){return this.prisma.managementFollowUp.update({where:{id},data:input});}
   async upsertManagementAlertEvent(input:{id:string;teamId:string;memberId:string;dimension:string;sourceDate:string;level:string;managerId?:string|null;alertStateId:string;followUpId?:string|null;detectedAt?:Date;handledAt?:Date|null;redAt?:Date|null;resolvedAt?:Date|null}){return this.prisma.managementAlertEvent.upsert({where:{memberId_dimension_sourceDate:{memberId:input.memberId,dimension:input.dimension,sourceDate:input.sourceDate}},create:input,update:{level:input.level,alertStateId:input.alertStateId,followUpId:input.followUpId,handledAt:input.handledAt,redAt:input.redAt,resolvedAt:input.resolvedAt}});}
   async managementAlertEvents(input:{startDate?:string;endDate?:string;teamId?:string;managerId?:string}){return this.prisma.managementAlertEvent.findMany({where:{sourceDate:{gte:input.startDate,lte:input.endDate},teamId:input.teamId,managerId:input.managerId},orderBy:{detectedAt:'desc'}});}
+  async dispatchWarningDays(sourceDate:string,teamIds:string[]):Promise<DispatchWarningDay[]>{
+    if(!teamIds.length)return [];
+    const days=await this.prisma.dispatchWarningDay.findMany({where:{sourceDate,teamId:{in:teamIds}}});
+    return days.map(day=>({...day,rows:day.rows as DispatchWarningDay['rows']}));
+  }
+  async saveDispatchWarningDays(days:DispatchWarningDay[]){
+    if(!days.length)return;
+    await this.prisma.$transaction(days.map(day=>this.prisma.dispatchWarningDay.upsert({
+      where:{sourceDate_teamId:{sourceDate:day.sourceDate,teamId:day.teamId}},
+      create:day,
+      update:{rows:day.rows,pendingCount:day.pendingCount,retryable:day.retryable,checkedAt:day.checkedAt},
+    })));
+  }
   async inspectionRun(sourceDate:string){return this.prisma.managementInspectionRun.findUnique({where:{sourceDate}});}
   async startInspection(sourceDate:string){return this.prisma.managementInspectionRun.upsert({where:{sourceDate},create:{id:`inspection-${sourceDate}`,sourceDate,status:'RUNNING'},update:{status:'RUNNING',error:null,startedAt:new Date(),completedAt:null}});}
   async finishInspection(sourceDate:string,status:string,teamCount:number,error?:string){return this.prisma.managementInspectionRun.update({where:{sourceDate},data:{status,teamCount,error:error??null,completedAt:new Date()}});}
@@ -237,12 +265,13 @@ export class WorkbenchStore {
   private counts(){return {members:this.data.members.length,leaveRequests:this.data.leaveRequests.length,teams:this.data.teams.length,apps:this.data.apps.length,metrics:this.data.metrics.length,goals:this.data.goals.length,brandGoals:this.data.brandGoals.length,dailyGoals:this.data.dailyGoals.length,tasks:this.data.tasks.length,battleSteps:this.data.battleSteps.length,learningModules:this.data.learningModules.length,learningProgress:this.data.learningProgress.length};}
 
   private async loadDatabase():Promise<StoreData>{
-    const [apps,tasks,teams,members,leaveRequests,metrics,goals,brandGoals,dailyGoals,dailyReports,battleSteps,learningModules,learningProgress]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.member.findMany(),this.prisma.leaveRequest.findMany({orderBy:{submittedAt:'desc'}}),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.brandGoal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.dailyReport.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}}),this.prisma.learningModule.findMany({orderBy:{sort:'asc'}}),this.prisma.learningProgress.findMany()]);
-    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],members:members.map((item)=>({...item,joinedAt:item.joinedAt.toISOString(),leftAt:item.leftAt?.toISOString()??null,managerAssignedAt:item.managerAssignedAt?.toISOString()??null})) as unknown as StoredMember[],leaveRequests:leaveRequests.map((item)=>({...item,status:item.status as StoredLeaveRequest['status'],submittedAt:item.submittedAt.toISOString(),reviewedAt:item.reviewedAt?.toISOString()??null})) as StoredLeaveRequest[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],brandGoals:brandGoals as StoredBrandGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString(),baselineAt:item.baselineAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],dailyReports:dailyReports.map((item)=>({...item,reviewedAt:item.reviewedAt?.toISOString(),createdAt:item.createdAt.toISOString(),updatedAt:item.updatedAt.toISOString()})) as StoredDailyReport[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
+    const [apps,tasks,teams,departments,members,leaveRequests,metrics,goals,brandGoals,dailyGoals,dailyReports,battleSteps,learningModules,learningProgress]=await Promise.all([this.prisma.registeredApp.findMany({orderBy:{sort:'asc'}}),this.prisma.task.findMany(),this.prisma.team.findMany(),this.prisma.department.findMany(),this.prisma.member.findMany(),this.prisma.leaveRequest.findMany({orderBy:{submittedAt:'desc'}}),this.prisma.metricDefinition.findMany(),this.prisma.goal.findMany(),this.prisma.brandGoal.findMany(),this.prisma.dailyGoal.findMany(),this.prisma.dailyReport.findMany(),this.prisma.battleStep.findMany({orderBy:{sort:'asc'}}),this.prisma.learningModule.findMany({orderBy:{sort:'asc'}}),this.prisma.learningProgress.findMany()]);
+    return {apps:apps as unknown as StoredApp[],teams:teams as StoredTeam[],departments:departments as StoredDepartment[],members:members.map((item)=>({...item,joinedAt:item.joinedAt.toISOString(),leftAt:item.leftAt?.toISOString()??null,managerAssignedAt:item.managerAssignedAt?.toISOString()??null})) as unknown as StoredMember[],leaveRequests:leaveRequests.map((item)=>({...item,status:item.status as StoredLeaveRequest['status'],submittedAt:item.submittedAt.toISOString(),reviewedAt:item.reviewedAt?.toISOString()??null})) as StoredLeaveRequest[],metrics:metrics as StoredMetric[],goals:goals as unknown as StoredGoal[],brandGoals:brandGoals as StoredBrandGoal[],tasks:tasks.map((item)=>({...item,dueAt:item.dueAt.toISOString(),submittedAt:item.submittedAt?.toISOString(),completedAt:item.completedAt?.toISOString(),baselineAt:item.baselineAt?.toISOString()})) as StoredTask[],dailyGoals:dailyGoals.map((item)=>({...item,createdAt:item.createdAt.toISOString()})) as StoredDailyGoal[],dailyReports:dailyReports.map((item)=>({...item,reviewedAt:item.reviewedAt?.toISOString(),createdAt:item.createdAt.toISOString(),updatedAt:item.updatedAt.toISOString()})) as StoredDailyReport[],battleSteps:(battleSteps.length?battleSteps:clone(seedBattleSteps)) as StoredBattleStep[],learningModules:(learningModules.length?learningModules:clone(seedLearningModules)) as StoredLearningModule[],learningProgress:learningProgress.map((item)=>({...item,completedAt:item.completedAt.toISOString()})) as StoredLearningProgress[]};
   }
   private async persistDatabase(data:StoreData){
     await this.prisma.$transaction(async(tx)=>{
-      await tx.learningProgress.deleteMany();await tx.learningModule.deleteMany();await tx.battleStep.deleteMany();await tx.dailyReport.deleteMany();await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.leaveRequest.deleteMany();await tx.brandGoal.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();
+      await tx.learningProgress.deleteMany();await tx.learningModule.deleteMany();await tx.battleStep.deleteMany();await tx.dailyReport.deleteMany();await tx.dailyGoal.deleteMany();await tx.task.deleteMany();await tx.leaveRequest.deleteMany();await tx.brandGoal.deleteMany();await tx.goal.deleteMany();await tx.metricDefinition.deleteMany();await tx.registeredApp.deleteMany();await tx.member.deleteMany();await tx.team.deleteMany();await tx.department.deleteMany();
+      if(data.departments.length)await tx.department.createMany({data:data.departments});
       if(data.teams.length)await tx.team.createMany({data:data.teams});
       if(data.members.length)await tx.member.createMany({data:data.members.map((item)=>({...item,joinedAt:new Date(item.joinedAt),leftAt:item.leftAt?new Date(item.leftAt):null,managerAssignedAt:item.managerAssignedAt?new Date(item.managerAssignedAt):null}))});
       if(data.leaveRequests.length)await tx.leaveRequest.createMany({data:data.leaveRequests.map((item)=>({...item,status:item.status as LeaveRequestStatus,submittedAt:new Date(item.submittedAt),reviewedAt:item.reviewedAt?new Date(item.reviewedAt):null}))});
@@ -260,6 +289,12 @@ export class WorkbenchStore {
   }
   private writeRecoveryFile(){mkdirSync(dirname(this.file),{recursive:true});const temp=`${this.file}.tmp`;writeFileSync(temp,JSON.stringify(this.data,null,2),'utf8');renameSync(temp,this.file);}
   private loadFile():StoreData{
-    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0,permissions:member.permissions??[],joinedAt:member.joinedAt??new Date().toISOString(),joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??(member.role==='MANAGER'?member.joinedAt??new Date().toISOString():null)};});const teams=(parsed.teams?.length?parsed.teams:seed.teams).map(team=>({...team,brand:team.brand??'ZHENYAN'}));const leaveRequests=(parsed.leaveRequests??[]).map((item)=>({...item,status:item.status??'PENDING',submittedAt:item.submittedAt??new Date().toISOString(),reviewerId:item.reviewerId??null,reviewedAt:item.reviewedAt??null,reviewNote:item.reviewNote??null}));return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams,members,leaveRequests,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,brandGoals:parsed.brandGoals??seed.brandGoals,dailyGoals:parsed.dailyGoals??seed.dailyGoals,dailyReports:parsed.dailyReports??seed.dailyReports,battleSteps:parsed.battleSteps?.length?parsed.battleSteps:seed.battleSteps,learningModules:parsed.learningModules?.length?parsed.learningModules:seed.learningModules,learningProgress:parsed.learningProgress??seed.learningProgress};}catch{return cloneSeed();}
+    try{const parsed=JSON.parse(readFileSync(this.file,'utf8')) as Partial<StoreData>;const seed=cloneSeed();const members=(parsed.members?.length?parsed.members:seed.members).map((member)=>{const fallback=seed.members.find((item)=>item.id===member.id);return {...member,username:member.username??fallback?.username??member.id,authSubject:member.authSubject??null,crmEmployeeId:member.crmEmployeeId??fallback?.crmEmployeeId??null,passwordHash:member.passwordHash??null,passwordSalt:member.passwordSalt??null,mustChangePassword:member.mustChangePassword??true,tokenVersion:member.tokenVersion??0,permissions:member.permissions??[],joinedAt:member.joinedAt??new Date().toISOString(),joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??(member.role==='MANAGER'?member.joinedAt??new Date().toISOString():null)};});
+    const departments=parsed.departments??[];
+    const teams=(parsed.teams?.length?parsed.teams:seed.teams).map(team=>{
+      const brand=team.brand??'ZHENYAN';
+      const departmentId=departments.find(item=>item.id===team.departmentId&&item.brand===brand)?.id??null;
+      return {...team,brand,departmentId};
+    });const leaveRequests=(parsed.leaveRequests??[]).map((item)=>({...item,status:item.status??'PENDING',submittedAt:item.submittedAt??new Date().toISOString(),reviewerId:item.reviewerId??null,reviewedAt:item.reviewedAt??null,reviewNote:item.reviewNote??null}));return {apps:parsed.apps?.length?parsed.apps:seed.apps,tasks:parsed.tasks??seed.tasks,teams,departments,members,leaveRequests,metrics:parsed.metrics?.length?parsed.metrics:seed.metrics,goals:parsed.goals??seed.goals,brandGoals:parsed.brandGoals??seed.brandGoals,dailyGoals:parsed.dailyGoals??seed.dailyGoals,dailyReports:parsed.dailyReports??seed.dailyReports,battleSteps:parsed.battleSteps?.length?parsed.battleSteps:seed.battleSteps,learningModules:parsed.learningModules?.length?parsed.learningModules:seed.learningModules,learningProgress:parsed.learningProgress??seed.learningProgress};}catch{return cloneSeed();}
   }
 }

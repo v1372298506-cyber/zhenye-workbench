@@ -67,11 +67,23 @@ enum ResourceForm {
   VIDEO
 }
 
+model Department {
+  id           String @id
+  name         String
+  brand        String
+  headMemberId String?
+  teams        Team[]
+  @@unique([brand, name])
+}
+
 model Team {
-  id        String @id
-  companyId String
-  name      String
-  brand     String @default("ZHENYAN")
+  id           String @id
+  companyId    String
+  name         String
+  brand        String @default("ZHENYAN")
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  @@index([departmentId])
 }
 
 model Member {
@@ -175,6 +187,7 @@ model BrandGoal {
 }
 
 model DailyGoal {
+  metricCode String @default("valid_leads")
   id String @id
   date String
   userId String
@@ -330,6 +343,17 @@ model ManagementInspectionRun {
   error       String?
   startedAt   DateTime @default(now())
   completedAt DateTime?
+}
+
+model DispatchWarningDay {
+  sourceDate   String
+  teamId       String
+  rows         Json
+  pendingCount Int
+  retryable    Boolean
+  checkedAt    DateTime
+
+  @@id([sourceDate, teamId])
 }
 
 model EvidenceFile {
@@ -674,7 +698,81 @@ model ManagementReview {
   submittedAt       DateTime
   updatedAt         DateTime @updatedAt
 
-  @@unique([date, managerId])
+  @@unique([date, managerId, teamId])
   @@index([date])
   @@index([teamId, date])
+}
+
+// Member IDs are snapshots, not relations: routine configuration persistence
+// replaces Member rows and must never delete or invalidate the points ledger.
+model PointAccount {
+  id String @id
+  brand String
+  memberId String
+  balance Int @default(0)
+  updatedAt DateTime @updatedAt
+  entries PointEntry[]
+  @@unique([brand, memberId])
+}
+
+model PointEntry {
+  id String @id
+  accountId String
+  account PointAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  brand String
+  memberId String
+  memberName String
+  kind String
+  delta Int
+  balanceAfter Int
+  reason String
+  businessDate String
+  actorId String
+  actorName String
+  requestKey String
+  createdAt DateTime @default(now())
+  @@unique([actorId, requestKey])
+  @@index([brand, memberId, createdAt])
+  @@index([brand, businessDate])
+}
+
+model PointGift {
+  id String @id
+  brand String
+  name String
+  cost Int
+  stock Int
+  enabled Boolean @default(true)
+  version Int @default(1)
+  imageBytes Bytes
+  imageMime String
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  requests PointRedemption[]
+  @@index([brand, enabled, createdAt])
+}
+
+// Member and reviewer fields are snapshots, independent of the configuration
+// store's replacement of Member rows. Gifts are archived by disabling them.
+model PointRedemption {
+  id String @id
+  brand String
+  giftId String
+  gift PointGift @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  giftName String
+  cost Int
+  memberId String
+  memberName String
+  requestKey String
+  status String @default("PENDING")
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  reviewerId String?
+  reviewerName String?
+  note String?
+  entryId String? @unique
+  @@unique([memberId, requestKey])
+  @@index([brand, status, createdAt])
+  @@index([brand, memberId, createdAt])
 }

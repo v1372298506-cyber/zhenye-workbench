@@ -30,3 +30,15 @@ export function newcomerStatus(joinedAt:string,date:string):NewcomerStatus {
   if(target.dayNumber<=NEWCOMER_PERIOD_DAYS)return {isNewcomer:true,dayNumber:target.dayNumber,label:'新人 · 成长期'};
   return {isNewcomer:false,dayNumber:target.dayNumber,label:''};
 }
+
+/** Daily first-dispatch minimum for both brands. Old lead rules remain available for history. */
+export function onboardingDispatchTarget(joinedAt:string,date:string):OnboardingLeadTarget {
+  const dayNumber=calendarDay(joinedAt)?onboardingLeadTarget(joinedAt,date).dayNumber:22;
+  if(dayNumber<=14)return {dayNumber,target:0,stage:'FIRST_WEEK',label:'入职前两周适应期'};
+  if(dayNumber<=21)return {dayNumber,target:2,stage:'SECOND_WEEK',label:'入职第三周'};
+  return {dayNumber,target:3,stage:'STEADY',label:'第四周起派单要求'};
+}
+export function dailyDispatchGoal<T extends {userId:string;date:string;metricCode?:string}>(goals:T[],userId:string,date:string):T|undefined {
+  const eligible=goals.filter(goal=>goal.metricCode==='first_dispatch_customers'&&goal.userId===userId);
+  return eligible.find(goal=>goal.date===date)??eligible.find(goal=>goal.date==='LONG_TERM');
+}

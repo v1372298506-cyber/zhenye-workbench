@@ -1,6 +1,7 @@
 import type {GatewayScope,MetricSummary} from './crm-gateway';
+import {summaryScopeKey} from './crm-scope-key';
 
-type Reader={summaries:(scopes:GatewayScope[],seed?:number,cacheMs?:number)=>Promise<MetricSummary[]>;summary:(scope:GatewayScope,seed?:number,cacheMs?:number)=>Promise<MetricSummary>};
+type Reader={summaries:(scopes:GatewayScope[],seed?:number,cacheMs?:number)=>Promise<MetricSummary[]>;summary:(scope:GatewayScope,seed?:number,cacheMs?:number)=>Promise<MetricSummary>;reader?:(profile:'performance')=>Reader};
 /** Reuse overlapping ranges in one request; demo seeds retain the old values. */
 export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewayScope;seed:number}>,cacheMs?:number){
   if(process.env.CRM_GATEWAY_MODE==='gateway')return reader.summaries(items.map(item=>item.scope),items[0]?.seed??1,cacheMs);
@@ -10,7 +11,11 @@ export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewaySc
 /** Optional workbench sections: a fast week never waits for a slow month. */
 export async function readWeeklySections(reader:Reader,week:GatewayScope,month:GatewayScope,section:'all'|'week'|'month'){
   if(section==='week')return {week:await reader.summary(week,8)};
-  if(section==='month')return {monthData:await reader.summary(month,8)};
+  if(section==='month'){
+    // Monthly dispatch targets require confirmed lifetime-first dispatch facts.
+    const monthlyReader=reader;
+    return {monthData:await monthlyReader.summary(month,8)};
+  }
   const [weekData,monthData]=await readSummaryPlan(reader,[{scope:week,seed:8},{scope:month,seed:8}]);
   return {week:weekData,monthData};
 }

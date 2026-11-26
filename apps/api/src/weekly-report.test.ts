@@ -29,7 +29,8 @@ it('uses complete brand channels unless a team is explicitly selected',()=>{
 });
 it('does not turn a failed monthly summary into a zero value',()=>{
   expect(reliableSummaryValue({syncStatus:'STALE',warning:'temporarily unavailable',values:{}},'gmv')).toBeNull();
-  expect(reliableSummaryValue({syncStatus:'SUCCESS',values:{}},'gmv')).toBe(0);
+  expect(reliableSummaryValue({syncStatus:'SUCCESS',values:{gmv:12}},'first_dispatch_customers')).toBeNull();
+  expect(reliableSummaryValue({syncStatus:'SUCCESS',values:{first_dispatch_customers:0}},'first_dispatch_customers')).toBe(0);
   expect(reliableSummaryValue({syncStatus:'SUCCESS',warning:'mapping incomplete',values:{gmv:12}},'gmv')).toBeNull();
 });
 it('reduces CRM project rows to ranked acquisition directions',()=>{

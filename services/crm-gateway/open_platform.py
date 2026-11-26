@@ -304,8 +304,8 @@ class OpenPlatformClient:
         body = b"" if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         last_error: OpenPlatformError | None = None
         statistics = path in STATISTICS_PATHS
-        timeout_seconds = 10 if statistics else self.settings.request_timeout_seconds
-        request_budget = 10 if statistics else self.settings.request_deadline_seconds
+        timeout_seconds = (14 if path.endswith("/analytics/query/batch") else 10) if statistics else self.settings.request_timeout_seconds
+        request_budget = (14 if path.endswith("/analytics/query/batch") else 10) if statistics else self.settings.request_deadline_seconds
         own_deadline = time.monotonic() + request_budget if request_budget is not None else None
         if own_deadline is not None:
             deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
@@ -516,7 +516,7 @@ LEDGER_DIMENSION_BACKFILL_VERSION = "v1"
 # Local safe projection only: v14 does not accept properties on the wire.
 # Active reads strip personal information before request-local retention.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
-    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag"],
+    "customers": ["customer_id", "channel_id", "create_time", "customer_type", "update_time", "del_flag", "first_dispatch_id", "first_dispatch_time"],
     "dispatches": ["dispatch_id", "customer_id", "create_time", "create_by", "org_id", "conversion_status", "update_time", "del_flag"],
     "dispatch_items": ["item_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "create_time", "update_time", "del_flag"],
     "deals": ["deal_id", "customer_id", "dispatch_id", "org_id", "amount", "deal_status", "transaction_type", "deal_type", "deal_date", "create_time", "update_time", "del_flag"],

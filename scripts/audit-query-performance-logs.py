@@ -11,7 +11,7 @@ inventory=(Path(__file__).resolve().parent.parent/'apps/api/src/query-inventory.
 ROUTES={'/'+route for route in re.findall(r"'([^']+)'",inventory.split('GET_QUERY_ROUTES=[')[1].split('] as const')[0])}
 ROUTES|={'/'+route for route in re.findall(r"'([^']+)'",inventory.split('ASSESSMENT_QUERY_ROUTES=[')[1].split('] as const')[0])}
 GROUPS={
- 'crm':{'summary','summary-batch','query-batch','lead-summary-batch','historical-summary','historical-summary-batch','historical-value-batch','member-progress-batch','customer-count-batch','facts-batch/management','facts-batch/performance','facts-batch/ranking','facts-batch/trend','customer-count-scope','profile-scope','deep-dive','dispatch-projects','dispatch-distribution','recent-deals','employees','health','summary-scope','lead-scope','history-scope','member-progress-scope','historical-value-scope'},
+ 'crm':{'summary','summary-batch','query-batch','lead-summary-batch','historical-summary','historical-summary-batch','historical-value-batch','member-progress-batch','customer-count-batch','facts-batch/management','facts-batch/member_progress_core','facts-batch/summary_core','facts-batch/sales_core','facts-batch/performance','facts-batch/ranking','facts-batch/trend','customer-count-scope','profile-scope','deep-dive','dispatch-projects','dispatch-distribution','recent-deals','employees','health','summary-scope','lead-scope','history-scope','member-progress-scope','historical-value-scope'},
  'sourceTimings':{'employees/search','channels/search','channel-types/tree','analytics/catalog','analytics/query','analytics/query/batch','customers/search','dispatches/search','deals/search','organizations/search','organization-types/tree','projects/search','project-types/tree','aggregates/performance','aggregates/performance/batch'},
  'stageTimings':{'directoryReadMs','scopePlanningMs','capabilityWaitMs','capabilityReadMs','statisticsSlotWaitMs','responseParseMs'},
 }
@@ -33,6 +33,8 @@ for line in sys.stdin:
         if row['event']=='workbench_request_timing' and route not in ROUTES:continue
         if route in ROUTES:result['route']=route
         if row.get('method') in {'GET','POST'}:result['method']=row['method']
+        if route=='/metrics/sales-board' and row.get('variant') in {'summary','current','previous','members'}:result['variant']=row['variant']
+        if route=='/metrics/member-progress' and row.get('variant') in {'core','full'}:result['variant']=row['variant']
         if row.get('dataStatus') in {'complete','partial','unavailable','demo','cancelled','stream','unobserved'}:result['dataStatus']=row['dataStatus']
         for key in NUMERIC:
             if type(row.get(key)) in (int,float) and math.isfinite(row[key]):result[key]=row[key]

@@ -3,9 +3,9 @@ import {execFileSync} from 'node:child_process';
 import test from 'node:test';
 const report=JSON.parse(execFileSync(process.execPath,['scripts/audit-query-performance.mjs'],{encoding:'utf8'}));
 const find=route=>report.entries.find(row=>row.route==='/api/'+route);
-test('all registered GET routes, including the separate model controller, enter the audit',()=>{
- assert.equal(report.routes,63);assert.equal(report.jsonRoutes,61);
- assert.ok(find('dispatch-reference/model'));assert.equal(report.entries.filter(row=>row.stream).length,2);
+test('all registered GET routes enter the audit',()=>{
+ assert.equal(report.routes,report.entries.length);assert.equal(report.jsonRoutes,report.routes-2);
+ assert.equal(find('dispatch-reference/model'),undefined);assert.equal(report.entries.filter(row=>row.stream).length,2);
 });
 test('helper traversal exposes conditional GET writes rather than calling every GET read only',()=>{
  assert.deepEqual(find('operating-accounts').possibleBusinessWrites,[]);

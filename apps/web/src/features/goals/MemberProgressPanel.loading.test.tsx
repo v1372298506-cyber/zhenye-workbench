@@ -48,3 +48,19 @@ it('personal history keeps its separate endpoint and does not load team or brand
   await render('team-a',true);
   expect(vi.mocked(api).mock.calls.map(([path])=>path).filter(path=>path.includes('historical'))).toEqual(['/metrics/historical-dispatch-value?month=2026-10&teamId=team-a']);
 });
+
+it('shows core progress before slow dispatch rates and uses the later matching denominator',async()=>{
+  const slow=deferred<any>();
+  const row={memberId:'member-a',bound:true,syncStatus:'SUCCESS',syncedAt:'2026-10-01T00:00:00Z',values:{total_customers:100,valid_leads:80,dispatch_customers:108,gmv:30000,deal_orders:5,dispatch_deal_customers:3}};
+  const result={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31',rows:[row]};
+  vi.mocked(api).mockImplementation(path=>path.includes('includeRate=false')?Promise.resolve(result) as any:path.startsWith('/metrics/member-progress?')?slow.promise:Promise.resolve({values:[],teamAverage:base}) as any);
+  await render();expect(container.textContent).not.toContain('108');expect(container.textContent).toContain('读取中');
+  slow.resolve({...result,rows:[{...row,values:{...row.values,total_customers:100,rate_total_customers:102,first_dispatch_customers:68}}]});await flush();
+  expect(container.textContent).toContain('66.67 %');expect(container.textContent).toContain('68');expect(container.textContent).not.toContain('108');
+});
+it('keeps core progress when the separately loaded dispatch rate fails',async()=>{
+  const row={memberId:'member-a',bound:true,syncStatus:'SUCCESS',syncedAt:'2026-10-01T00:00:00Z',values:{total_customers:102,valid_leads:96,dispatch_customers:108,gmv:30000,deal_orders:5,dispatch_deal_customers:3}};
+  const result={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31',rows:[row]};
+  vi.mocked(api).mockImplementation(path=>path.includes('includeRate=false')?Promise.resolve(result) as any:path.startsWith('/metrics/member-progress?')?Promise.reject(new Error('timeout')):Promise.resolve({values:[],teamAverage:base}) as any);
+  await render();expect(container.textContent).not.toContain('108');expect(container.textContent).toContain('派单率暂时无法读取');
+});

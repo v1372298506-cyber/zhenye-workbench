@@ -78,6 +78,10 @@ export function requestTimingMiddleware(req:Request, res:Response, next:NextFunc
   const query = req.method==='GET'?queryRoute(req.path):assessment?{route:cleanPath,kind:'json' as const}:undefined;
   if (!query) return next();
 
+  const section=String(req.query?.section ?? 'performance');
+  const variant=query.route==='/metrics/sales-board'&&['summary','current','previous','members'].includes(section)?section
+    :query.route==='/metrics/member-comparison'&&['performance','history','projects','deal-breakdown'].includes(section)?section
+    :query.route==='/metrics/member-progress'?(req.query.includeRate==='false'?'core':'full'):undefined;
   const requestId = requestIdFrom(req.headers['x-request-id']);
   const startedAt = performance.now();
   const context:RequestTimingContext = { requestId, crm:new Map(),stages:new Map() };
@@ -105,7 +109,7 @@ export function requestTimingMiddleware(req:Request, res:Response, next:NextFunc
       const durationMs=Math.round((performance.now()-startedAt)*10)/10;
       const stages=Object.fromEntries([...context.stages].map(([stage,value])=>[stage,{...value,totalMs:Math.round(value.totalMs*10)/10,maxMs:Math.round(value.maxMs*10)/10}]));
       console.info(JSON.stringify({
-        event:'workbench_request_timing', requestId, method:req.method, route:query.route, queryKind:query.kind,
+        event:'workbench_request_timing', requestId, method:req.method, route:query.route, queryKind:query.kind, variant,
         status:cancelled?499:res.statusCode, dataStatus:cancelled?'cancelled':dataStatus, durationMs, overBudget:query.kind==='json'&&durationMs>1000, crm, stages,
       }));
     };
