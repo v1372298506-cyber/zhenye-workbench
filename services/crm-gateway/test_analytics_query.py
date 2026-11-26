@@ -433,3 +433,33 @@ class MonthlyPerformanceProjectionTest(unittest.TestCase):
             row = reader.projected_summaries([scope], 'performance')[0]['rows'][0]
         self.assertEqual((row['valid_customers'], row['dispatch_customers'], row['deal_amount']), (1, 2, .3))
         self.assertNotIn('first_dispatch_customers', row)
+
+
+class EmployeeBatchIsolationTest(unittest.TestCase):
+    def test_a_forbidden_employee_does_not_blank_the_other_team_scopes(self):
+        class ProviderWithRestrictedEmployee(AnalyticsProvider):
+            def request(self, method, path, payload):
+                if path.endswith("/employees/search") and "99" in payload.get("crm_employee_id", []):
+                    self.calls.append((method, path, copy.deepcopy(payload)))
+                    raise OpenPlatformError(403, "OPEN_PLATFORM_ACCESS_DENIED")
+                return super().request(method, path, payload)
+
+        provider = ProviderWithRestrictedEmployee()
+        reader = SearchQueries(provider, analytics_enabled=True)
+        scopes = [
+            reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"]),
+            reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2", "99"]),
+            reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2"]),
+        ]
+        results = reader.summaries(scopes)
+        self.assertEqual(results[0]["rows"][0]["total_customers"], 2)
+        self.assertEqual(results[1]["error"]["detail"], "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+        self.assertEqual(results[2]["rows"][0]["total_customers"], 1)
+        reads = [body["crm_employee_id"] for _, path, body in provider.calls if path.endswith("/employees/search")]
+        self.assertEqual(reads[0], ["1", "2", "99"])
+        self.assertTrue(all(reads))
+        self.assertLessEqual(len(reads), 5)
+
+        isolated = reader.summaries([scopes[1]])
+        self.assertEqual(isolated[0]["error"]["detail"], "OPEN_PLATFORM_ACCESS_DENIED")
+        self.assertEqual(sum(path.endswith("/employees/search") for _,path,_ in provider.calls),len(reads)+1)

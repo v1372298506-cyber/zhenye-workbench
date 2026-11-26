@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -100,6 +101,7 @@ class SearchSource:
         self._events: dict[str, list[dict[str, Any]]] = {}
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
+        self._pending_employee_ids: set[str] = set()
         self.statistics_counts: dict[tuple, Any] = {}
         self._cancelled: threading.Event | None = None
         self._page_reservation = None
@@ -251,12 +253,63 @@ class SearchSource:
         filters = [{"field": field, "op": "between", "value": f"{start} 00:00:00", "high_value": f"{end} 23:59:59"}, *(extra or [])]
         return self.search(kind, filters)
 
+    def _scoped_employees(self) -> list[dict[str, Any]]:
+        def read(identities: set[str]) -> list[dict[str, Any]]:
+            return [row for batch in chunks(identities)
+                    for row in self.search("employees", [id_filter("crm_employee_id", batch)])]
+
+        try:
+            return read(self.employee_ids)
+        except OpenPlatformError as error:
+            scopes = list(dict.fromkeys(frozenset(scope["crm_employee_ids"]) for scope in self.scopes if scope["crm_employee_ids"]))
+            if error.status != 403 or len(scopes) < 2:
+                raise
+
+        # The provider rejects a mixed employee filter as a whole. Split
+        # only the rejected batch and keep each original team's scope intact.
+        pending = deque()
+        def split(group):
+            middle = len(group) // 2
+            pending.extend((group[:middle], group[middle:]))
+
+        split(scopes)
+        verified = dict(self._known.get("employees", {}))
+        # An isolated permission problem must not start unbounded source calls.
+        # Use a small number of targeted reads even for a very large roster.
+        attempts_left = 16
+        while pending and attempts_left:
+            group = pending.popleft()
+            identities = set().union(*group) - verified.keys()
+            if not identities:
+                continue
+            attempts_left -= 1
+            try:
+                self._merge(verified, "employees", read(identities))
+            except OpenPlatformError as error:
+                if error.status != 403:
+                    raise
+                if len(group) > 1:
+                    split(group)
+
+        self._pending_employee_ids = {identity for group in pending for members in group for identity in members}
+        visible = {identity for identity, row in verified.items() if live(row)}
+        _logger.info(json.dumps({"event": "crm_gateway_employee_scope_isolation", "requestId": query_request_id.get(),
+            "requestedEmployees":len(self.employee_ids), "unverifiedEmployees":len(self.employee_ids-visible),
+            "affectedScopes":sum(not members <= visible for members in scopes)}, separators=(",",":")))
+        return list(verified.values())
+
+    def require_employees(self, requested: list[str], resolved: dict[str, Any]) -> None:
+        missing = set(requested) - resolved.keys()
+        if missing:
+            detail = "OPEN_PLATFORM_QUERY_EMPLOYEE_SCOPE_UNVERIFIED" if missing & self._pending_employee_ids else "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND"
+            raise OpenPlatformError(503, detail)
+
     def records(self, kind: str) -> list[dict[str, Any]]:
         cache_key = f"dictionary:{kind}"
         if cache_key in self._dictionaries:
             return self._dictionaries[cache_key]
         if kind == "employees":
-            rows = [row for batch in chunks(self.employee_ids) for row in self.search(kind, [id_filter("crm_employee_id", batch)])]
+            rows = self._scoped_employees()
         elif kind == "channels" and not self.global_scope:
             employees = self.records("employees")
             channels = {str(item["channel_id"]) for row in employees if live(row) for item in row.get("managed_channels", []) if isinstance(item, dict) and item.get("channel_id") is not None}
@@ -315,6 +368,8 @@ class SearchSource:
             mapper = Metrics(self)
             self._query_channels = set()
             for scope in self.scopes:
+                if any(identity not in mapper.employees for identity in scope["crm_employee_ids"]):
+                    continue
                 channels, warning = mapper.channel_scope(scope["brand"], scope["crm_employee_ids"])
                 if not warning:
                     self._query_channels.update(channels)
@@ -574,8 +629,8 @@ class SearchQueries(DirectQueries):
                     if prefetch_error is not None:
                         raise prefetch_error
                     args = (scope["date_from"],scope["date_to"],scope["brand"],scope["crm_employee_ids"])
-                    if any(identity not in metrics.employees for identity in scope["crm_employee_ids"]):
-                        raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+                    if scope["crm_employee_ids"]:
+                        source.require_employees(scope["crm_employee_ids"], metrics.employees)
                     channels,warning = metrics.channel_scope(scope["brand"],scope["crm_employee_ids"])
                     if warning or not channels:
                         raise OpenPlatformError(503,"OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
@@ -651,8 +706,8 @@ class SearchQueries(DirectQueries):
             for index, scope in enumerate(scopes):
                 try:
                     source.check_budget()
-                    if any(identity not in metrics.employees for identity in scope["crm_employee_ids"]):
-                        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND")
+                    if scope["crm_employee_ids"]:
+                        source.require_employees(scope["crm_employee_ids"], metrics.employees)
                     channels, warning = metrics.channel_scope(scope["brand"], scope["crm_employee_ids"])
                     if warning or not channels:
                         raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED" if scope["crm_employee_ids"] else "OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE")
@@ -735,7 +790,8 @@ class SearchQueries(DirectQueries):
         metrics=Metrics(source);results=[]
         for scope in scopes:
             try:
-                if any(person not in metrics.employees for person in scope['crm_employee_ids']):raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND')
+                if scope['crm_employee_ids']:
+                    source.require_employees(scope['crm_employee_ids'], metrics.employees)
                 channels,warning=metrics.channel_scope(scope['brand'],scope['crm_employee_ids'])
                 if warning or not channels:raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED')
                 filters=self._analytics_channel_filter(metrics,channels)

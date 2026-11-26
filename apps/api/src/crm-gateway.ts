@@ -97,6 +97,7 @@ export const syncWarning = (detail: string) => {
   if (code === 'OPEN_PLATFORM_QUERY_INVALID_RESPONSE') return '开放平台查询结果缺少必需字段或格式不完整，请联系接口方核对。';
   if (code === 'OPEN_PLATFORM_QUERY_HISTORY_NOT_AVAILABLE') return '开放平台未覆盖请求的历史范围，请由平台补充历史查询能力。';
   if (code === 'OPEN_PLATFORM_QUERY_OPERATION_NOT_SUPPORTED' || code === 'OPEN_PLATFORM_HTTP_404' || code === 'OPEN_PLATFORM_HTTP_501') return '开放平台尚未提供当前查询能力，请联系接口方补充。';
+  if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_SCOPE_UNVERIFIED') return '本次未完成 CRM 员工授权核对，请单独刷新该团队的数据。';
   if (code === 'OPEN_PLATFORM_QUERY_OUTSIDE_SCOPE' || code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_NOT_FOUND') return '开放平台未授权当前员工范围，或该 CRM 员工不存在，请核对关联。';
   if (code === 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED') return 'CRM 员工 ID 尚未关联任何渠道，请在开放平台维护员工与渠道关联。';
   if (code === 'OPEN_PLATFORM_QUERY_DATA_NOT_READY' || code === 'OPEN_PLATFORM_QUERY_ITEM_UNAVAILABLE') return '开放平台当前范围的数据暂未就绪，请稍后重试。';

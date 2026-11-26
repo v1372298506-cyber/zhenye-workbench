@@ -152,6 +152,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory);
   const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown);
   const projects = useComparisonDetails('projects',scope,ids,active,revision,groupBy,validProjects);
+  const incompleteRows = filtered.filter(row => row.syncStatus === 'STALE' && row.warning).length;
   const historyRead = sortHistory ? allHistory : history;
   const breakdownRead = sortBreakdown ? allBreakdown : breakdown;
   const historyValues = historyRead.values;
@@ -233,6 +234,9 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     </div>
     <div className="comparison-caption">{startDate} 至 {endDate} · 历史价值截至 {cutoff} · 建档成交金额按建档与成交是否同一自然月拆分 · 「—」表示暂无数据{byTeam && ' · 历史价值按可计算成员取平均'}</div>
     {error && <Alert type="error" message={error} showIcon/>}
+    {incompleteRows > 0 && <Alert type="warning" showIcon
+      message={`${incompleteRows} ${byTeam ? '个团队' : '位成员'}的经营数据待确认`}
+      description="将鼠标移到对应行的「待确认」可查看原因。"/>}
     {sortByDetail && !detailsReady && <div className="comparison-caption" role="status">
       {sortDetails.error ? '排序所需数据尚未完整读取，暂按首次派单降序展示。' : '正在读取筛选范围内的数据，完成后更新排序。'}
     </div>}
