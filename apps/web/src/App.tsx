@@ -19,6 +19,7 @@ import {loadManagerView} from './features/manager/load-manager-view';
 import type {ManagerDashboardRecords} from './types';
 import { normalizeAccountUsername } from './account-username';
 import { ManagerYesterdayLeadCompletion } from './features/manager/ManagerYesterdayLeadCompletion';
+import { DispatchWarningsEntry, DispatchWarningsPage } from './features/manager/DispatchWarnings';
 import './features/manager/manager-priority-panels.css';
 import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
@@ -525,6 +526,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
+    {data.user?.departmentLead&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
     {Object.keys(data.liveErrors).length>0&&<Alert type="warning" message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>void data.refreshLive()}>重试</Button>}/>}
     <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)&&(item.value!=='HOME_LEARNING'||canViewFeature(data.user,'LEARNING'))).map(item=>item.value)}/></Suspense>
   </div>;
@@ -553,7 +555,9 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {loadingNotice}
       <div className="manager-priority-panels">
       <ManagerTodayChecklist date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
-      <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError} onRetry={()=>setYesterdayLeadCompletionRefresh((value)=>value+1)}/>
+      <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError}
+        onRetry={()=>setYesterdayLeadCompletionRefresh(value=>value+1)}
+        warningEntry={<DispatchWarningsEntry compact scopeKey={`${data.user!.id}:${data.user!.role}`} teamId={data.user!.teamId??undefined} department={data.user!.departmentLead}/>}/>
       </div>
       <Suspense fallback={<Skeleton active paragraph={{rows:4}}/>}><ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} records={managerRecords} error={managerDashboardError} onRetry={()=>void data.refreshLive()} allowFollowUps={canViewFeature(data.user,'FOLLOW_UPS')} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary} monthlyByMember={data.monthlyMembers??Object.fromEntries((effectivenessTeam?.members??[]).map(member=>[member.memberId,member.values]))} monthlyMonth={data.selectedMonth}/></Suspense>
       {managerBoardView!=='MEMBERS'&&<div className="section-title compact-section-title"><div><ManagerBoardTabs labels="full" value={managerBoardView} onChange={setManagerBoardView}/><Typography.Text type="secondary">{`${monthStart.format('YYYY年M月')} · 时间进度 ${timeProgress}%`}</Typography.Text></div>{managerBoardView==='TEAM'?<DatePicker picker="month" allowClear={false} value={monthStart} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>:null}</div>}
@@ -580,6 +584,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </div>
         <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
       </section>
+      {isAdminRole(data.user?.role)&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
       <Row gutter={[18, 18]}>
         {data.user!.role !== "OPERATOR" && (
           <Col xs={24} lg={16}>
@@ -1515,7 +1520,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {goalSection==='DAILY'&&<Card className="goal-list-card" title="每日派单目标">
         <div className="goal-support-content">
           <Typography.Title level={4}>每日派单目标</Typography.Title>
-          <Typography.Paragraph type="secondary">新人派单规则：前14天每天0人，第15—21天每天2人，第22天起每天4人。按当天首次派单客户去重统计，包含老客；手动目标可提高要求。</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">新人派单规则：前14天每天0人，第15—21天每天2人，第22天起每天3人。按当天首次派单客户去重统计，包含老客；手动目标可提高要求。</Typography.Paragraph>
           <Table rowKey="id" dataSource={data.dailyGoals.filter((goal)=>goal.metricCode==='first_dispatch_customers'&&goal.source!=='ONBOARDING')} pagination={false} locale={{emptyText:'暂无手动派单目标；新人派单要求已自动执行。'}} columns={[{title:'成员',dataIndex:'userId',render:(userId:string)=>data.members.find((member)=>member.id===userId)?.name??'成员'},{title:'团队',dataIndex:'userId',render:(userId:string)=>{const member=data.members.find((item)=>item.id===userId);return data.teams.find((team)=>team.id===member?.teamId)?.name??'未分组';}},{title:'生效日期',dataIndex:'date',render:(value:string)=>value==='LONG_TERM'?<Tag color="purple">长期每日</Tag>:dayjs(value).format('YYYY年M月D日')},{title:'派单客资目标',dataIndex:'target',render:(value:number)=>`${value.toLocaleString()} 人`},...(data.user?.role!=='OPERATOR'?[{title:'操作',width:100,render:(_:unknown,goal:DailyGoal)=><Button type="link" onClick={()=>openDailyGoalEdit(goal)}>修改</Button>}]:[])]}/>
         </div>
       </Card>}
@@ -2003,6 +2008,8 @@ export default function App() {
             <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
+            <Route path="/dispatch-warnings" element={data.user?.role!=='OPERATOR'||data.user.departmentLead?
+              <DispatchWarningsPage scopeKey={`${data.user!.id}:${data.user!.role}`}/>:<Navigate to="/" replace/>}/>
             <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"

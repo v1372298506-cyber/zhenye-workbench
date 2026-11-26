@@ -7,7 +7,7 @@ import {api} from '../../api';
 import type {User} from '../../types';
 import './notifications.css';
 
-export type NotificationItem={id:string;kind:'LEAVE_REQUEST'|'MANAGEMENT_FOLLOW_UP'|'FOLLOW_UP_SUBMISSION';createdAt:string;pending:boolean;title:string;detail:string;status:string;leaveRequestId?:string;memberName?:string;followUpId?:string;actionPath?:string};
+export type NotificationItem={id:string;kind:'LEAVE_REQUEST'|'MANAGEMENT_FOLLOW_UP'|'FOLLOW_UP_SUBMISSION'|'DISPATCH_WARNING';createdAt:string;pending:boolean;title:string;detail:string;status:string;leaveRequestId?:string;memberName?:string;followUpId?:string;actionPath?:string};
 type View='PENDING'|'ALL'|'DONE';
 type Read={controller:AbortController;promise:Promise<boolean>};
 const isAdmin=(role:User['role'])=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
@@ -58,8 +58,8 @@ export function NotificationCenter({user,onChanged}:{user:User;onChanged:()=>Pro
   };
   const pendingCount=items.filter(item=>item.pending).length,doneCount=items.length-pendingCount;
   const shown=items.filter(item=>view==='ALL'||(view==='PENDING'?item.pending:!item.pending));
-  const label=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'离职审批':item.kind==='FOLLOW_UP_SUBMISSION'?'跟进验收':'管理跟进';
-  const color=(item:NotificationItem)=>item.kind==='LEAVE_REQUEST'?'orange':item.status==='RED'?'red':item.kind==='FOLLOW_UP_SUBMISSION'?'blue':'purple';
+  const label=(item:NotificationItem)=>item.kind==='DISPATCH_WARNING'?'派单预警':item.kind==='LEAVE_REQUEST'?'离职审批':item.kind==='FOLLOW_UP_SUBMISSION'?'跟进验收':'管理跟进';
+  const color=(item:NotificationItem)=>item.kind==='DISPATCH_WARNING'?'gold':item.kind==='LEAVE_REQUEST'?'orange':item.status==='RED'?'red':item.kind==='FOLLOW_UP_SUBMISSION'?'blue':'purple';
   const emptyDescription=!items.length?'暂无通知':view==='PENDING'?'当前没有待处理通知':view==='DONE'?'当前没有已完成通知':'暂无通知';
   return <>
     <Badge dot={pendingCount>0} offset={[-2,4]}><Button type="text" className="notification-entry" aria-label="打开通知中心" title={pendingCount?`有 ${pendingCount} 条待处理通知`:'通知中心'} icon={<MailOutlined/>} onClick={()=>{setOpen(true);void load();}}/></Badge>
@@ -73,7 +73,7 @@ export function NotificationCenter({user,onChanged}:{user:User;onChanged:()=>Pro
           <div className="notification-card-heading"><Tag color={color(item)}>{label(item)}</Tag><Tag color={item.status==='RED'?'red':item.pending?'orange':'green'}>{item.status==='RED'?'已逾期':item.pending?'待处理':'已完成'}</Tag></div>
           <b className="notification-title">{item.title}</b><Typography.Paragraph className="notification-detail">{item.detail}</Typography.Paragraph>
           <div className="notification-card-footer"><Typography.Text type="secondary">{dayjs(item.createdAt).format('M月D日 HH:mm')}</Typography.Text>
-            {item.kind==='LEAVE_REQUEST'&&isAdmin(user.role)&&item.pending?<Flex gap={8}><Button size="small" disabled={!!processingId&&processingId!==item.id} loading={processingId===item.id} onClick={()=>void review(item,'REJECT')}>驳回</Button><Button size="small" type="primary" danger disabled={!!processingId&&processingId!==item.id} loading={processingId===item.id} onClick={()=>void review(item,'APPROVE')}>批准离职</Button></Flex>:item.actionPath&&<Button size="small" type={item.pending?'primary':'default'} onClick={()=>{close();nav(item.actionPath!);}}>查看并执行</Button>}
+            {item.kind==='LEAVE_REQUEST'&&isAdmin(user.role)&&item.pending?<Flex gap={8}><Button size="small" disabled={!!processingId&&processingId!==item.id} loading={processingId===item.id} onClick={()=>void review(item,'REJECT')}>驳回</Button><Button size="small" type="primary" danger disabled={!!processingId&&processingId!==item.id} loading={processingId===item.id} onClick={()=>void review(item,'APPROVE')}>批准离职</Button></Flex>:item.actionPath&&<Button size="small" type={item.pending?'primary':'default'} onClick={()=>{close();nav(item.actionPath!);}}>{item.kind==='DISPATCH_WARNING'?'查看人员':'查看并执行'}</Button>}
           </div>
         </Card>)}</div>:loaded&&!error?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyDescription}>{items.length>0&&view!=='ALL'?<Button size="small" onClick={()=>setView('ALL')}>查看全部通知</Button>:<Typography.Text type="secondary">新的管理跟进和审批事项会显示在这里。</Typography.Text>}</Empty>:!loading&&!error?<Typography.Paragraph type="secondary">正在准备通知。</Typography.Paragraph>:null}
       </Spin>

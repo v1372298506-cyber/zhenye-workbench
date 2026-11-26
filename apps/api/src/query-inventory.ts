@@ -12,7 +12,7 @@ export const GET_QUERY_ROUTES=[
   'metrics/personal-benchmarks','metrics/data-center','metrics/member-comparison','metrics/weekly-report','metrics/weekly-report/projects',
   'metrics/deep-dive','metrics/acquisition-direction','metrics/effectiveness','metrics/recent-deals','metrics/today',
   'metrics/team-ranking','metrics/manager-dashboard/records','metrics/manager-dashboard/benchmark',
-  'metrics/manager-dashboard','metrics/yesterday-lead-completion','metrics/admin-yesterday-briefing',
+  'metrics/manager-dashboard','metrics/yesterday-lead-completion','metrics/admin-yesterday-briefing','metrics/dispatch-warnings',
   'metrics/team-overview','metrics/team-performance','metrics/intervention-effects',
 ] as const;
 // Separate explicit write/assessment entrypoints; never remove their CRM read latency from reports.

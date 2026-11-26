@@ -33,6 +33,8 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/manager-dashboard/benchmark':body=>record(body)&&record(body.benchmark)&&typeof body.syncStatus==='string',
  '/metrics/manager-dashboard':body=>record(body)&&Array.isArray(body.rows)&&body.rows.every((row:any)=>row.onLeave||row.crmReadable===true),
  '/metrics/yesterday-lead-completion':body=>record(body)&&Array.isArray(body.rows)&&record(body.summary)&&body.summary.unavailable===0,
+ '/metrics/dispatch-warnings':body=>record(body)&&typeof body.date==='string'&&typeof body.startDate==='string'
+   &&Array.isArray(body.rows)&&Array.isArray(body.teams)&&body.pendingMembers===0&&body.pendingTeams===0,
  '/metrics/admin-yesterday-briefing':body=>record(body)&&typeof body.syncStatus==='string',
  '/metrics/team-overview':body=>record(body)&&array(body.rows,row=>fields(row,['totalCustomers','validLeads','dispatchCustomers','dealCustomers','gmv'])),
  '/metrics/team-performance':body=>record(body)&&Array.isArray(body.trend)&&body.trend.length===6&&array(body.trend,row=>fields(row,['validLeads','dispatchCustomers','dealCustomers','gmv'])),

@@ -17,6 +17,7 @@ const fixtures:Record<string,unknown>={
  'today':{personal:summary,team:summary},'team-ranking':{rows:[{syncStatus:'SUCCESS',totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
  'manager-dashboard/records':{rows:[]},'manager-dashboard/benchmark':{syncStatus:'SUCCESS',benchmark:{}},'manager-dashboard':{rows:[{crmReadable:true}]},
  'yesterday-lead-completion':{syncStatus:'SUCCESS',rows:[],summary:{unavailable:0}},'admin-yesterday-briefing':{syncStatus:'SUCCESS'},
+ 'dispatch-warnings':{date:'2026-11-25',startDate:'2026-11-19',rows:[],teams:[],pendingMembers:0,pendingTeams:0},
  'team-overview':{rows:[{totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
  'team-performance':{syncStatus:'SUCCESS',trend:Array.from({length:6},()=>({validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}))},
  'intervention-effects':[{current:0,change:-1}],
@@ -35,6 +36,7 @@ describe('all metric response completeness contracts',()=>{
   expect(queryDataStatus({syncStatus:'UNAVAILABLE',deals:[]},true,'/metrics/recent-deals')).toBe('partial');
   expect(queryDataStatus({members:[{status:'UNBOUND',current:null}]},true,'/metrics/sales-board')).toBe('partial');
   expect(queryDataStatus({rows:[{syncStatus:'SUCCESS',values:{total_customers:0}}]},true,'/metrics/member-progress')).toBe('partial');
+  expect(queryDataStatus({...fixtures['dispatch-warnings'] as object,pendingMembers:1},true,'/metrics/dispatch-warnings')).toBe('partial');
   expect(factsReady([{...summary,source:'CRM_GATEWAY',month:'x',syncedAt:''} as any],['gmv'])).toBe(true);
   expect(factsReady([{...summary,syncStatus:'STALE'} as any],['gmv'])).toBe(false);
   expect(factsReady([{...summary,values:{}} as any],['gmv'])).toBe(false);

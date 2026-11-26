@@ -345,6 +345,17 @@ model ManagementInspectionRun {
   completedAt DateTime?
 }
 
+model DispatchWarningDay {
+  sourceDate   String
+  teamId       String
+  rows         Json
+  pendingCount Int
+  retryable    Boolean
+  checkedAt    DateTime
+
+  @@id([sourceDate, teamId])
+}
+
 model EvidenceFile {
   id           String   @id
   ownerId      String

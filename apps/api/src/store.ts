@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { recordQueryStage } from './request-timing';
+import type { DispatchWarningDay } from './dispatch-warnings';
 import type { Role } from './data';
 import { apps as seedApps, battleSteps as seedBattleSteps, brandGoals as seedBrandGoals, dailyGoals as seedDailyGoals, goals as seedGoals, learningModules as seedLearningModules, learningProgress as seedLearningProgress, members as seedMembers, metrics as seedMetrics, tasks as seedTasks, teams as seedTeams } from './data';
 
@@ -242,6 +243,19 @@ export class WorkbenchStore {
   async updateManagementFollowUp(id:string,input:{status?:string;submissionStatus?:string|null;submittedAt?:Date|null;submissionNote?:string|null;submissionEvidenceUrl?:string|null;reviewedAt?:Date|null;reviewNote?:string|null;redAt?:Date|null;resolvedAt?:Date|null;targetValue?:number;dueAt?:Date;note?:string;evidenceUrl?:string|null}){return this.prisma.managementFollowUp.update({where:{id},data:input});}
   async upsertManagementAlertEvent(input:{id:string;teamId:string;memberId:string;dimension:string;sourceDate:string;level:string;managerId?:string|null;alertStateId:string;followUpId?:string|null;detectedAt?:Date;handledAt?:Date|null;redAt?:Date|null;resolvedAt?:Date|null}){return this.prisma.managementAlertEvent.upsert({where:{memberId_dimension_sourceDate:{memberId:input.memberId,dimension:input.dimension,sourceDate:input.sourceDate}},create:input,update:{level:input.level,alertStateId:input.alertStateId,followUpId:input.followUpId,handledAt:input.handledAt,redAt:input.redAt,resolvedAt:input.resolvedAt}});}
   async managementAlertEvents(input:{startDate?:string;endDate?:string;teamId?:string;managerId?:string}){return this.prisma.managementAlertEvent.findMany({where:{sourceDate:{gte:input.startDate,lte:input.endDate},teamId:input.teamId,managerId:input.managerId},orderBy:{detectedAt:'desc'}});}
+  async dispatchWarningDays(sourceDate:string,teamIds:string[]):Promise<DispatchWarningDay[]>{
+    if(!teamIds.length)return [];
+    const days=await this.prisma.dispatchWarningDay.findMany({where:{sourceDate,teamId:{in:teamIds}}});
+    return days.map(day=>({...day,rows:day.rows as DispatchWarningDay['rows']}));
+  }
+  async saveDispatchWarningDays(days:DispatchWarningDay[]){
+    if(!days.length)return;
+    await this.prisma.$transaction(days.map(day=>this.prisma.dispatchWarningDay.upsert({
+      where:{sourceDate_teamId:{sourceDate:day.sourceDate,teamId:day.teamId}},
+      create:day,
+      update:{rows:day.rows,pendingCount:day.pendingCount,retryable:day.retryable,checkedAt:day.checkedAt},
+    })));
+  }
   async inspectionRun(sourceDate:string){return this.prisma.managementInspectionRun.findUnique({where:{sourceDate}});}
   async startInspection(sourceDate:string){return this.prisma.managementInspectionRun.upsert({where:{sourceDate},create:{id:`inspection-${sourceDate}`,sourceDate,status:'RUNNING'},update:{status:'RUNNING',error:null,startedAt:new Date(),completedAt:null}});}
   async finishInspection(sourceDate:string,status:string,teamCount:number,error?:string){return this.prisma.managementInspectionRun.update({where:{sourceDate},data:{status,teamCount,error:error??null,completedAt:new Date()}});}

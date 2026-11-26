@@ -36,7 +36,7 @@ export function onboardingDispatchTarget(joinedAt:string,date:string):Onboarding
   const dayNumber=calendarDay(joinedAt)?onboardingLeadTarget(joinedAt,date).dayNumber:22;
   if(dayNumber<=14)return {dayNumber,target:0,stage:'FIRST_WEEK',label:'入职前两周适应期'};
   if(dayNumber<=21)return {dayNumber,target:2,stage:'SECOND_WEEK',label:'入职第三周'};
-  return {dayNumber,target:4,stage:'STEADY',label:'第四周起派单要求'};
+  return {dayNumber,target:3,stage:'STEADY',label:'第四周起派单要求'};
 }
 export function dailyDispatchGoal<T extends {userId:string;date:string;metricCode?:string}>(goals:T[],userId:string,date:string):T|undefined {
   const eligible=goals.filter(goal=>goal.metricCode==='first_dispatch_customers'&&goal.userId===userId);
