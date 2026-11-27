@@ -45,3 +45,28 @@ it('keeps former members in the denominator and calculates by employment rather 
   expect(stats()).toContain('在职 / 总人数1 / 3');
   expect(stats()).toContain('留存率33.33%');
 });
+
+it('shows the selected group retention on the members tab alongside the department total',async()=>{
+  const secondTeam:Team={...team,id:'b',name:'乙组'};
+  const teams=[team,secondTeam];
+  const members=[
+    member('在职组员','IN_SERVICE',true),
+    member('离职组员','LEFT',false),
+    {...member('其他组员','IN_SERVICE',true),teamId:secondTeam.id},
+  ];
+  const selectTeam=async(memberTeamId?:string)=>act(async()=>root.render(
+    <TeamDirectory choices={departmentChoices(teams,[],false)} departmentId={ALL_TEAMS}
+      teams={teams} members={members} month="2026-10" tab="MEMBERS" showBrands={false}
+      {...adminActions} memberTeamId={memberTeamId} membersPanel={<div>成员名录</div>}/>,
+  ));
+  const groupSummary=()=>host.querySelector('.team-directory-group-summary');
+
+  await selectTeam(team.id);
+  expect(groupSummary()?.getAttribute('aria-label')).toBe('甲组留存概况');
+  expect(groupSummary()?.textContent).toContain('在职 / 总人数1 / 2留存率50%');
+  expect(host.querySelector('.team-directory-heading .team-directory-summary')?.textContent).toContain('留存率66.67%');
+  await selectTeam(secondTeam.id);
+  expect(groupSummary()?.textContent).toContain('乙组在职 / 总人数1 / 1留存率100%');
+  await selectTeam();
+  expect(groupSummary()).toBeNull();
+});

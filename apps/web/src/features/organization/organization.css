@@ -279,6 +279,28 @@
   line-height: 1.15;
 }
 
+.team-directory-group-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--directory-line);
+  border-radius: 9px;
+  background: var(--directory-tint);
+  color: var(--directory-ink);
+}
+
+.team-directory-group-summary > strong {
+  overflow-wrap: anywhere;
+}
+
+.team-directory-group-summary dd {
+  font-size: 18px;
+}
+
 .team-directory-department-edit.ant-btn {
   color: var(--directory-ink);
   border-color: #e5dff0;

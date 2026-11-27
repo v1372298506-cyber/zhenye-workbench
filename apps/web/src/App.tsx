@@ -1156,6 +1156,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         onEditDepartment={canEditOrganization&&selectedDepartment?()=>setOrganizationEdit({kind:'DEPARTMENT',department:selectedDepartment}):undefined}
         onEditTeam={canEditOrganization&&departments?team=>setOrganizationEdit({kind:'TEAM',team}):undefined}
         onDeleteTeam={canEditOrganization?setDeletingTeam:undefined} onViewMembers={viewTeamMembers}
+        memberTeamId={selectedMemberTeam===ALL_TEAMS?undefined:selectedMemberTeam}
         membersPanel={<div className="team-member-directory">
           <div className="team-directory-member-controls">
             <Input aria-label="搜索成员" allowClear prefix={<SearchOutlined/>} value={memberQuery}
