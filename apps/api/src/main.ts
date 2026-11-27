@@ -32,7 +32,7 @@ import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
 import { acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
-import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope,
+import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, isDispatchWarningMember,
   type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from './dispatch-warnings';
 import { newcomerStatus, onboardingDispatchTarget, dailyDispatchGoal } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
@@ -1813,7 +1813,7 @@ export class ApiController {
         const targetTeams=due.filter(team=>(team.brand??'ZHENYAN')===brand);
         if(!targetTeams.length)continue;
         const teamIds=new Set(targetTeams.map(team=>team.id));
-        const members=store.members.filter(member=>member.role==='OPERATOR'&&member.employmentStatus!=='LEFT'
+        const members=store.members.filter(member=>isDispatchWarningMember(member)
           &&member.teamId&&teamIds.has(member.teamId)&&memberInPeriod(member,sourceDate,sourceDate));
         const {rows}=await this.readDispatchCompletion(members,sourceDate,true);
         const checkedAt=new Date();
@@ -1839,7 +1839,7 @@ export class ApiController {
   private async visibleDispatchWarnings(teams:StoredTeam[],sourceDate:string) {
     const days=await store.dispatchWarningDays(sourceDate,teams.map(team=>team.id));
     const teamMap=new Map(teams.map(team=>[team.id,team]));
-    const members=new Map(store.members.filter(member=>member.role==='OPERATOR'&&member.employmentStatus!=='LEFT')
+    const members=new Map(store.members.filter(isDispatchWarningMember)
       .map(member=>[member.id,member]));
     const rows=days.flatMap(day=>day.rows.flatMap(row=>{
       const team=teamMap.get(day.teamId),member=members.get(row.memberId);

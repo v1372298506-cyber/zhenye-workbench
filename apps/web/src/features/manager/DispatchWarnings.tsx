@@ -25,6 +25,13 @@ const useDispatchWarnings=(scopeKey:string,teamId?:string)=>{
       .catch(()=>{if(!controller.signal.aborted)setLoaded({key,failed:true});});
     return()=>controller.abort();
   },[key,teamId]);
+  useEffect(()=>{
+    const onVisibilityChange=()=>{
+      if(document.visibilityState==='visible')setRefresh(value=>value+1);
+    };
+    document.addEventListener('visibilitychange',onVisibilityChange);
+    return()=>document.removeEventListener('visibilitychange',onVisibilityChange);
+  },[]);
   const view=loaded?.key===key?loaded:undefined;
   return {data:view?.data,failed:view?.failed,loading:!view,reload:()=>setRefresh(value=>value+1)};
 };

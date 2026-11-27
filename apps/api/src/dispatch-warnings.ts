@@ -27,6 +27,11 @@ export const dispatchWarningsFor=(row:DispatchWarningRow):DispatchWarningKind[]=
   ...(row.sevenDayCount!==null&&row.sevenDayCount<=7?['LOW_7' as const]:[]),
 ];
 
+export function isDispatchWarningMember(member:StoredMember){
+  return member.role==='OPERATOR'&&
+    (member.employmentStatus==='IN_SERVICE'||(member.employmentStatus==null&&member.active&&!member.leftAt));
+}
+
 export function dispatchWarningScope(actor:StoredMember,teams:StoredTeam[],departments:StoredDepartment[]){
   const visible=actor.role==='OPERATOR'?[]:visibleTeamsFor(actor,teams);
   if(actor.role!=='MANAGER'&&actor.role!=='OPERATOR')return visible;

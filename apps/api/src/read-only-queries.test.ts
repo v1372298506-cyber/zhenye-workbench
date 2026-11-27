@@ -236,6 +236,26 @@ describe('dispatch warning reports and inbox',()=>{
    .toEqual(Array.from({length:25},(_,index)=>index).filter(index=>dispatch.get(String(500+index))===6).map(index=>'extra-'+index).sort());
  });
 
+ it('omits former members from existing warning snapshots and inbox counts',async()=>{
+  const {api,read}=prepare();
+  await api.refreshDispatchWarnings();
+  const previouslyVisible=(await api.dispatchWarnings('manager') as any).rows;
+  expect(previouslyVisible.map((row:any)=>row.memberId)).toEqual(expect.arrayContaining(['operator','two-days','edge-seven']));
+  const getMember=(id:string)=>state.store.members.find((member:any)=>member.id===id);
+  Object.assign(getMember('operator'),{employmentStatus:'LEFT',active:false,leftAt:'2026-10-27T00:00:00+08:00'});
+  Object.assign(getMember('two-days'),{employmentStatus:undefined,active:false});
+  getMember('edge-seven').active=false;
+  read.mockClear();
+
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report.rows.map((row:any)=>row.memberId)).toEqual(['edge-seven']);
+  const notices=(await api.notifications('manager')).items.filter(item=>item.kind==='DISPATCH_WARNING');
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toMatchObject({actionPath:'/dispatch-warnings?teamId=team&kind=LOW_7'});
+  expect(notices[0].detail).toContain('1 人');
+  expect(read).not.toHaveBeenCalled();
+ });
+
  it('restricts lists by assignment and only pushes inbox notices to managers and same-brand admins',async()=>{
   const {api,read}=prepare();
   await api.refreshDispatchWarnings();
