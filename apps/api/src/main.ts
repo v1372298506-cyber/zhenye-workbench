@@ -456,8 +456,12 @@ export class ApiController {
   }
   @Get('learning-library/resources') async libraryResourceList(@Headers('x-demo-user') id:string|undefined,@Query() query:any) {
     const actor=currentUser(id),me=libraryActorOf(actor);
+    const requestedCategories=new Set(Array.isArray(query?.category)?query.category:query?.category?[query.category]:[]);
+    const categories=resourceCategories.filter(item=>requestedCategories.has(item.code)).map(item=>item.code);
+    if(categories.length!==requestedCategories.size)return {items:[],total:0};
+    const visible=readableResourceFilter(me,store.teams);
     const [rows,favorites]=await Promise.all([
-      store.libraryResources(readableResourceFilter(me,store.teams) as any,{orderBy:{updatedAt:'desc'},take:300}),
+      store.libraryResources({...visible,...(categories.length?{category:{in:categories}}:{})},{orderBy:{updatedAt:'desc'},take:300}),
       store.libraryFavorites(actor.id)]);
     const revisions=await store.libraryRevisionsByIds(rows.map((row)=>row.publishedRevisionId).filter((value):value is string=>!!value));
     const revisionById=new Map(revisions.map((revision)=>[revision.id,revision]));
@@ -470,7 +474,7 @@ export class ApiController {
       collectionOrder=new Map((await store.libraryCollectionItems(collectionId)).map((item)=>[item.resourceId,item.position]));
     }
     const shaped=rows.filter((row)=>!collectionId||collectionOrder.has(row.id)).map((row)=>librarySummary(row,revisionById.get(row.publishedRevisionId??'')??null,favoriteIds.has(row.id)));
-    const filtered=filterResources(shaped as any,{query:query?.q,category:query?.category||null,form:query?.form||null,brandScope:query?.scope||null});
+    const filtered=filterResources(shaped as any,{query:query?.q,form:query?.form||null,brandScope:query?.scope||null});
     const items=collectionId?[...filtered].sort((left:any,right:any)=>(collectionOrder.get(left.id)??0)-(collectionOrder.get(right.id)??0)):sortByPublishedDesc(filtered as any);
     return {items,total:items.length};
   }

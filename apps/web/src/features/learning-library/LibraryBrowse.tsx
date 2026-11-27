@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Card, Empty, Input, Select, Space, Tag, Typography } from 'antd';
-import { CloseCircleOutlined, ReloadOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
+import { AuditOutlined, CloseCircleOutlined, ReloadOutlined, RiseOutlined, SearchOutlined, StarFilled, UserAddOutlined } from '@ant-design/icons';
 import { api } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource, LibraryResourceDetail } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { categoryLabels, formLabels, formatDateLabel, libraryErrorText, scopeColors, scopeLabelForViewer, signedUrl, statusColors, statusLabels, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateLabel, libraryErrorText, libraryModules, scopeColors, scopeLabelForViewer, signedUrl, statusColors, statusLabels, type LibraryModuleId, type LibraryWorkspaceData } from './library-shared';
 import { LibraryCollections } from './LibraryCollections';
 import './learning-library.css';
 
 const PAGE_SIZE = 24;
+const moduleIcons = { acquisition:UserAddOutlined, 'dispatch-quality':AuditOutlined, conversion:RiseOutlined };
 
 /** 分类默认封面：没有封面时用克制的分类色块，不依赖上传者的美工能力。 */
 const categoryTints: Record<LibraryCategory, string> = {
@@ -134,6 +135,7 @@ const filterCount = (filters: FilterState) => [filters.query.trim(), filters.cat
 
 export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: LibraryWorkspaceData; options: LibraryOptions; refreshToken: number; onOpen: (id: string) => void }) {
   const [filters, setFilters] = useState<FilterState>({ query: '', onlyFavorites: false });
+  const [moduleId, setModuleId] = useState<LibraryModuleId>(libraryModules[0].id);
   const [collectionId, setCollectionId] = useState<string>();
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -143,6 +145,9 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const [error, setError] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [reloadToken, setReloadToken] = useState(0);
+  const module = libraryModules.find(item=>item.id===moduleId)??libraryModules[0];
+  const moduleCategories:readonly LibraryCategory[] = module.categories;
+  const categories = collectionId ? options.categories : options.categories.filter(item=>moduleCategories.includes(item.code));
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(filters.query), 350);
@@ -153,12 +158,14 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
     const params = new URLSearchParams();
     if (debouncedQuery.trim()) params.set('q', debouncedQuery.trim());
     if (filters.category) params.set('category', filters.category);
+    else if (!collectionId) moduleCategories.forEach(category=>params.append('category',category));
     if (filters.form) params.set('form', filters.form);
     if (filters.scope) params.set('scope', filters.scope);
     if (collectionId) params.set('collectionId', collectionId);
     const suffix = params.toString();
     let cancelled = false;
     setLoading(true);
+    setItems([]);
     setError('');
     api<LibraryListResult>(`/learning-library/resources${suffix ? `?${suffix}` : ''}`)
       .then((result) => {
@@ -170,7 +177,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
       .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '资料列表暂时无法读取，请稍后重试。')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [collectionId, debouncedQuery, filters.category, filters.form, filters.scope, reloadToken, refreshToken]);
+  }, [collectionId, debouncedQuery, filters.category, filters.form, filters.scope, moduleCategories, reloadToken, refreshToken]);
 
   const shown = useMemo(() => {
     const list = filters.onlyFavorites ? items.filter((item) => item.favorited) : items;
@@ -180,8 +187,21 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const available = filters.onlyFavorites ? items.filter((item) => item.favorited).length : total;
   const active = filterCount(filters) + (collectionId ? 1 : 0);
   const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); setCollectionId(undefined); };
+  const selectCollection = (id?:string) => {
+    setFilters(current=>({ ...current,category:undefined }));
+    setCollectionId(id);
+  };
 
   return <div className="library-browse">
+    <nav className="library-module-nav" aria-label="学习库业务模块">
+      {libraryModules.map(item=>{
+        const Icon=moduleIcons[item.id];
+        return <button key={item.id} type="button" aria-pressed={!collectionId&&moduleId===item.id}
+          onClick={()=>{setModuleId(item.id);selectCollection();}}>
+          <Icon aria-hidden="true"/><span>{item.label}</span>
+        </button>;
+      })}
+    </nav>
     <Card className="panel library-toolbar">
       <div className="library-toolbar-row">
         <Input
@@ -194,14 +214,14 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
           onChange={(event) => setFilters((current) => ({ ...current, query: event.target.value }))}
         />
         <Space wrap>
-          <Select
+          {categories.length>1&&<Select
             allowClear
-            placeholder="业务分类"
+            placeholder="细分分类"
             style={{ width: 190 }}
             value={filters.category}
-            options={options.categories.map((item) => ({ value: item.code, label: item.label }))}
+            options={categories.map((item) => ({ value: item.code, label: item.label }))}
             onChange={(value?: LibraryCategory) => setFilters((current) => ({ ...current, category: value }))}
-          />
+          />}
           <Select
             allowClear
             placeholder="内容形式"
@@ -223,7 +243,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
             icon={<StarFilled />}
             onClick={() => setFilters((current) => ({ ...current, onlyFavorites: !current.onlyFavorites }))}
           >只看收藏</Button>
-          {collectionId && <Button onClick={() => setCollectionId(undefined)}>退出合集</Button>}
+          {collectionId && <Button onClick={() => selectCollection()}>退出合集</Button>}
           <Button icon={<ReloadOutlined />} onClick={() => setReloadToken((value) => value + 1)}>刷新</Button>
         </Space>
       </div>
@@ -242,7 +262,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
       options={options}
       refreshToken={refreshToken + reloadToken}
       activeId={collectionId}
-      onSelect={setCollectionId}
+      onSelect={selectCollection}
       onChanged={() => setReloadToken((value) => value + 1)}
     />
     </div>
@@ -256,8 +276,8 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={<div className="library-empty-copy">
-                <b>{filters.onlyFavorites ? '收藏夹里还没有资料' : '没有符合条件的资料'}</b>
-                <small>{active > 0 ? '试着减少筛选条件，或换一个关键词。' : '学习库还没有已发布的资料，可以先去「我的投稿」投一篇。'}</small>
+                <b>{filters.onlyFavorites ? '当前范围暂无收藏资料' : active > 0 ? '没有符合条件的资料' : `${module.label}暂无已发布的资料`}</b>
+                {active > 0 && <small>试着减少筛选条件，或换一个关键词。</small>}
               </div>}
             />
             {active > 0 && <Button type="primary" onClick={clearFilters}>清除筛选</Button>}

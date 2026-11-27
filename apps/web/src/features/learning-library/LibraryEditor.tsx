@@ -5,7 +5,7 @@ import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
 import { LibraryBodyView, LibraryMediaGallery, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, libraryModules, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -457,11 +457,16 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
             <div className="library-editor-create-row">
               <Typography.Text>业务分类</Typography.Text>
               <Select
-                placeholder="选择四类业务分类之一"
+                placeholder="按业务模块选择分类"
                 style={{ width: '100%' }}
                 value={category}
                 onChange={setCategory}
-                options={options.categories.map((item) => ({ value: item.code, label: item.label }))}
+                options={libraryModules.map(module=>({
+                  label:module.label,
+                  options:options.categories
+                    .filter(item=>(module.categories as readonly LibraryCategory[]).includes(item.code))
+                    .map(item=>({ value:item.code,label:item.label })),
+                }))}
               />
             </div>
             <div className="library-editor-create-row">

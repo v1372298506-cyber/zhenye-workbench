@@ -14,6 +14,20 @@ beforeEach(()=>{
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 const controller=()=>{const value=new ApiController();(value as any).crm={facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])};return value;};
 describe('production GET write separation',()=>{
+ it('filters learning library modules before limiting results and keeps the brand restriction',async()=>{
+  Object.assign(state.store,{libraryResources:vi.fn(async()=>[]),
+   libraryFavorites:vi.fn(async()=>[]),libraryRevisionsByIds:vi.fn(async()=>[])});
+  const api=controller();
+  expect(await api.libraryResourceList('operator',{category:['PRIVATE_MESSAGE','CONTENT_SHARING']})).toEqual({items:[],total:0});
+  expect(state.store.libraryResources).toHaveBeenCalledWith(expect.objectContaining({
+   brandScope:{in:['ZHENYAN','SHARED']},
+   category:{in:['PRIVATE_MESSAGE','CONTENT_SHARING']},
+  }),expect.objectContaining({take:300}));
+  expect(await api.libraryResourceList('operator',{category:'CONSULTATION_FEEDBACK'})).toEqual({items:[],total:0});
+  expect(state.store.libraryResources).toHaveBeenLastCalledWith(expect.objectContaining({
+   category:{in:['CONSULTATION_FEEDBACK']},
+  }),expect.anything());
+ });
  it('restores a legacy account preview without inserting accounts or exposing evidence fields',async()=>{
   state.store.operatingAccounts.mockResolvedValue([]);const result=await controller().listOperatingAccounts('operator') as any[];
   expect(result).toEqual([{userId:'operator',account:'fixture',profileUrl:undefined,platform:'抖音',status:'NORMAL',privateMessages:0,contentCount:null}]);expect(state.store.saveOperatingAccounts).not.toHaveBeenCalled();expect(state.store.save).not.toHaveBeenCalled();
