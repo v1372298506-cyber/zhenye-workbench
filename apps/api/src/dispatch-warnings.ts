@@ -9,6 +9,7 @@ export type DispatchWarningRow={
   target:number;
   sevenDayCount:number|null;
   belowTarget:boolean;
+  pending?:boolean;
 };
 export type DispatchWarningKind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 export type DispatchWarningDay={

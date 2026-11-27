@@ -270,11 +270,33 @@ describe('dispatch warning reports and inbox',()=>{
   expect(read).not.toHaveBeenCalled();
  });
 
- it('restricts lists by assignment and only pushes inbox notices to managers and same-brand admins',async()=>{
+ it('shows an operator only their own rows, pending state and inbox notices',async()=>{
+  const {api,read}=prepare();
+  const before=await api.dispatchWarnings('operator');
+  expect(before).toMatchObject({rows:[],teams:[],pendingMembers:1,pendingTeams:0});
+  await api.refreshDispatchWarnings();
+  read.mockClear();
+  const personal=await api.dispatchWarnings('operator') as any;
+  expect(personal).toMatchObject({teams:[],pendingMembers:0,pendingTeams:0});
+  expect(personal.rows.map((row:any)=>row.memberId)).toEqual(['operator']);
+  expect(await api.dispatchWarnings('operator','team')).toEqual(personal);
+  expect(await api.dispatchWarnings('operator','team-2')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('operator','outside')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('pending')).toMatchObject({rows:[],teams:[],pendingMembers:1,pendingTeams:0});
+  const notices=async (id:string)=>(await api.notifications(id)).items.filter(item=>item.kind==='DISPATCH_WARNING');
+  expect((await notices('operator')).map(item=>item.actionPath).sort()).toEqual([
+   '/dispatch-warnings?kind=LOW_7','/dispatch-warnings?kind=MISSED_3',
+  ]);
+  expect((await notices('edge-seven')).map(item=>item.actionPath)).toEqual(['/dispatch-warnings?kind=LOW_7']);
+  expect(await notices('under-seven')).toEqual([]);
+  expect(await notices('pending')).toEqual([]);
+  expect(read).not.toHaveBeenCalled();
+ });
+
+ it('restricts management lists by assignment and retains scoped manager notices',async()=>{
   const {api,read}=prepare();
   await api.refreshDispatchWarnings();
   const count=read.mock.calls.length;
-  expect(await api.dispatchWarnings('operator')).toEqual({error:'FORBIDDEN'});
   expect(await api.dispatchWarnings('head','outside')).toEqual({error:'OUTSIDE_SCOPE'});
   expect(await api.dispatchWarnings('manager','team-2')).toEqual({error:'OUTSIDE_SCOPE'});
   expect(await api.dispatchWarnings('brand-admin','outside')).toEqual({error:'OUTSIDE_SCOPE'});

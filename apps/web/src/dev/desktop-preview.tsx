@@ -142,19 +142,20 @@ export function installDesktopPreview(){
     else if(path==='/management-alert-rules')payload=[];
     else if(path==='/management-follow-ups/manager-ranking')payload={rows:[]};
     else if(path==='/metrics/dispatch-warnings'){
-      const accessible=role==='OPERATOR'?[]:allowedTeams;
+      const personal=role==='OPERATOR'&&!user.departmentLead;
+      const accessible=allowedTeams;
       const selected=accessible.filter(team=>!q.has('teamId')||team.id===q.get('teamId'));
       const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
         .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
           kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
           yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index})));
-      payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:accessible,
-        rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?2:0,pendingTeams:0};
+      payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
+        rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
     }
-    else if(path==='/notifications')payload={items:[...(['MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length?[{
+    else if(path==='/notifications')payload={items:[...(['OPERATOR','MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length?[{
       id:'demo-dispatch-warning',kind:'DISPATCH_WARNING',createdAt:now,pending:true,title:'近 7 天首次派单不超过 7 人',
-      detail:`${allowedTeams[0].name}有 2 人符合提醒条件`,status:'PENDING',
-      actionPath:`/dispatch-warnings?${new URLSearchParams({teamId:allowedTeams[0].id,kind:'LOW_7'})}`,
+      detail:role==='OPERATOR'?'你近 7 天首次派单 7 人。':`${allowedTeams[0].name}有 2 人符合提醒条件`,status:'PENDING',
+      actionPath:`/dispatch-warnings?${new URLSearchParams(role==='OPERATOR'?{kind:'LOW_7'}:{teamId:allowedTeams[0].id,kind:'LOW_7'})}`,
     }]:[]),{id:'demo-notification-1',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:true,title:'成员跟进需要处理',detail:'示例成员的账号改善目标即将到期，请查看约定动作。',status:'YELLOW',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'},{id:'demo-notification-2',kind:'FOLLOW_UP_SUBMISSION',createdAt:now,pending:true,title:'执行结果待验收',detail:'成员已提交行动结果，请查看任务。',status:'YELLOW',actionPath:'/tasks'},{id:'demo-notification-3',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:false,title:'一项管理跟进已闭环',detail:'成员达到约定目标，跟进已完成。',status:'GREEN',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'}]};
     else if(path==='/metrics/member-comparison'&&q.get('section')==='cities'){
       const byTeam=q.get('groupBy')==='team';

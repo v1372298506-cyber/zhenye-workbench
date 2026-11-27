@@ -1842,7 +1842,8 @@ export class ApiController {
           const warnings=teamRows.map((row):DispatchWarningRow=>({
             memberId:row.memberId,missedDays:row.consecutiveMissedDays,yesterday:row.firstDispatchCustomers,
             target:row.target,sevenDayCount:row.sevenDayCount,belowTarget:row.status==='BELOW_TARGET',
-          })).filter(row=>dispatchWarningsFor(row).length>0);
+            ...(row.pending?{pending:true}:{}),
+          })).filter(row=>row.pending||dispatchWarningsFor(row).length>0);
           return [{teamId:team.id,sourceDate,rows:warnings,pendingCount,retryable:teamRows.some(row=>row.retryable),checkedAt}];
         });
         await store.saveDispatchWarningDays(days);
@@ -1851,38 +1852,54 @@ export class ApiController {
     return this.dispatchWarningRun;
   }
 
-  private async visibleDispatchWarnings(teams:StoredTeam[],sourceDate:string) {
+  private hasPersonalDispatchWarnings(actor:StoredMember) {
+    return actor.role==='OPERATOR'&&!(store.departments??[]).some(department=>leadsDepartment(actor,department,store.teams));
+  }
+
+  private async visibleDispatchWarnings(teams:StoredTeam[],sourceDate:string,memberId?:string) {
     const days=await store.dispatchWarningDays(sourceDate,teams.map(team=>team.id));
     const teamMap=new Map(teams.map(team=>[team.id,team]));
-    const members=new Map(store.members.filter(isDispatchWarningMember)
+    const members=new Map(store.members.filter(member=>(!memberId||member.id===memberId)&&isDispatchWarningMember(member))
       .map(member=>[member.id,member]));
-    const rows=days.flatMap(day=>day.rows.flatMap(row=>{
+    const visible=days.flatMap(day=>day.rows.flatMap(row=>{
       const team=teamMap.get(day.teamId),member=members.get(row.memberId);
       if(!team||!member||member.teamId!==team.id)return [];
       return [{...row,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand??'ZHENYAN',
         kinds:dispatchWarningsFor(row),checkedAt:day.checkedAt.toISOString()}];
     }));
-    return {days,rows};
+    return {days,rows:visible.filter(row=>row.kinds.length>0),pending:visible.some(row=>row.pending)};
   }
 
   @Get('metrics/dispatch-warnings') async dispatchWarnings(@Headers('x-demo-user') id?:string,@Query('teamId') teamId?:string) {
     const actor=accountUser(id);
+    const date=shiftDate(shanghaiDate(),-1),startDate=shiftDate(date,-6);
+    if(this.hasPersonalDispatchWarnings(actor)){
+      if(teamId&&teamId!==actor.teamId)return {error:'OUTSIDE_SCOPE'};
+      const teams=isDispatchWarningMember(actor)?teamsForActor(actor):[];
+      const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,actor.id);
+      return {date,startDate,rows,teams:[],pendingMembers:pending||teams.length>days.length?1:0,pendingTeams:0};
+    }
     const departments=store.departments??[];
-    if(actor.role==='OPERATOR'&&!departments.some(department=>leadsDepartment(actor,department,store.teams)))return {error:'FORBIDDEN'};
     const allowed=dispatchWarningScope(actor,store.teams,departments);
     if(teamId&&!allowed.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
     const teams=teamId?allowed.filter(team=>team.id===teamId):allowed;
-    const date=shiftDate(shanghaiDate(),-1);
     const {days,rows}=await this.visibleDispatchWarnings(teams,date);
-    return {date,startDate:shiftDate(date,-6),rows,teams:allowed.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN'})),
+    return {date,startDate,rows,teams:allowed.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN'})),
       pendingMembers:days.reduce((total,day)=>total+day.pendingCount,0),pendingTeams:teams.length-days.length};
   }
 
   private async dispatchWarningNotifications(actor:StoredMember) {
-    if(actor.role!=='MANAGER'&&!isBrandScopedAdmin(actor))return [];
+    const personal=this.hasPersonalDispatchWarnings(actor)&&isDispatchWarningMember(actor);
+    if(!personal&&actor.role!=='MANAGER'&&!isBrandScopedAdmin(actor))return [];
     const teams=teamsForActor(actor);
     const date=shiftDate(shanghaiDate(),-1);
-    const {rows}=await this.visibleDispatchWarnings(teams,date);
+    const {rows}=await this.visibleDispatchWarnings(teams,date,personal?actor.id:undefined);
+    if(personal)return rows.flatMap(row=>row.kinds.filter(kind=>kind!=='YESTERDAY').map(kind=>({
+      id:`dispatch-warning:${date}:member:${actor.id}:${kind}`,kind:'DISPATCH_WARNING',createdAt:row.checkedAt,
+      pending:true,status:'PENDING',title:dispatchWarningLabels[kind],
+      detail:kind==='LOW_7'?`截至 ${date}，你近 7 天首次派单 ${row.sevenDayCount} 人。`:`截至 ${date}，你的每日派单目标已连续 ${row.missedDays} 天未完成。`,
+      actionPath:`/dispatch-warnings?${new URLSearchParams({kind})}`,
+    })));
     const notices=new Map<string,{teamId:string;teamName:string;kind:DispatchWarningKind;count:number;checkedAt:string}>();
     for(const row of rows){
       for(const kind of row.kinds){

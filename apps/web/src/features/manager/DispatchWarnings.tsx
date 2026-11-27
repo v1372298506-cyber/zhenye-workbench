@@ -36,8 +36,8 @@ const useDispatchWarnings=(scopeKey:string,teamId?:string)=>{
   return {data:view?.data,failed:view?.failed,loading:!view,reload:()=>setRefresh(value=>value+1)};
 };
 
-export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=false}:{
-  scopeKey:string;teamId?:string;compact?:boolean;department?:boolean;
+export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=false,personal=false}:{
+  scopeKey:string;teamId?:string;compact?:boolean;department?:boolean;personal?:boolean;
 }){
   const nav=useNavigate();
   const {data}=useDispatchWarnings(scopeKey,teamId);
@@ -51,52 +51,55 @@ export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=
     const total=count(kind);
     if(total===null)return ' · —';
     if(!total&&(data?.pendingTeams||data?.pendingMembers))return ' · 待确认';
+    if(personal)return total?' · 已触发':'';
     return ` · ${total} 人`;
   };
   if(compact)return <Space wrap>
     <Button type="link" onClick={()=>open('LOW_7')}>{labels.LOW_7}{display('LOW_7')}</Button>
     {department&&<Button type="link" onClick={()=>nav('/dispatch-warnings')}>查看部门派单预警</Button>}
   </Space>;
-  return <Card className="panel" size="small" title="派单预警">
+  return <Card className="panel" size="small" title={personal?'我的派单预警':'派单预警'}>
     <Space wrap>{kinds.map(kind=><Button key={kind} onClick={()=>open(kind)}>{labels[kind]}{display(kind)}</Button>)}</Space>
   </Card>;
 }
 
-export function DispatchWarningsPage({scopeKey}:{scopeKey:string}){
+export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;personal?:boolean}){
   const [params,setParams]=useSearchParams();
-  const teamId=params.get('teamId')??undefined;
+  const teamId=personal?undefined:params.get('teamId')??undefined;
   const selected=params.get('kind');
   const kind=kinds.find(value=>value===selected);
   const {data,failed,loading,reload}=useDispatchWarnings(scopeKey,teamId);
   const rows=(data?.rows??[]).filter(row=>!kind||row.kinds.includes(kind));
   const update=(name:string,value?:string)=>{const next=new URLSearchParams(params);if(value)next.set(name,value);else next.delete(name);setParams(next);};
   const title=kind?labels[kind]:'全部派单预警';
+  const pending=Boolean(data?.pendingTeams||data?.pendingMembers);
+  const emptyText=loading?'正在读取预警':personal||failed||pending?'暂无已确认的预警':`暂无${title}成员`;
   return <div className="page">
     <Flex align="center" justify="space-between" gap={12} wrap>
-      <Typography.Title level={2}>派单预警</Typography.Title>
-      <Button onClick={reload} loading={loading}>刷新名单</Button>
+      <Typography.Title level={2}>{personal?'我的派单预警':'派单预警'}</Typography.Title>
+      <Button onClick={reload} loading={loading}>{personal?'刷新预警':'刷新名单'}</Button>
     </Flex>
     <Card className="panel">
       <Flex wrap align="center" gap={12} style={{marginBottom:16}}>
         <Select aria-label="预警类别" value={kind??'ALL'} style={{minWidth:185}}
           onChange={value=>update('kind',value==='ALL'?undefined:value)}
           options={[{value:'ALL',label:'全部预警'},...kinds.map(value=>({value,label:labels[value]}))]}/>
-        <Select aria-label="筛选小组" value={teamId??'ALL'} style={{minWidth:150}}
+        {!personal&&<Select aria-label="筛选小组" value={teamId??'ALL'} style={{minWidth:150}}
           onChange={value=>update('teamId',value==='ALL'?undefined:value)}
           options={[{value:'ALL',label:'权限内全部小组'},...(data?.teams??[]).map(team=>({
             value:team.id,label:`${team.name} · ${team.brand==='YEMEI'?'野美':'帧颜'}`,
-          }))]}/>
+          }))]}/>}
         {data&&<Typography.Text type="secondary">检查日 {data.date} · 近 7 天 {data.startDate} 至 {data.date}</Typography.Text>}
       </Flex>
-      {failed&&<Alert type="warning" showIcon message="名单暂时无法读取，或所选小组已不在当前权限范围内。"
-        action={<Button size="small" onClick={()=>update('teamId')}>回到全部小组</Button>}/>}
+      {failed&&<Alert type="warning" showIcon message={personal?'暂时无法读取你的派单预警。':'名单暂时无法读取，或所选小组已不在当前权限范围内。'}
+        action={personal?undefined:<Button size="small" onClick={()=>update('teamId')}>回到全部小组</Button>}/>}
       {data&&(data.pendingTeams>0||data.pendingMembers>0)&&<Alert type="warning" showIcon style={{marginBottom:12}}
-        message={[`${data.pendingTeams} 个小组待核对`,`${data.pendingMembers} 位成员数据待确认`]
+        message={personal?'你的派单数据待确认':[`${data.pendingTeams} 个小组待核对`,`${data.pendingMembers} 位成员数据待确认`]
           .filter((_,index)=>index===0?data.pendingTeams>0:data.pendingMembers>0).join('，')}/>}
       <Table rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:620}}
         pagination={{pageSize:10,hideOnSinglePage:true,showSizeChanger:false}}
         locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={loading?'正在读取名单':failed||data?.pendingTeams||data?.pendingMembers?'暂无已确认名单':`暂无${title}成员`}/>}}
+          description={emptyText}/>}}
         columns={[
           {title:'成员 / 小组',render:(_,row)=><div><b>{row.name}</b><br/><Typography.Text type="secondary">{row.teamName}</Typography.Text></div>},
           {title:'昨日派单 / 目标',align:'right',render:(_,row)=>`${row.yesterday??'—'} / ${row.target}`},

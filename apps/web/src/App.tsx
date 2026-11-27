@@ -518,7 +518,8 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
-    {data.user?.departmentLead&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
+    {(data.user?.teamId||data.user?.departmentLead)&&<DispatchWarningsEntry
+      scopeKey={`${data.user!.id}:${data.user!.role}`} personal={!data.user?.departmentLead}/>}
     {Object.keys(data.liveErrors).length>0&&<Alert type="warning" message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>void data.refreshLive()}>重试</Button>}/>}
     <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)&&(item.value!=='HOME_LEARNING'||canViewFeature(data.user,'LEARNING'))).map(item=>item.value)}/></Suspense>
   </div>;
@@ -1992,8 +1993,8 @@ export default function App() {
             <Route path="/team" element={canViewFeature(data.user,'TEAM')?<TeamPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/follow-ups" element={data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?<FollowUpCenterPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
-            <Route path="/dispatch-warnings" element={data.user?.role!=='OPERATOR'||data.user.departmentLead?
-              <DispatchWarningsPage scopeKey={`${data.user!.id}:${data.user!.role}`}/>:<Navigate to="/" replace/>}/>
+            <Route path="/dispatch-warnings" element={data.user?<DispatchWarningsPage
+              scopeKey={`${data.user.id}:${data.user.role}`} personal={data.user.role==='OPERATOR'&&!data.user.departmentLead}/>:<Navigate to="/" replace/>}/>
             <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
