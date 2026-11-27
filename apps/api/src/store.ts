@@ -236,7 +236,7 @@ export class WorkbenchStore {
     }
     return saved;
   }
-  async memberVacations(input:{teamId?:string;memberIds?:string[];startDate?:string;endDate?:string}){return this.prisma.memberVacation.findMany({where:{teamId:input.teamId,memberId:input.memberIds?.length?{in:input.memberIds}:undefined,startDate:input.endDate?{lte:input.endDate}:undefined,endDate:input.startDate?{gte:input.startDate}:undefined},orderBy:[{startDate:'asc'},{createdAt:'desc'}]});}
+  async memberVacations(input:{teamId?:string;teamIds?:string[];memberIds?:string[];startDate?:string;endDate?:string}){return this.prisma.memberVacation.findMany({where:{teamId:input.teamId??(input.teamIds?{in:input.teamIds}:undefined),memberId:input.memberIds?.length?{in:input.memberIds}:undefined,startDate:input.endDate?{lte:input.endDate}:undefined,endDate:input.startDate?{gte:input.startDate}:undefined},orderBy:[{startDate:'asc'},{createdAt:'desc'}]});}
   async createMemberVacation(input:{memberId:string;teamId:string;startDate:string;endDate:string;note?:string|null;createdBy:string}){return this.prisma.memberVacation.create({data:{id:randomUUID(),...input,note:input.note??null}});}
   async deleteMemberVacation(id:string){return this.prisma.memberVacation.delete({where:{id}});}
   async managementFollowUps(input:{teamId?:string;memberId?:string;managerId?:string}){return this.prisma.managementFollowUp.findMany({where:{teamId:input.teamId,memberId:input.memberId,managerId:input.managerId},orderBy:[{status:'asc'},{dueAt:'asc'},{createdAt:'desc'}]});}

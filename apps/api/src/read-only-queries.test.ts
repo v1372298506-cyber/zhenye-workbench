@@ -312,7 +312,8 @@ describe('dispatch warning reports and inbox',()=>{
   expect((await notices('brand-admin')).some(item=>item.actionPath.includes('teamId=team-2'))).toBe(true);
   expect((await notices('brand-admin')).every(item=>!item.actionPath.includes('outside'))).toBe(true);
   expect(await notices('admin')).toEqual([]);
-  expect(await notices('head')).toEqual([]);
+  expect((await notices('head')).some(item=>item.actionPath.includes('teamId=team-2'))).toBe(true);
+  expect((await notices('head')).every(item=>!item.actionPath.includes('outside'))).toBe(true);
   expect(read).toHaveBeenCalledTimes(count);
  });
 });

@@ -38,7 +38,7 @@ export function DepartmentTeamSwitcher({user,teamName}:{user:User;teamName?:stri
       {!teams&&!error&&<Spin size="small"/>}
       <Radio.Group value={selected} onChange={event=>setSelected(event.target.value)}>
         <Space direction="vertical">
-          <Radio value="">我的工作台</Radio>
+          <Radio value="">{user.departmentAdmin?'部门范围':'我的工作台'}</Radio>
           {teams?.map(team=><Radio key={team.id} value={team.id}>{team.name} <Tag>{team.departmentName}</Tag></Radio>)}
         </Space>
       </Radio.Group>

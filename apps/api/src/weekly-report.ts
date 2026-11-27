@@ -12,7 +12,7 @@ const numeric=(value:number|undefined|null)=>Number(value??0);
 
 export const weeklyRate=(numerator:number,denominator:number)=>denominator?Math.round(numerator/denominator*10_000)/100:0;
 
-export const weeklyCrmScope=(teamId:string|null|undefined,employeeIds:string[])=>teamId
+export const weeklyCrmScope=(scoped:boolean|string|null|undefined,employeeIds:string[])=>scoped
   ? {crmEmployeeIds:[...new Set(employeeIds)],bindingRequired:true}
   : {crmEmployeeIds:[],bindingRequired:false};
 

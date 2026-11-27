@@ -178,9 +178,9 @@ const globalMemberRoleLabel = {
   ZHENYAN_ADMIN: "帧颜超管",
   YEMEI_ADMIN: "野美超管",
 };
-export const newMemberRoleOptions=(actorRole?:Role)=>{
+export const newMemberRoleOptions=(actorRole?:Role,departmentAdmin=false)=>{
   if(actorRole==='SUPER_ADMIN')return Object.entries(globalMemberRoleLabel).map(([value,label])=>({value,label}));
-  const roles:Role[]=actorRole==='MANAGER'?['OPERATOR']:['OPERATOR','MANAGER'];
+  const roles:Role[]=actorRole==='MANAGER'&&!departmentAdmin?['OPERATOR']:['OPERATOR','MANAGER'];
   return roles.map(value=>({value,label:roleLabel[value]}));
 };
 const leaveRecordTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',
@@ -885,7 +885,11 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const newMemberBrand=roleBrand(Form.useWatch('role',form));
   const isGlobalAdmin=data.user?.role==='SUPER_ADMIN';
   const memberRoleLabel=isGlobalAdmin?globalMemberRoleLabel:roleLabel;
-  const canEditOrganization=isAdminRole(data.user?.role);
+  const canEditDepartments=isAdminRole(data.user?.role);
+  const departmentAdmin=!!data.user?.departmentAdmin;
+  const canEditOrganization=canEditDepartments||departmentAdmin;
+  const groupManager=data.user?.role==='MANAGER'&&!departmentAdmin;
+  const departmentHeads=new Set((departments??[]).map(department=>department.headMemberId));
   const loadDepartments=async(signal?:AbortSignal)=>{
     try{
       const result=await api<Department[]>('/departments',{signal});
@@ -899,8 +903,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   },[data.user?.id,data.user?.teamId,data.user?.role]);
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
-  const loadLeaveRequests=async()=>{if(data.user?.role==='OPERATOR')return;try{setLeaveRequests(await api<LeaveRequest[]>('/admin/leave-requests'));}catch{setLeaveRequests([]);}};
-  const loadVacations=async()=>{if(data.user?.role==='OPERATOR')return;setVacationLoading(true);try{setVacations(await api<MemberVacation[]>('/member-vacations?startDate='+beijingDay().format('YYYY-MM-DD')+'&endDate='+beijingDay().add(30,'day').format('YYYY-MM-DD')));}catch{setVacations([]);}finally{setVacationLoading(false);}};
+  const loadLeaveRequests=async()=>{if(data.user?.role==='OPERATOR'&&!departmentAdmin)return;try{setLeaveRequests(await api<LeaveRequest[]>('/admin/leave-requests'));}catch{setLeaveRequests([]);}};
+  const loadVacations=async()=>{if(data.user?.role==='OPERATOR'&&!departmentAdmin)return;setVacationLoading(true);try{setVacations(await api<MemberVacation[]>('/member-vacations?startDate='+beijingDay().format('YYYY-MM-DD')+'&endDate='+beijingDay().add(30,'day').format('YYYY-MM-DD')));}catch{setVacations([]);}finally{setVacationLoading(false);}};
   useEffect(()=>{void loadLeaveRequests();},[data.user?.id,data.lastUpdated]);
   useEffect(()=>{void loadVacations();},[data.user?.id,data.lastUpdated]);
   const create = async () => {
@@ -995,7 +999,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     if (!editing) return;
     try {
       const values = await editForm.validateFields();
-      const isManager=data.user?.role==='MANAGER';
+      const isManager=groupManager;
       if(!isManager){
         if(values.joinedAt?.format)values.joinedAt=values.joinedAt.format('YYYY-MM-DD');
         if(values.role==='MANAGER'||values.role==='OPERATOR')values.permissions=[...(values.pagePermissions??[]),...(values.homeModules??[])];
@@ -1039,8 +1043,8 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const teamName = (id: string | null) =>
     data.teams.find((t) => t.id === id)?.name ?? "全公司";
   const memberTeamName=(member:User)=>!member.teamId&&roleBrand(member.role)?'品牌范围':teamName(member.teamId);
-  const scopedTeams=data.user?.role==='MANAGER'?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
-  const scopedMembers=data.user?.role==='MANAGER'?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
+  const scopedTeams=groupManager?data.teams.filter((team)=>team.id===data.user?.teamId):data.teams;
+  const scopedMembers=groupManager?data.members.filter((member)=>member.teamId===data.user?.teamId):data.members;
   const vacationMembers=scopedMembers.filter(member=>member.active&&member.employmentStatus==='IN_SERVICE'&&member.role==='OPERATOR');
   const vacationWeekStart=useMemo(()=>{const today=beijingDay();const fromMonday=today.day()===0?6:today.day()-1;return today.subtract(fromMonday,'day').add(vacationWeekOffset*7,'day');},[vacationWeekOffset]);
   const vacationWeekDays=useMemo(()=>Array.from({length:7},(_,index)=>vacationWeekStart.add(index,'day')), [vacationWeekStart]);
@@ -1079,10 +1083,12 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
     setMemberEmploymentFilter('IN_SERVICE');
     setDirectoryTab('MEMBERS');
   };
-  const openBatchPermissions=(role:'MANAGER'|'OPERATOR')=>{const targets=visibleMembers.filter(member=>member.role===role);if(!targets.length){msg.info(`当前筛选条件下没有可配置的${role==='MANAGER'?'组长':'组员'}`);return;}const featureOptions=role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;batchForm.setFieldsValue({pagePermissions:featureOptions.map(item=>item.value),homeModules:homeOptions.map(item=>item.value)});setBatchMemberIds(targets.map(member=>member.id));setBatchRole(role);};
+  const openBatchPermissions=(role:'MANAGER'|'OPERATOR')=>{const targets=visibleMembers.filter(member=>member.role===role&&(!departmentAdmin||!departmentHeads.has(member.id)));if(!targets.length){msg.info(`当前筛选条件下没有可配置的${role==='MANAGER'?'组长':'组员'}`);return;}const featureOptions=role==='MANAGER'?managerFeatureOptions:operatorFeatureOptions;const homeOptions=role==='MANAGER'?managerHomeModuleOptions:operatorHomeModuleOptions;batchForm.setFieldsValue({pagePermissions:featureOptions.map(item=>item.value),homeModules:homeOptions.map(item=>item.value)});setBatchMemberIds(targets.map(member=>member.id));setBatchRole(role);};
   const saveBatchPermissions=async()=>{if(!batchRole||!batchMemberIds.length)return;try{const values=await batchForm.validateFields();setBatchSaving(true);const result=await api<{updated:number}>('/admin/members/batch-permissions',{method:'POST',body:JSON.stringify({role:batchRole,memberIds:batchMemberIds,permissions:[...(values.pagePermissions??[]),...(values.homeModules??[])]})});await data.refreshDirectory();msg.success(`已批量更新 ${result.updated} 名${batchRole==='MANAGER'?'组长':'组员'}的模块配置`);setBatchRole(undefined);setBatchMemberIds([]);}catch(error){const code=error instanceof Error?error.message:'';msg.error(code.includes('HOME_MODULE_REQUIRED')?'请至少保留一个首页模块':'批量保存失败，请稍后重试');}finally{setBatchSaving(false);}};
-  const canEditMember=(member:User)=>isAdminRole(data.user?.role)||(data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR');
-  const canRequestLeave=(member:User)=>data.user?.role==='MANAGER'&&member.teamId===data.user.teamId&&member.role==='OPERATOR'&&member.active&&member.employmentStatus==='IN_SERVICE';
+  const canEditMember=(member:User)=>canEditDepartments||(departmentAdmin?
+    !!departments&&scopedMembers.includes(member)&&!departmentHeads.has(member.id):
+    groupManager&&member.teamId===data.user?.teamId&&member.role==='OPERATOR');
+  const canRequestLeave=(member:User)=>(departmentAdmin?canEditMember(member):groupManager&&member.teamId===data.user?.teamId)&&member.role==='OPERATOR'&&member.active&&member.employmentStatus==='IN_SERVICE';
   const pendingLeaveFor=(memberId:string)=>leaveRequests.find(request=>request.memberId===memberId&&request.status==='PENDING');
   const canDirectLeave=(member:User)=>isGlobalAdmin&&!!member.teamId&&
     (member.role==='MANAGER'||member.role==='OPERATOR')&&member.employmentStatus==='IN_SERVICE';
@@ -1103,12 +1109,12 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
       {ctx}
       <Flex className="team-page-header" justify="space-between" align="center" wrap="wrap" gap={12}>
         <Typography.Title level={2}>团队管理</Typography.Title>
-        {data.user?.role !== "OPERATOR" && (
+        {(data.user?.role !== "OPERATOR"||departmentAdmin) && (
           <Space wrap size={8}>
-            {isAdminRole(data.user?.role)&&<Button className="team-page-secondary" danger={pendingLeaveRequests.length>0}
+            {canEditOrganization&&<Button className="team-page-secondary" danger={pendingLeaveRequests.length>0}
               onClick={()=>setLeaveApprovalOpen(true)}>离职审批{pendingLeaveRequests.length?` (${pendingLeaveRequests.length})`:''}</Button>}
             <Button className="team-page-secondary" icon={<CalendarOutlined/>} onClick={()=>{setVacationOpen(true);setVacationMemberId(undefined);setVacationDays([]);setVacationNote('');setVacationWeekOffset(0);void loadVacations();}}>休假排班</Button>
-            <Button type="primary" icon={<PlusOutlined/>} onClick={()=>{setUsernameAutoFill(true);resetPermissions(form,'OPERATOR');form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:data.user?.role==='MANAGER'?data.user.teamId:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen(true);}}>
+            <Button type="primary" icon={<PlusOutlined/>} onClick={()=>{setUsernameAutoFill(true);resetPermissions(form,'OPERATOR');form.setFieldsValue({name:'',username:'',role:'OPERATOR',teamId:groupManager?data.user?.teamId:departmentAdmin&&scopedTeams.length===1?scopedTeams[0].id:undefined,active:true,employmentStatus:'IN_SERVICE'});setOpen(true);}}>
               新增成员
             </Button>
           </Space>
@@ -1126,9 +1132,9 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         headName={scopedMembers.find(member=>member.id===selectedDepartment?.headMemberId&&member.active&&member.employmentStatus!=='LEFT')?.name}
         teams={departmentTeams} members={scopedMembers} month={currentMonth} tab={directoryTab}
         onTabChange={setDirectoryTab} onDepartmentChange={selectDepartment} showBrands={isGlobalAdmin}
-        onCreateDepartment={canEditOrganization&&departments?()=>setOrganizationEdit({kind:'DEPARTMENT'}):undefined}
+        onCreateDepartment={canEditDepartments&&departments?()=>setOrganizationEdit({kind:'DEPARTMENT'}):undefined}
         onCreateTeam={canEditOrganization&&departments?()=>setOrganizationEdit({kind:'TEAM'}):undefined}
-        onEditDepartment={canEditOrganization&&selectedDepartment?()=>setOrganizationEdit({kind:'DEPARTMENT',department:selectedDepartment}):undefined}
+        onEditDepartment={canEditDepartments&&selectedDepartment?()=>setOrganizationEdit({kind:'DEPARTMENT',department:selectedDepartment}):undefined}
         onEditTeam={canEditOrganization&&departments?team=>setOrganizationEdit({kind:'TEAM',team}):undefined}
         onDeleteTeam={canEditOrganization?setDeletingTeam:undefined} onViewMembers={viewTeamMembers}
         memberTeamId={selectedMemberTeam===ALL_TEAMS?undefined:selectedMemberTeam}
@@ -1150,7 +1156,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             <Segmented size="small" aria-label="筛选成员身份" value={memberRoleFilter}
               onChange={value=>setMemberRoleFilter(value as 'ALL'|'MANAGER'|'OPERATOR')}
               options={[{label:`全部 ${matchingMembers.length}`,value:'ALL'},{label:`组长 ${roleCounts.MANAGER}`,value:'MANAGER'},{label:`组员 ${roleCounts.OPERATOR}`,value:'OPERATOR'}]}/>
-            {isAdminRole(data.user?.role)&&<Dropdown trigger={['click']} menu={{items:[
+            {canEditOrganization&&<Dropdown trigger={['click']} menu={{items:[
               {key:'MANAGER',label:'批量设置组长模块'},
               {key:'OPERATOR',label:'批量设置组员模块'},
             ],onClick:({key})=>openBatchPermissions(key as 'MANAGER'|'OPERATOR')}}>
@@ -1204,7 +1210,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             {canRequestLeave(detailMember)&&<Button danger disabled={!!pendingLeaveFor(detailMember.id)}
               onClick={()=>openLeaveForm(detailMember)}>{pendingLeaveFor(detailMember.id)?'离职待审批':'申请离职'}</Button>}
             {canDirectLeave(detailMember)&&<Button danger onClick={()=>openLeaveForm(detailMember)}>办理离职</Button>}
-            {isAdminRole(data.user?.role)&&detailMember.employmentStatus!=='LEFT'&&<Button danger={detailMember.active}
+            {canEditOrganization&&canEditMember(detailMember)&&detailMember.employmentStatus!=='LEFT'&&<Button danger={detailMember.active}
               disabled={detailMember.id==='u-admin'} onClick={()=>void toggle(detailMember)}>{detailMember.active?'停用':'启用'}</Button>}
           </Space>
           {detailMember.employmentStatus==='LEFT'&&<dl aria-label="离职记录">
@@ -1212,7 +1218,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
             {detailLeave&&<><dt>操作人</dt><dd>{detailLeave.reviewerName??'—'}</dd>
               <dt>操作时间</dt><dd>{detailLeave.reviewedAt?leaveRecordTime.format(new Date(detailLeave.reviewedAt)):'—'}</dd></>}
           </dl>}
-          {isAdminRole(data.user?.role)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&detailMember.employmentStatus!=='LEFT'
+          {canEditOrganization&&canEditMember(detailMember)&&detailMember.id!==data.user?.id&&detailMember.role!=='SUPER_ADMIN'&&detailMember.employmentStatus!=='LEFT'
             &&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
         </div>}
       </Drawer>
@@ -1251,16 +1257,16 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
               </Form.Item>
               <Form.Item label="身份" name="role" initialValue="OPERATOR"
                 extra={newMemberBrand?'按所选身份管理整个品牌。':undefined}>
-                <Select disabled={data.user?.role==='MANAGER'}
-                  options={newMemberRoleOptions(data.user?.role)} onChange={role=>resetPermissions(form,role as Role)}
+                <Select disabled={groupManager}
+                  options={newMemberRoleOptions(data.user?.role,departmentAdmin)} onChange={role=>resetPermissions(form,role as Role)}
                 />
               </Form.Item>
               <Form.Item noStyle shouldUpdate={(previous,current)=>previous.role!==current.role}>{({getFieldValue})=>{
                 const role=getFieldValue('role');
                 return canEditOrganization&&(role==='MANAGER'||role==='OPERATOR')?<MemberPermissionFields role={role}/>:null;
               }}</Form.Item>
-              <Form.Item label="所属团队" name="teamId" hidden={!!newMemberBrand}>
-                <Select disabled={data.user?.role==='MANAGER'}
+              <Form.Item label="所属团队" name="teamId" hidden={!!newMemberBrand} rules={departmentAdmin?[{required:true,message:"请选择所属团队"}]:undefined}>
+                <Select disabled={groupManager}
                   allowClear
                   options={scopedTeams.map((t) => ({
                     label: t.name,
@@ -1268,7 +1274,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
                   }))}
                 />
               </Form.Item>
-              {data.user?.role==='MANAGER'&&<Typography.Paragraph type="secondary">组长只能创建业务专员，新账号将自动加入“{teamName(data.user.teamId)}”。</Typography.Paragraph>}
+              {groupManager&&<Typography.Paragraph type="secondary">组长只能创建业务专员，新账号将自动加入“{teamName(data.user?.teamId??null)}”。</Typography.Paragraph>}
               <Form.Item
                 label="立即启用"
                 name="active"
@@ -1280,14 +1286,14 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </Form>
       </Modal>
       <Modal title={`重置密码·${resetting?.name ?? ""}`} open={!!resetting} onCancel={() => setResetting(undefined)} onOk={resetPassword} okText="确认重置">
-        <Typography.Paragraph type="secondary">{data.user?.role==='MANAGER'?'仅可重置本组业务专员的密码。':'重置后成员可直接使用新密码登录。'}</Typography.Paragraph><Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
+        <Typography.Paragraph type="secondary">{groupManager?'仅可重置本组业务专员的密码。':'重置后成员可直接使用新密码登录。'}</Typography.Paragraph><Form form={resetForm} layout="vertical"><Form.Item label="新的初始密码" name="initialPassword" rules={[{ required: true, min: 8, message: "密码至少 8 位" }]}><Input.Password /></Form.Item></Form>
       </Modal>
       <Modal title={`编辑成员·${editing?.name ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={saveEdit} okText="保存修改" width={620}>
         <Form form={editForm} layout="vertical">
           <Form.Item label="成员姓名" name="name" rules={[{required:true,message:"请输入成员姓名"}]}><Input /></Form.Item>
           <Form.Item label="登录账号" name="username" extra="空格、换行会自动忽略" rules={[{required:true,message:"请输入登录账号"}]}><Input onChange={event=>{const username=normalizeAccountUsername(event.target.value);if(username!==event.target.value)editForm.setFieldValue('username',username);}} /></Form.Item>
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
-          {data.user?.role==='MANAGER'?<Typography.Text type="secondary">组长仅可修改本组业务专员的姓名、登录账号与 CRM 员工 ID；入职日期、在职状态、身份和团队由超管统一维护。</Typography.Text>:<><Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
+          {groupManager?<Typography.Text type="secondary">组长仅可修改本组业务专员的姓名、登录账号与 CRM 员工 ID；入职日期、在职状态、身份和团队由超管统一维护。</Typography.Text>:<><Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="在职状态"><Input value={editing?.employmentStatus==='LEFT'?'已离职':'在职'} disabled /></Form.Item>
           <Typography.Paragraph type="secondary">请到成员详情办理离职或提交审批。离职日期应与企业微信一致。</Typography.Paragraph>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} onChange={role=>editing&&role===editing.role?editForm.setFieldsValue(memberPermissionValues(editing.role,editing.permissions)):resetPermissions(editForm,role as Role)} /></Form.Item>
@@ -1380,7 +1386,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [msg, ctx] = message.useMessage();
   const actor=data.user;
   const isGlobalGoalAdmin=actor?.role==='SUPER_ADMIN';
-  const canManageTeamGoals=isAdminRole(actor?.role);
+  const canManageTeamGoals=isAdminRole(actor?.role)||!!actor?.departmentAdmin;
   const ownBrand=roleBrand(actor?.role);
   const monthlyTargetMembers=data.members.filter(member=>member.active&&(canManageTeamGoals||
     (actor?.role==='MANAGER'&&!!actor.teamId&&member.teamId===actor.teamId
@@ -1450,7 +1456,7 @@ function MetricPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const saveGoalEdit=async()=>{if(!editingGoal)return;try{const {target}=await goalEditForm.validateFields();await api('/admin/goals',{method:'POST',body:JSON.stringify({month:editingGoal.month,scope:editingGoal.scope,targetIds:[editingGoal.scope==='TEAM'?editingGoal.teamId:editingGoal.userId],metricTargets:[{metricCode:editingGoal.metricCode,target}]})});msg.success('目标已更新');setEditingGoal(undefined);goalEditForm.resetFields();await data.reload();}catch{msg.error('目标更新失败，请检查目标值后重试');}};
   const openDailyGoalEdit=(goal:DailyGoal)=>{setEditingDailyGoal(goal);setDailyMode(goal.date==='LONG_TERM'?'LONG_TERM':'DATE');dailyForm.setFieldsValue({dateRange:goal.date==='LONG_TERM'?undefined:[dayjs(goal.date),dayjs(goal.date)],targetIds:[goal.userId],target:goal.target});setDailyOpen(true);};
   const saveDailyGoals=async()=>{try{const values=await dailyForm.validateFields();const [start,end]=values.dateRange??[];const result=await api<{saved:number;dates:number}>('/daily-goals/batch',{method:'POST',body:JSON.stringify({...values,date:dailyMode==='LONG_TERM'?'LONG_TERM':undefined,startDate:dailyMode==='LONG_TERM'?undefined:start.format('YYYY-MM-DD'),endDate:dailyMode==='LONG_TERM'?undefined:end.format('YYYY-MM-DD')})});msg.success(dailyMode==='LONG_TERM'?'长期每日派单目标已更新':`已为 ${values.targetIds.length} 位成员设置 ${result.dates} 天目标`);setDailyOpen(false);setEditingDailyGoal(undefined);dailyForm.resetFields();await data.reload();}catch{msg.error('每日派单目标保存失败，请检查日期、权限及新人最低要求');}};
-  const dailyMembers=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(isAdminRole(data.user?.role)||member.teamId===data.user?.teamId));
+  const dailyMembers=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(canManageTeamGoals||member.teamId===data.user?.teamId));
   return (
     <div className="page">
       {ctx}
@@ -1661,12 +1667,14 @@ type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:
 type WeeklyMonth=Pick<WeeklyReport,'goals'|'monthData'>;
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
 export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
-  const managerBrand=data.teams.find((team)=>team.id===data.user?.teamId)?.brand;const fixedBrand=roleBrand(data.user?.role);const isOperator=data.user?.role==='OPERATOR';
-  const storageKey=`workbench:data-center:${data.user?.id??'unknown'}:${data.user?.role??'unknown'}`;
+  const managerBrand=data.teams.find((team)=>team.id===data.user?.teamId)?.brand;const fixedBrand=data.user?.departmentBrand??roleBrand(data.user?.role);
+  const departmentView=!!data.user?.departmentAdmin&&!data.user.departmentTeamId;
+  const isOperator=data.user?.role==='OPERATOR'&&!departmentView;
+  const storageKey=`workbench:data-center:${data.user?.id??'unknown'}:${data.user?.role??'unknown'}${departmentView?':department':''}`;
   const [savedScope]=useState(()=>{try{return JSON.parse(sessionStorage.getItem(storageKey)??'{}') as {brand?:BrandKey;teamId?:string;userId?:string;start?:string;end?:string;view?:string};}catch{return {};}});
-  const defaultBrand:BrandKey=(data.user?.role==='MANAGER'||isOperator)?(managerBrand??'ZHENYAN'):(fixedBrand??'ALL');
+  const defaultBrand:BrandKey=!departmentView&&(data.user?.role==='MANAGER'||isOperator)?(managerBrand??'ZHENYAN'):(fixedBrand??'ALL');
   const initialBrand:BrandKey=data.user?.role==='SUPER_ADMIN'&&['ALL','ZHENYAN','YEMEI'].includes(savedScope.brand??'')?savedScope.brand!:defaultBrand;
-  const initialTeamId=(data.user?.role==='MANAGER'||isOperator)?data.user?.teamId??undefined:data.teams.some(team=>team.id===savedScope.teamId&&(initialBrand==='ALL'||team.brand===initialBrand))?savedScope.teamId:undefined;
+  const initialTeamId=!departmentView&&(data.user?.role==='MANAGER'||isOperator)?data.user?.teamId??undefined:data.teams.some(team=>team.id===savedScope.teamId&&(initialBrand==='ALL'||team.brand===initialBrand))?savedScope.teamId:undefined;
   const initialUserId=isOperator?data.user?.id:data.members.some(member=>member.id===savedScope.userId&&member.active&&(!initialTeamId||member.teamId===initialTeamId)&&(initialBrand==='ALL'||data.teams.some(team=>team.id===member.teamId&&team.brand===initialBrand)))?savedScope.userId:undefined;
   const savedStart=dayjs(savedScope.start),savedEnd=dayjs(savedScope.end);const initialRange:[dayjs.Dayjs,dayjs.Dayjs]=savedScope.start&&savedScope.end&&savedStart.isValid()&&savedEnd.isValid()&&!savedStart.isAfter(savedEnd)?[savedStart,savedEnd]:defaultWeekRange();
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
@@ -1753,7 +1761,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const exportCsv=()=>{if(!result)return;const values=result.summary.values;const labels=['总客户','有效客户','本期首次派单','派单率','成交客户','成交金额'];const keys=['total_customers','valid_leads','first_dispatch_customers','dispatch_rate','deal_customers','gmv'];const lines=[labels,keys.map(key=>values[key]??'—')].map(row=>row.join(','));const blob=new Blob([`\uFEFF${lines.join('\n')}`],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`经营汇总-${range[0].format('YYYYMMDD')}-${range[1].format('YYYYMMDD')}.csv`;link.click();URL.revokeObjectURL(url);};
   const values=result?.summary.values??{},crmReliable=result?.summary.syncStatus==='SUCCESS'&&!result.summary.warning,week=weekly?.week,weeklyReliable=weekly?.syncStatus==='SUCCESS'&&!weekly.warning,monthReliable=monthly?.monthData.syncStatus==='SUCCESS'&&!monthly.monthData.warning;
   const progress=(actual:number,target:number)=>target?Math.round(actual/target*10_000)/100:null;
-  const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):'当前范围';
+  const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):departmentView?'所辖部门':'当前范围';
   const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??null,unit:'元'},{label:'当月派单客资目标',target:goals?.firstDispatchCustomers??0,monthValue:monthly?.monthData.firstDispatchCustomers??null,weekValue:week?.firstDispatchCustomers??null,unit:'人'}];
   const projectReliable=!!weekly?.coreOutcomes&&weeklyReliable;
   const frontMetrics:[string,number|null|undefined,string][]=[['本期客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
@@ -1765,7 +1773,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
     <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
-    <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'当前对比范围（在下方继续筛选）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&isAdminRole(data.user?.role)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
+    <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'当前对比范围（在下方继续筛选）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&(isAdminRole(data.user?.role)||departmentView)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
       value={teamId??''} style={{minWidth:180}}
       options={[{value:'',label:'当前范围全部团队'},...scopedTeams.map((team)=>({value:team.id,label:team.name}))]}
       onChange={(value)=>{setTeamId(value||undefined);setUserId(undefined);}}/>}
@@ -1858,7 +1866,7 @@ export default function App() {
   const standalone=window.matchMedia('(display-mode: standalone)').matches;
   useEffect(()=>{const handler=(event:Event)=>{event.preventDefault();setInstallPrompt(event);};window.addEventListener('beforeinstallprompt',handler);return()=>window.removeEventListener('beforeinstallprompt',handler);},[]);
   const install=async()=>{if(installPrompt){await installPrompt.prompt();setInstallPrompt(undefined);}else setInstallHelp(true);};
-  const isAdmin = data.user?.role !== "OPERATOR";
+  const isAdmin = data.user?.role !== "OPERATOR"||!!data.user?.departmentAdmin;
   const menu = useMemo(
     () => data.user?.role==='MANAGER' ? [
       { key: "/", icon: <DashboardOutlined />, label: "工作台" },
@@ -1866,7 +1874,7 @@ export default function App() {
       ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
       ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: "学习中心" }]:[]),
       ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
-      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队成员" }]:[]),
+      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: data.user.departmentAdmin?'团队管理':'团队成员' }]:[]),
       ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
       ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
       ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
@@ -1880,7 +1888,7 @@ export default function App() {
       ...(isAdmin
         ? [
             ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
-            ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
+            ...(data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
             ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
           ]
         : []),
@@ -1935,7 +1943,7 @@ export default function App() {
           <Avatar className="user-avatar" icon={<UserOutlined />} />
           <div className="user-name">
             <b>{data.user!.name}</b>
-            <small>{data.user!.departmentLead?'部门负责人':roleLabel[data.user!.role]}</small>
+            <small>{data.user!.departmentAdmin?'部门超管':data.user!.departmentLead?'部门负责人':roleLabel[data.user!.role]}</small>
           </div>
           {!standalone&&<Button className="install-button" onClick={()=>void install()}>安装到桌面</Button>}
           <Button

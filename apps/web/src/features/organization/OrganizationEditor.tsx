@@ -27,7 +27,7 @@ export function OrganizationEditor({edit,user,teams,departments,members,onClose,
   const team=edit.kind==='TEAM'?edit.team:undefined;
   const department=edit.kind==='DEPARTMENT'?edit.department:undefined;
   const isGlobal=user.role==='SUPER_ADMIN';
-  const ownBrand=user.role==='YEMEI_ADMIN'?'YEMEI':'ZHENYAN';
+  const ownBrand=user.departmentBrand??(user.role==='YEMEI_ADMIN'?'YEMEI':'ZHENYAN');
   const initialBrand=team?.brand??department?.brand??(isGlobal?undefined:ownBrand);
   const brand=Form.useWatch('brand',form)??initialBrand;
   const sameBrandTeams=teams.filter(item=>item.brand===brand);
@@ -35,7 +35,7 @@ export function OrganizationEditor({edit,user,teams,departments,members,onClose,
   const initialValues={
     name:team?.name??department?.name,
     brand:initialBrand,
-    departmentId:team?.departmentId??undefined,
+    departmentId:team?.departmentId??(user.departmentAdmin&&departments.length===1?departments[0].id:undefined),
     headMemberId:currentHead?.id,
     teamIds:department?teams.filter(item=>item.departmentId===department.id).map(item=>item.id):[],
   };
@@ -72,8 +72,8 @@ export function OrganizationEditor({edit,user,teams,departments,members,onClose,
       {isGlobal&&<Form.Item name="brand" label="所属品牌" rules={[{required:true,message:'请选择所属品牌'}]}>
         <Select options={brands} disabled={!!department} onChange={()=>form.setFieldsValue({departmentId:undefined,headMemberId:undefined,teamIds:[]})}/>
       </Form.Item>}
-      {edit.kind==='TEAM'?<Form.Item name="departmentId" label="所属部门">
-        <Select allowClear disabled={!brand} placeholder="未分配部门" optionFilterProp="label" showSearch
+      {edit.kind==='TEAM'?<Form.Item name="departmentId" label="所属部门" rules={user.departmentAdmin?[{required:true,message:'请选择所属部门'}]:undefined}>
+        <Select allowClear={!user.departmentAdmin} disabled={!brand} placeholder={user.departmentAdmin?'请选择管辖部门':'未分配部门'} optionFilterProp="label" showSearch
           options={departments.filter(item=>item.brand===brand).map(item=>({label:item.name,value:item.id}))}/>
       </Form.Item>:<>
         <Form.Item name="headMemberId" label="部门负责人">

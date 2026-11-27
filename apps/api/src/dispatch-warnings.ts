@@ -1,5 +1,5 @@
 import {visibleTeamsFor} from './access-scope';
-import {managedDepartmentTeams} from './department-access';
+import {departmentAdminScope} from './department-access';
 import type {StoredDepartment,StoredMember,StoredTeam} from './store';
 
 export type DispatchWarningRow={
@@ -34,10 +34,9 @@ export function isDispatchWarningMember(member:StoredMember){
 }
 
 export function dispatchWarningScope(actor:StoredMember,teams:StoredTeam[],departments:StoredDepartment[]){
-  const visible=actor.role==='OPERATOR'?[]:visibleTeamsFor(actor,teams);
-  if(actor.role!=='MANAGER'&&actor.role!=='OPERATOR')return visible;
-  const allowed=new Set([...visible,...managedDepartmentTeams(actor,departments,teams)].map(team=>team.id));
-  return teams.filter(team=>allowed.has(team.id));
+  const department=departmentAdminScope(actor,departments,teams);
+  if(department)return teams.filter(team=>department.teamIds.has(team.id));
+  return actor.role==='OPERATOR'?[]:visibleTeamsFor(actor,teams);
 }
 
 export function confirmedFirstDispatch(result:{syncStatus:string;warning?:string;values:Record<string,number>}|undefined){

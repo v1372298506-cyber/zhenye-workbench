@@ -26,7 +26,7 @@ import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} f
 import {managerRecords} from './manager-records';
 import {ManagementRefreshes} from './management-refresh';
 import { WorkbenchStore, type StoredDepartment, type StoredLeaveRequest, type StoredMember, type StoredTeam } from './store';
-import { belongsToDepartmentBrand, canViewDepartment, departmentContext, leadsDepartment, managedDepartmentTeams } from './department-access';
+import { belongsToDepartmentBrand, canViewDepartment, departmentAdminScope, departmentContext, leadsDepartment, managedDepartmentTeams, type DepartmentAdminScope } from './department-access';
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
@@ -54,10 +54,12 @@ import { createLibraryStorage } from './learning-library/create-storage';
 
 const store = new WorkbenchStore();
 const accountUser = (id?: string) => store.members.find(m=>m.id===id&&m.active)??store.members.find(m=>m.role==='OPERATOR'&&m.active)??store.members[0];
-const currentUser = (id?: string) => measureQueryStage('actorLookup',()=>{
+type WorkbenchActor=StoredMember&{departmentAccess?:DepartmentAdminScope};
+const currentUser = (id?: string):WorkbenchActor => measureQueryStage('actorLookup',()=>{
   const actor=accountUser(id),scope=departmentContext.getStore();
-  // Reuse the selected team's manager permissions without changing the account or reviewer identity.
-  return scope&&scope.actorId===id?{...actor,role:'MANAGER' as const,teamId:scope.teamId,permissions:[]}:actor;
+  const departmentAccess=departmentAdminScope(actor,store.departments??[],store.teams);
+  if(scope&&scope.actorId===id)return {...actor,departmentAccess,role:'MANAGER',teamId:scope.teamId,permissions:[]};
+  return departmentAccess?{...actor,departmentAccess}:actor;
 });
 const canManage = (role: Role) => role === 'MANAGER' || isAdmin({role});
 const canManagerEditMember = (actor:any, member:any) => actor.role==='MANAGER'&&!!actor.teamId&&member.teamId===actor.teamId&&member.role==='OPERATOR';
@@ -66,6 +68,22 @@ const scopedTeamIds = (actor:any) => new Set(teamsForActor(actor).map(team=>team
 const canAccessTeamScope = (actor:any,teamId:string|null|undefined) => measureQueryStage('scopeCheck',()=>canAccessTeam(actor,teamId,store.teams));
 const canAccessMemberScope = (actor:any,member:any) => measureQueryStage('scopeCheck',()=>canAccessMember(actor,member,store.teams));
 const isBrandScopedAdmin = (actor:any) => isBrandAdmin(actor);
+const isTeamAdmin = (actor:WorkbenchActor) => Boolean(actor.departmentAccess)||isAdmin(actor);
+const canAdminTeam = (actor:WorkbenchActor,teamId:string|null|undefined) =>
+  actor.departmentAccess?!!teamId&&actor.departmentAccess.teamIds.has(teamId):canAccessTeamScope(actor,teamId);
+const canReadDepartmentMember = (actor:WorkbenchActor,member:StoredMember|undefined) =>
+  !!member&&(member.role==='MANAGER'||member.role==='OPERATOR')&&!!member.teamId&&!!actor.departmentAccess?.teamIds.has(member.teamId);
+const canAdminMember = (actor:WorkbenchActor,member:StoredMember|undefined) => actor.departmentAccess
+  ?canReadDepartmentMember(actor,member)&&!(store.departments??[]).some(department=>department.headMemberId===member?.id)
+  :canAccessMemberScope(actor,member);
+const isOperatingDepartment = (actor:WorkbenchActor) => !!actor.departmentAccess&&!departmentContext.getStore()?.teamId;
+const reportTeamScope = (actor:WorkbenchActor,requestedTeamId?:string) => {
+  const department=isOperatingDepartment(actor)?actor.departmentAccess:undefined;
+  const teamId=department?requestedTeamId:actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
+  const teams=department?store.teams.filter(team=>department.teamIds.has(team.id)):teamsForActor(actor);
+  const fixedBrand=department?.brand??adminBrand(actor)??((actor.role==='MANAGER'||actor.role==='OPERATOR')?store.teams.find(team=>team.id===actor.teamId)?.brand??'ZHENYAN':undefined);
+  return {department,teamId,teams,fixedBrand,personal:actor.role==='OPERATOR'&&!department};
+};
 const validOrganizationBrand = (brand:unknown):brand is StoredTeam['brand']=>brand==='ZHENYAN'||brand==='YEMEI';
 const organizationName = (name:unknown)=>typeof name==='string'?name.trim():'';
 const libraryStorage = createLibraryStorage();
@@ -258,12 +276,17 @@ export class ApiController {
   @Get('me') me(@Headers('x-demo-user') id?: string) {
     const user=currentUser(id),account=accountUser(id);
     return {...publicMember(user),departmentLead:store.departments?.some(department=>leadsDepartment(account,department,store.teams))??false,
+      departmentAdmin:!!user.departmentAccess,departmentBrand:user.departmentAccess?.brand,
       departmentTeamId:departmentContext.getStore()?.teamId??null};
   }
   @Get('companies') companies() { return [company]; }
-  @Get('teams') listTeams(@Headers('x-demo-user') id?: string) { return visibleTeams(currentUser(id),store.teams); }
+  @Get('teams') listTeams(@Headers('x-demo-user') id?: string) {
+    const actor=currentUser(id);
+    return isOperatingDepartment(actor)?store.teams.filter(team=>canAdminTeam(actor,team.id)):visibleTeams(actor,store.teams);
+  }
   @Get('departments') listDepartments(@Headers('x-demo-user') id?:string) {
     const actor=currentUser(id);
+    if(isOperatingDepartment(actor))return store.departments.filter(department=>actor.departmentAccess?.departmentIds.has(department.id));
     const ownDepartment=store.teams.find(team=>team.id===actor.teamId)?.departmentId;
     return store.departments.filter(department=>canViewDepartment(actor,department,store.teams)||department.id===ownDepartment);
   }
@@ -272,22 +295,24 @@ export class ApiController {
   }
   @Get('members') listMembers(@Headers('x-demo-user') id?: string) {
     const user = currentUser(id);
-    return (isGlobalAdmin(user) ? store.members : isBrandScopedAdmin(user) ? store.members.filter((member)=>canAccessMemberScope(user,member)) : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
+    return (isOperatingDepartment(user)?store.members.filter(member=>canReadDepartmentMember(user,member)):
+      isGlobalAdmin(user) ? store.members : isBrandScopedAdmin(user) ? store.members.filter((member)=>canAccessMemberScope(user,member)) : store.members.filter((m) => m.teamId === user.teamId)).map(publicMember);
   }
   @Get('admin/leave-requests') listLeaveRequests(@Headers('x-demo-user') id?:string,@Query('status') status?:string) {
-    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};
-    const visible=store.leaveRequests.filter((request)=>isGlobalAdmin(actor)||isBrandScopedAdmin(actor)&&canAccessTeamScope(actor,request.teamId)||actor.role==='MANAGER'&&request.teamId===actor.teamId).filter((request)=>!status||request.status===status);
+    const actor=currentUser(id);if(actor.role==='OPERATOR'&&!actor.departmentAccess)return {error:'FORBIDDEN'};
+    const visible=store.leaveRequests.filter(request=>isGlobalAdmin(actor)||canAdminTeam(actor,request.teamId)).filter(request=>!status||request.status===status);
     return visible.map((request)=>{const member=store.members.find(item=>item.id===request.memberId),requester=store.members.find(item=>item.id===request.requestedBy),reviewer=store.members.find(item=>item.id===request.reviewerId);return {...request,memberName:member?.name??'已删除成员',memberUsername:member?.username??'',requesterName:requester?.name??'未知发起人',reviewerName:reviewer?.name??null};});
   }
   @Post('admin/members/:id/leave-requests') async createLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
-    const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
-    const member=store.members.find(item=>item.id===memberId);if(!member||member.teamId!==actor.teamId||member.role!=='OPERATOR'||!member.active||member.employmentStatus==='LEFT')return {error:'OUTSIDE_TEAM'};
+    const actor=currentUser(id);if(!actor.departmentAccess&&(actor.role!=='MANAGER'||!actor.teamId))return {error:'FORBIDDEN'};
+    const member=store.members.find(item=>item.id===memberId);if(!member?.teamId||member.role!=='OPERATOR'||!member.active||member.employmentStatus==='LEFT'||
+       (actor.departmentAccess?!canAdminMember(actor,member):member.teamId!==actor.teamId))return {error:'OUTSIDE_TEAM'};
     const leaveDate=String(body?.leaveDate??'');
     const dateError=leaveDateError(leaveDate,member.joinedAt);
     if(dateError)return {error:dateError};
     if(store.leaveRequests.some(request=>request.memberId===member.id&&request.status==='PENDING'))return {error:'LEAVE_REQUEST_PENDING'};
-    const request={id:randomUUID(),memberId:member.id,teamId:actor.teamId,requestedBy:actor.id,leaveDate,status:'PENDING' as const,submittedAt:new Date().toISOString(),reviewerId:null,reviewedAt:null,reviewNote:null};
-    store.leaveRequests.push(request);await store.save();await this.audit(id,'LEAVE_REQUEST_CREATE','LEAVE_REQUEST',request.id,{memberId:member.id,teamId:actor.teamId,leaveDate});return request;
+    const request={id:randomUUID(),memberId:member.id,teamId:member.teamId,requestedBy:actor.id,leaveDate,status:'PENDING' as const,submittedAt:new Date().toISOString(),reviewerId:null,reviewedAt:null,reviewNote:null};
+    store.leaveRequests.push(request);await store.save();await this.audit(id,'LEAVE_REQUEST_CREATE','LEAVE_REQUEST',request.id,{memberId:member.id,teamId:member.teamId,leaveDate});return request;
   }
   @Post('admin/members/:id/confirm-leave') async confirmMemberLeave(
     @Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any,
@@ -329,11 +354,12 @@ export class ApiController {
     return {...request,member:publicMember(member)};
   }
   @Patch('admin/leave-requests/:id') async reviewLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') requestId:string,@Body() body:any) {
-    const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};
+    const actor=currentUser(id);if(!isTeamAdmin(actor))return {error:'FORBIDDEN'};
     const request=store.leaveRequests.find(item=>item.id===requestId);if(!request)return {error:'NOT_FOUND'};if(request.status!=='PENDING')return {error:'LEAVE_REQUEST_ALREADY_REVIEWED'};
-    if(!canAccessTeamScope(actor,request.teamId))return {error:'OUTSIDE_SCOPE'};
+    if(!canAdminTeam(actor,request.teamId))return {error:'OUTSIDE_SCOPE'};
     const decision=String(body.decision??'');if(decision!=='APPROVE'&&decision!=='REJECT')return {error:'INVALID_LEAVE_DECISION'};
     const member=store.members.find(item=>item.id===request.memberId);
+    if(actor.departmentAccess&&!canAdminMember(actor,member))return {error:'OUTSIDE_SCOPE'};
     if(decision==='APPROVE'&&(!member||member.teamId!==request.teamId||member.employmentStatus==='LEFT')) {
       return {error:!member?'MEMBER_NOT_FOUND':member.teamId!==request.teamId?'LEAVE_REQUEST_TEAM_CHANGED':'MEMBER_ALREADY_LEFT'};
     }
@@ -351,18 +377,19 @@ export class ApiController {
     return {...request,member:member?publicMember(member):null};
   }
   @Get('member-vacations') async memberVacations(@Headers('x-demo-user') id:string|undefined,@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shiftDate(shanghaiDate(),30),@Query('teamId') requestedTeamId?:string) {
-    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(teamId&&!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
-    const rows=await store.memberVacations({teamId:teamId??undefined,startDate,endDate});return rows.map(item=>{const member=store.members.find(value=>value.id===item.memberId);return {...item,memberName:member?.name??'已删除成员',memberUsername:member?.username??'—'};});
+    const actor=currentUser(id);if(actor.role==='OPERATOR'&&!actor.departmentAccess)return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
+    const teamId=actor.departmentAccess?(requestedTeamId??departmentContext.getStore()?.teamId):actor.role==='MANAGER'?actor.teamId:requestedTeamId;
+    if(teamId&&!canAdminTeam(actor,teamId))return {error:'OUTSIDE_SCOPE'};
+    const rows=await store.memberVacations({teamId:teamId??undefined,teamIds:actor.departmentAccess?[...actor.departmentAccess.teamIds]:undefined,startDate,endDate});return rows.map(item=>{const member=store.members.find(value=>value.id===item.memberId);return {...item,memberName:member?.name??'已删除成员',memberUsername:member?.username??'—'};});
   }
   @Post('member-vacations') async createMemberVacation(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
-    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};const member=store.members.find(item=>item.id===String(body.memberId));const startDate=String(body.startDate??''),endDate=String(body.endDate??'');
+    const actor=currentUser(id);if(actor.role==='OPERATOR'&&!actor.departmentAccess)return {error:'FORBIDDEN'};const member=store.members.find(item=>item.id===String(body.memberId));const startDate=String(body.startDate??''),endDate=String(body.endDate??'');
     if(!member||member.role!=='OPERATOR'||!member.active||member.employmentStatus==='LEFT'||!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_VACATION'};
-    if(!canAccessMemberScope(actor,member)||(actor.role==='MANAGER'&&member.teamId!==actor.teamId))return {error:'OUTSIDE_SCOPE'};
+    if(!canAdminMember(actor,member))return {error:'OUTSIDE_SCOPE'};
     const item=await store.createMemberVacation({memberId:member.id,teamId:member.teamId!,startDate,endDate,note:String(body.note??'').trim().slice(0,200)||null,createdBy:actor.id});await this.audit(id,'MEMBER_VACATION_CREATE','MEMBER_VACATION',item.id,{memberId:member.id,teamId:member.teamId,startDate,endDate});return {...item,memberName:member.name,memberUsername:member.username};
   }
   @Delete('member-vacations/:id') async deleteMemberVacation(@Headers('x-demo-user') id:string|undefined,@Param('id') vacationId:string) {
-    const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};const item=(await store.memberVacations({})).find(value=>value.id===vacationId);if(!item)return {error:'NOT_FOUND'};if(!canAccessTeamScope(actor,item.teamId))return {error:'OUTSIDE_SCOPE'};await store.deleteMemberVacation(item.id);await this.audit(id,'MEMBER_VACATION_DELETE','MEMBER_VACATION',item.id,{memberId:item.memberId,teamId:item.teamId,startDate:item.startDate,endDate:item.endDate});return {success:true};
+    const actor=currentUser(id);if(actor.role==='OPERATOR'&&!actor.departmentAccess)return {error:'FORBIDDEN'};const item=(await store.memberVacations({})).find(value=>value.id===vacationId);if(!item)return {error:'NOT_FOUND'};if(!canAdminTeam(actor,item.teamId))return {error:'OUTSIDE_SCOPE'};await store.deleteMemberVacation(item.id);await this.audit(id,'MEMBER_VACATION_DELETE','MEMBER_VACATION',item.id,{memberId:item.memberId,teamId:item.teamId,startDate:item.startDate,endDate:item.endDate});return {success:true};
   }
   @Get('management-reviews') async managementReviews(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
     const actor=currentUser(id);if(actor.role==='OPERATOR')return {error:'FORBIDDEN'};if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return {error:'INVALID_DATE'};
@@ -873,49 +900,53 @@ export class ApiController {
     return this.saveDepartment(actor,body,department);
   }
   @Post('admin/teams') async createTeam(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
-    const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
-    const ownBrand=adminBrand(actor),brand=body.brand??ownBrand??'ZHENYAN';
+    const actor=currentUser(id);if (!isTeamAdmin(actor)) return { error: 'FORBIDDEN' };
+    const ownBrand=actor.departmentAccess?.brand??adminBrand(actor),brand=body.brand??ownBrand??'ZHENYAN';
     if(!validOrganizationBrand(brand))return {error:'INVALID_BRAND'};
     if(ownBrand&&brand!==ownBrand)return {error:'OUTSIDE_SCOPE'};
     const name=organizationName(body.name);
     if(!name||name.length>80)return {error:'INVALID_TEAM_NAME'};
     const departmentId=body.departmentId??null;
+    if(actor.departmentAccess&&!actor.departmentAccess.departmentIds.has(departmentId))return {error:'OUTSIDE_SCOPE'};
     if(departmentId!==null&&!store.departments.some(item=>item.id===departmentId&&item.brand===brand))return {error:'INVALID_TEAM_DEPARTMENT'};
     const team:StoredTeam={id:`team-${randomUUID()}`,companyId:company.id,name,brand,departmentId};
     store.teams.push(team);
     await store.save(); await this.audit(id,'TEAM_CREATE','TEAM',team.id,{name,brand,departmentId}); return team;
   }
   @Patch('admin/teams/:id') async updateTeam(@Headers('x-demo-user') id: string | undefined, @Param('id') teamId: string, @Body() body: any) {
-    const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
+    const actor=currentUser(id);if (!isTeamAdmin(actor)) return { error: 'FORBIDDEN' };
     const team = store.teams.find((item) => item.id === teamId); if (!team) return { error: 'NOT_FOUND' };
-    if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
-    if(isBrandScopedAdmin(actor)&&body.brand!==undefined)return {error:'BRAND_CHANGE_FORBIDDEN'};
+    if(!canAdminTeam(actor,teamId))return {error:'OUTSIDE_SCOPE'};
+    if((isBrandScopedAdmin(actor)||actor.departmentAccess)&&body.brand!==undefined)return {error:'BRAND_CHANGE_FORBIDDEN'};
     const name=body.name===undefined?team.name:organizationName(body.name);
     if(!name||name.length>80)return {error:'INVALID_TEAM_NAME'};
     const brand=body.brand===undefined?team.brand:body.brand;
     if(!validOrganizationBrand(brand))return {error:'INVALID_BRAND'};
     const departmentId=body.departmentId===undefined?(brand===team.brand?team.departmentId??null:null):body.departmentId;
+    if(actor.departmentAccess&&(!departmentId||!actor.departmentAccess.departmentIds.has(departmentId)))return {error:'OUTSIDE_SCOPE'};
     if(departmentId!==null&&!store.departments.some(item=>item.id===departmentId&&item.brand===brand))return {error:'INVALID_TEAM_DEPARTMENT'};
     Object.assign(team,{name,brand,departmentId});
     await store.save(); await this.audit(id,'TEAM_UPDATE','TEAM',team.id,{name,brand,departmentId}); return team;
   }
   @Delete('admin/teams/:id') async deleteTeam(@Headers('x-demo-user') id:string|undefined,@Param('id') teamId:string) {
-    const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
+    const actor=currentUser(id);if(!isTeamAdmin(actor))return {error:'FORBIDDEN'};if(!canAdminTeam(actor,teamId))return {error:'OUTSIDE_SCOPE'};
     if(store.members.some((member)=>member.teamId===teamId))return {error:'TEAM_NOT_EMPTY'};
     const index=store.teams.findIndex((team)=>team.id===teamId);if(index<0)return {error:'NOT_FOUND'};
     const teamName=store.teams[index].name;store.teams.splice(index,1); for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].teamId===teamId)store.goals.splice(i,1); await store.save();await this.audit(id,'TEAM_DELETE','TEAM',teamId,{name:teamName});return {success:true};
   }
   @Post('admin/members') async createMember(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
-    const actor=currentUser(id);if(!isAdmin(actor)&&actor.role!=='MANAGER')return {error:'FORBIDDEN'};if(actor.role==='MANAGER'&&!actor.teamId)return {error:'MANAGER_TEAM_REQUIRED'};
+    const actor=currentUser(id);const manager=actor.role==='MANAGER'&&!actor.departmentAccess;
+    if(!isTeamAdmin(actor)&&!manager)return {error:'FORBIDDEN'};if(manager&&!actor.teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     const username = normalizeUsername(body.username);
     if (!username || store.members.some((item) => normalizeUsername(item.username) === username)) return { error: 'INVALID_OR_DUPLICATE_USERNAME' };
     const initialPassword=String(body.initialPassword??''); if (initialPassword.length<8) return { error:'PASSWORD_TOO_SHORT' };
     const crmEmployeeId=body.crmEmployeeId ? String(body.crmEmployeeId).trim() : null;
-    const role=(actor.role==='MANAGER'?'OPERATOR':body.role??'OPERATOR') as Role; const teamId=actor.role==='MANAGER'?actor.teamId:body.teamId??null;
-    if(isBrandScopedAdmin(actor)&&(!['OPERATOR','MANAGER'].includes(role)||!canAccessTeamScope(actor,teamId)))return {error:'OUTSIDE_SCOPE'};
+    const role=(manager?'OPERATOR':body.role??'OPERATOR') as Role; const teamId=manager?actor.teamId:body.teamId??null;
+    if((isBrandScopedAdmin(actor)||actor.departmentAccess)&&(!['OPERATOR','MANAGER'].includes(role)||!canAdminTeam(actor,teamId)))return {error:'OUTSIDE_SCOPE'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
     const previousBinding=crmEmployeeId ? store.members.find((item)=>item.crmEmployeeId===crmEmployeeId) : undefined;
+    if(actor.departmentAccess&&previousBinding&&!canAdminMember(actor,previousBinding))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if (previousBinding?.active) return { error:'DUPLICATE_CRM_EMPLOYEE_ID', memberName:previousBinding.name };
     if (previousBinding) previousBinding.crmEmployeeId=null;
     const joinedAt=/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt??''))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():new Date().toISOString();
@@ -926,7 +957,7 @@ export class ApiController {
   @Patch('admin/members/:id') async updateMember(@Headers('x-demo-user') id: string | undefined, @Param('id') memberId: string, @Body() body: any) {
     const actor=currentUser(id);
     const member = store.members.find((item) => item.id === memberId); if (!member) return { error: 'NOT_FOUND' };
-    if(actor.role==='MANAGER'){
+    if(actor.role==='MANAGER'&&!actor.departmentAccess){
       if(!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};
       if(Object.keys(body).some((key)=>!['name','username','crmEmployeeId'].includes(key)))return {error:'MANAGER_MEMBER_FIELD_FORBIDDEN'};
       const username=body.username===undefined?member.username:normalizeUsername(body.username);
@@ -938,13 +969,16 @@ export class ApiController {
       if(securityChanged)member.tokenVersion++;
       await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]);await this.audit(id,'MEMBER_PROFILE_UPDATE','MEMBER',member.id,{name:member.name,username:member.username,crmEmployeeId:member.crmEmployeeId,editorRole:'MANAGER'});return publicMember(member);
     }
-    if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
+    if (!isTeamAdmin(actor)) return { error: 'FORBIDDEN' };
+    if(actor.departmentAccess&&(!canAdminMember(actor,member)||body.role!==undefined&&!['OPERATOR','MANAGER'].includes(body.role)||body.teamId!==undefined&&!canAdminTeam(actor,body.teamId)))return {error:'OUTSIDE_SCOPE'};
     if(isBrandScopedAdmin(actor)&&(!canAccessMemberScope(actor,member)||body.role==='SUPER_ADMIN'||body.role==='ZHENYAN_ADMIN'||body.role==='YEMEI_ADMIN'||body.teamId!==undefined&&!canAccessTeamScope(actor,body.teamId)))return {error:'OUTSIDE_SCOPE'};
     if(member.role==='SUPER_ADMIN'&&(body.role&&body.role!=='SUPER_ADMIN'))return {error:'CANNOT_CHANGE_SUPER_ADMIN'};
     const username=body.username===undefined?member.username:normalizeUsername(body.username);
     const crmEmployeeId=body.crmEmployeeId===undefined?member.crmEmployeeId:(body.crmEmployeeId?String(body.crmEmployeeId).trim():null);
     const role=(body.role??member.role) as Role; const teamId=body.teamId===undefined?member.teamId:body.teamId;
     if(!username||store.members.some((item)=>item.id!==memberId&&normalizeUsername(item.username)===username))return {error:'INVALID_OR_DUPLICATE_USERNAME'};
+    if(actor.departmentAccess&&crmEmployeeId&&crmEmployeeId!==member.crmEmployeeId&&
+       store.members.some(item=>item.id!==memberId&&item.crmEmployeeId===crmEmployeeId&&!canAdminMember(actor,item)))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
@@ -957,13 +991,13 @@ export class ApiController {
     if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await this.syncJoinedAt([member]); await this.audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
   @Post('admin/members/batch-permissions') async batchUpdateMemberPermissions(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
-    const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};
+    const actor=currentUser(id);if(!isTeamAdmin(actor))return {error:'FORBIDDEN'};
     const role=String(body.role??'') as Role;
     if(role!=='MANAGER'&&role!=='OPERATOR')return {error:'INVALID_ROLE'};
     const memberIds=Array.isArray(body.memberIds)?[...new Set(body.memberIds.map(String))]:[];
     if(!memberIds.length)return {error:'MEMBERS_REQUIRED'};
     const members=store.members.filter(member=>memberIds.includes(member.id));
-    if(members.length!==memberIds.length||members.some(member=>member.role!==role)||members.some(member=>!canAccessMemberScope(actor,member)))return {error:'INVALID_BATCH_MEMBERS'};
+    if(members.length!==memberIds.length||members.some(member=>member.role!==role||!canAdminMember(actor,member)))return {error:'INVALID_BATCH_MEMBERS'};
     const permissions=normalizedPermissions(role,body.permissions);
     if(!hasRequiredHomeModule(role,permissions))return {error:'HOME_MODULE_REQUIRED'};
     for(const member of members)member.permissions=permissions;
@@ -972,15 +1006,16 @@ export class ApiController {
     return {updated:members.length,role,permissions};
   }
   @Delete('admin/members/:id') async deleteMember(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string) {
-    const actor=currentUser(id);if(!isAdmin(actor))return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
+    const actor=currentUser(id);if(!isTeamAdmin(actor))return {error:'FORBIDDEN'};if(memberId===actor.id)return {error:'CANNOT_DELETE_SELF'};
     const index=store.members.findIndex((member)=>member.id===memberId);if(index<0)return {error:'NOT_FOUND'};if(store.members[index].role==='SUPER_ADMIN')return {error:'CANNOT_DELETE_SUPER_ADMIN'};
-    if(!canAccessMemberScope(actor,store.members[index]))return {error:'OUTSIDE_SCOPE'};
+    if(!canAdminMember(actor,store.members[index]))return {error:'OUTSIDE_SCOPE'};
     if(store.members[index].employmentStatus==='LEFT'||store.leaveRequests.some(request=>request.memberId===memberId&&request.status!=='REJECTED'))return {error:'LEAVE_HISTORY_REQUIRED'};
+    if(actor.departmentAccess&&store.tasks.some(task=>(task.assigneeId===memberId||task.creatorId===memberId)&&!canAdminTeam(actor,task.teamId)))return {error:'OUTSIDE_SCOPE'};
     const memberName=store.members[index].name;store.members.splice(index,1);for(let i=store.goals.length-1;i>=0;i--)if(store.goals[i].userId===memberId)store.goals.splice(i,1);for(let i=store.tasks.length-1;i>=0;i--)if(store.tasks[i].assigneeId===memberId||store.tasks[i].creatorId===memberId)store.tasks.splice(i,1);await store.save();await this.audit(id,'MEMBER_DELETE','MEMBER',memberId,{name:memberName});return {success:true};
   }
   @Post('admin/members/:id/reset-password') async resetPassword(@Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:any) {
     const actor=currentUser(id);const member=store.members.find((item)=>item.id===memberId); const password=String(body.initialPassword??'');
-    if (!member) return { error:'NOT_FOUND' };if(!isAdmin(actor)&&!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};if(isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'}; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,false); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name,editorRole:actor.role}); return { success:true };
+    if (!member) return { error:'NOT_FOUND' };if(!isTeamAdmin(actor)&&!canManagerEditMember(actor,member))return {error:'FORBIDDEN'};if((isBrandScopedAdmin(actor)||actor.departmentAccess)&&!canAdminMember(actor,member))return {error:'OUTSIDE_SCOPE'}; if (password.length<8) return { error:'PASSWORD_TOO_SHORT' }; setPassword(member,password,false); await store.save(); await this.audit(id,'MEMBER_PASSWORD_RESET','MEMBER',member.id,{name:member.name,editorRole:actor.role}); return { success:true };
   }
   @Post('admin/metric-definitions') async createMetric(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     if (currentUser(id).role !== 'SUPER_ADMIN') return { error: 'FORBIDDEN' };
@@ -995,10 +1030,10 @@ export class ApiController {
   }
   @Post('admin/goals') async createGoal(@Headers('x-demo-user') id: string | undefined, @Body() body: any) {
     const actor=currentUser(id);
-    if (actor.role === 'OPERATOR') return { error: 'FORBIDDEN' };
+    if (actor.role === 'OPERATOR'&&!actor.departmentAccess) return { error: 'FORBIDDEN' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.month))) return {error:'INVALID_MONTH'};
     const scope=body.scope === 'TEAM' ? 'TEAM' : 'USER';
-    if(scope==='TEAM'&&!isAdmin(actor))return {error:'TEAM_GOAL_ADMIN_REQUIRED',message:'小组月目标由全局超管或本品牌超管设置。'};
+    if(scope==='TEAM'&&!isTeamAdmin(actor))return {error:'TEAM_GOAL_ADMIN_REQUIRED',message:'小组月目标由授权范围内的超管设置。'};
     const targetIds:string[]=Array.isArray(body.targetIds) ? body.targetIds.map(String) : [String(scope==='TEAM'?body.teamId:body.userId)].filter(Boolean);
     const metricTargets:Array<{metricCode:string;target:number}>=Array.isArray(body.metricTargets) ? body.metricTargets : [{metricCode:String(body.metricCode),target:Number(body.target)}];
     if (!targetIds.length || !metricTargets.length || metricTargets.some((item)=>!['first_dispatch_customers','gmv'].includes(item.metricCode)||!Number.isFinite(Number(item.target))||Number(item.target)<0||item.metricCode==='first_dispatch_customers'&&!Number.isSafeInteger(Number(item.target)))) return { error:'INVALID_GOAL_BATCH' };
@@ -1015,15 +1050,19 @@ export class ApiController {
     await store.save(); await this.audit(id,'GOAL_BATCH_SAVE','GOAL',undefined,{month:String(body.month),scope,count:results.length}); return { created:results.length, goals:results };
   }
   @Patch('admin/goals/:id') async updateGoal(@Headers('x-demo-user') id: string | undefined, @Param('id') goalId: string, @Body() body: any) {
-    const actor=currentUser(id);if (!isAdmin(actor)) return { error: 'FORBIDDEN' };
+    const actor=currentUser(id);if (!isTeamAdmin(actor)) return { error: 'FORBIDDEN' };
     const goal = store.goals.find((item) => item.id === goalId); if (!goal) return { error: 'NOT_FOUND' };
     if(!canWriteGoal(actor,goal.scope,goal.scope==='TEAM'?goal.teamId:goal.userId,store.members,store.teams))return {error:'OUTSIDE_SCOPE'};
     if((['scope','teamId','userId'] as const).some(key=>body[key]!==undefined&&body[key]!==goal[key]))return {error:'GOAL_OWNER_IMMUTABLE'};
     if(!['first_dispatch_customers','gmv'].includes(goal.metricCode)||body.metricCode!==undefined&&body.metricCode!==goal.metricCode)return {error:'HISTORICAL_GOAL_READ_ONLY'};
-    Object.assign(goal, { ...body, id: goal.id, target: body.target === undefined ? goal.target : Number(body.target) }); await store.save(); await this.audit(id,'GOAL_UPDATE','GOAL',goal.id,{month:goal.month,metricCode:goal.metricCode,target:goal.target}); return goal;
+    const month=body.month===undefined?goal.month:String(body.month);
+    const target=body.target===undefined?goal.target:Number(body.target);
+    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return {error:'INVALID_MONTH'};
+    if(!Number.isFinite(target)||target<0||goal.metricCode==='first_dispatch_customers'&&!Number.isSafeInteger(target))return {error:'INVALID_GOAL_BATCH'};
+    Object.assign(goal,{month,target}); await store.save(); await this.audit(id,'GOAL_UPDATE','GOAL',goal.id,{month,target,metricCode:goal.metricCode}); return goal;
   }
   @Delete('admin/goals/:id') async deleteGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
-    const actor=currentUser(id);if (!isAdmin(actor)) return { error:'FORBIDDEN' };
+    const actor=currentUser(id);if (!isTeamAdmin(actor)) return { error:'FORBIDDEN' };
     const index=store.goals.findIndex((goal)=>goal.id===goalId); if(index<0)return { error:'NOT_FOUND' };
     const goal=store.goals[index];
     if(!['first_dispatch_customers','gmv'].includes(goal.metricCode))return {error:'HISTORICAL_GOAL_READ_ONLY'};
@@ -1033,12 +1072,16 @@ export class ApiController {
   @Get('metric-definitions') metricDefinitions() { const metrics=store.metrics.filter((m)=>m.enabled);return metrics.some(m=>m.code==='first_dispatch_customers')?metrics:[...metrics,{id:'first-dispatch-goal',code:'first_dispatch_customers',name:'派单客资',unit:'人',crmField:'first_dispatch_customers',enabled:true}]; }
   @Get('goals') listGoals(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth()) {
     const user = currentUser(id);
-    return store.goals.filter((g) => (month === 'all' || g.month === month) && canReadGoal(user, g, store.members) && (!isBrandScopedAdmin(user)||(g.scope==='TEAM'?canAccessTeamScope(user,g.teamId):canAccessMemberScope(user,store.members.find(member=>member.id===g.userId)))));
+    const scopeActor=isOperatingDepartment(user)?user:{...user,departmentAccess:undefined};
+    return store.goals.filter((g) => (month === 'all' || g.month === month) && canReadGoal(scopeActor, g, store.members) && (!isBrandScopedAdmin(user)||(g.scope==='TEAM'?canAccessTeamScope(user,g.teamId):canAccessMemberScope(user,store.members.find(member=>member.id===g.userId)))));
   }
   @Get('daily-goals') listDailyGoals(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
-    const user=currentUser(id);const allowed=(goal:any)=>isGlobalAdmin(user)||isBrandScopedAdmin(user)&&canAccessMemberScope(user,store.members.find((member)=>member.id===goal.userId))||goal.userId===user.id||(user.role==='MANAGER'&&store.members.find((member)=>member.id===goal.userId)?.teamId===user.teamId);
+    const user=currentUser(id);const department=isOperatingDepartment(user);
+    const visibleMember=(member:StoredMember|undefined)=>!!member&&(department?canReadDepartmentMember(user,member):
+      isGlobalAdmin(user)||isBrandScopedAdmin(user)&&canAccessMemberScope(user,member)||member.id===user.id||(user.role==='MANAGER'&&member.teamId===user.teamId));
+    const allowed=(goal:any)=>isGlobalAdmin(user)||goal.userId===user.id||visibleMember(store.members.find(member=>member.id===goal.userId));
     if(date==='all')return store.dailyGoals.filter(allowed);
-    const members=store.members.filter((member)=>member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'&&(isGlobalAdmin(user)||isBrandScopedAdmin(user)&&canAccessMemberScope(user,member)||member.id===user.id||(user.role==='MANAGER'&&member.teamId===user.teamId)));
+    const members=store.members.filter((member)=>member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'&&visibleMember(member));
     return members.map((member)=>{const manual=dailyDispatchGoal(store.dailyGoals,member.id,date),onboarding=onboardingDispatchTarget(member.joinedAt,date),manualTarget=Number(manual?.target??0);if(manual&&manualTarget>=onboarding.target)return {...manual,source:'MANUAL',onboardingTarget:onboarding.target,onboardingStage:onboarding.stage,onboardingDay:onboarding.dayNumber};return {id:`onboarding-${date}-${member.id}`,date,userId:member.id,target:onboarding.target,creatorId:'SYSTEM',createdAt:member.joinedAt,metricCode:'first_dispatch_customers',source:'ONBOARDING',onboardingTarget:onboarding.target,onboardingStage:onboarding.stage,onboardingDay:onboarding.dayNumber};});
   }
   @Get('operating-accounts') async listOperatingAccounts(@Headers('x-demo-user') id?:string,@Query('userId') requestedUserId?:string) {
@@ -1083,17 +1126,17 @@ export class ApiController {
     const actor=currentUser(id); if(actor.role==='OPERATOR')return {error:'FORBIDDEN'}; const report=store.dailyReports.find((item)=>item.id===reportId); if(!report)return {error:'NOT_FOUND'}; const member=store.members.find((item)=>item.id===report.userId); if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'}; if(isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'}; const status=body.status==='APPROVED'?'APPROVED':body.status==='NEEDS补充'?'NEEDS补充':null; if(!status)return {error:'INVALID_REVIEW_STATUS'}; const reviewedAt=new Date().toISOString();const saved=await store.updateDailyReport(report.id,{status,reviewerId:actor.id,reviewNote:body.reviewNote?String(body.reviewNote):null,reviewedAt,updatedAt:reviewedAt});await this.audit(id,'DAILY_REPORT_REVIEW','DAILY_REPORT',saved.id,{status});return saved;
   }
   @Post('daily-goals/batch') async setDailyGoals(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
-    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const requestedDate=String(body.date??'');const startDate=String(body.startDate??requestedDate??shanghaiDate());const endDate=String(body.endDate??startDate);const target=Number(body.target);const targetIds:string[]=Array.isArray(body.targetIds)?body.targetIds.map(String):[];
+    const actor=currentUser(id);if(!canManage(actor.role)&&!actor.departmentAccess)return {error:'FORBIDDEN'};const requestedDate=String(body.date??'');const startDate=String(body.startDate??requestedDate??shanghaiDate());const endDate=String(body.endDate??startDate);const target=Number(body.target);const targetIds:string[]=Array.isArray(body.targetIds)?body.targetIds.map(String):[];
     const isLongTerm=requestedDate==='LONG_TERM';const dates=isLongTerm?['LONG_TERM']:[] as string[];
     if(!isLongTerm){if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||shiftDate(startDate,30)<endDate)return {error:'INVALID_DAILY_GOAL_RANGE'};for(let date=startDate;date<=endDate;date=shiftDate(date,1))dates.push(date);}
     if(!Number.isSafeInteger(target)||target<0||!targetIds.length)return {error:'INVALID_DAILY_GOAL'};
-    const allowed=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(isGlobalAdmin(actor)||isBrandScopedAdmin(actor)&&canAccessMemberScope(actor,member)||member.teamId===actor.teamId));if(targetIds.some((targetId)=>!allowed.some((member)=>member.id===targetId)))return {error:'OUTSIDE_TEAM'};
+    const allowed=store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(actor.departmentAccess?canReadDepartmentMember(actor,member):isGlobalAdmin(actor)||isBrandScopedAdmin(actor)&&canAccessMemberScope(actor,member)||member.teamId===actor.teamId));if(targetIds.some((targetId)=>!allowed.some((member)=>member.id===targetId)))return {error:'OUTSIDE_TEAM'};
     if(!isLongTerm&&dates.some((date)=>targetIds.some((targetId)=>target<onboardingDispatchTarget(allowed.find((member)=>member.id===targetId)!.joinedAt,date).target)))return {error:'BELOW_ONBOARDING_REQUIREMENT'};
     const results:any[]=[];for(const date of dates)for(const targetId of targetIds){const existing=dailyDispatchGoal(store.dailyGoals,targetId,date)?.date===date?dailyDispatchGoal(store.dailyGoals,targetId,date):undefined;if(existing){existing.target=target;existing.creatorId=actor.id;results.push(existing);}else{const goal:any={id:`daily-${Date.now()}-${results.length}`,date,userId:targetId,metricCode:'first_dispatch_customers',target,creatorId:actor.id,createdAt:new Date().toISOString()};store.dailyGoals.push(goal);results.push(goal);}}
     await store.save();await this.audit(id,'DAILY_GOAL_BATCH_SAVE','DAILY_GOAL',undefined,{startDate:isLongTerm?'LONG_TERM':startDate,endDate:isLongTerm?'LONG_TERM':endDate,target,memberCount:targetIds.length,dateCount:dates.length,count:results.length});return {saved:results.length,dates:dates.length,goals:results};
   }
   @Delete('daily-goals/:id') async deleteDailyGoal(@Headers('x-demo-user') id:string|undefined,@Param('id') goalId:string) {
-    const actor=currentUser(id);if(!canManage(actor.role))return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const goal=store.dailyGoals[index];const member=store.members.find((item)=>item.id===goal.userId);if(actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};if(isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'};store.dailyGoals.splice(index,1);await store.save();await this.audit(id,'DAILY_GOAL_DELETE','DAILY_GOAL',goalId,{date:goal.date,userId:goal.userId,target:goal.target});return {success:true};
+    const actor=currentUser(id);if(!canManage(actor.role)&&!actor.departmentAccess)return {error:'FORBIDDEN'};const index=store.dailyGoals.findIndex((goal)=>goal.id===goalId);if(index<0)return {error:'NOT_FOUND'};const goal=store.dailyGoals[index];const member=store.members.find((item)=>item.id===goal.userId);if(!actor.departmentAccess&&actor.role==='MANAGER'&&member?.teamId!==actor.teamId)return {error:'OUTSIDE_TEAM'};if(actor.departmentAccess?!canReadDepartmentMember(actor,member):isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'OUTSIDE_SCOPE'};store.dailyGoals.splice(index,1);await store.save();await this.audit(id,'DAILY_GOAL_DELETE','DAILY_GOAL',goalId,{date:goal.date,userId:goal.userId,target:goal.target});return {success:true};
   }
   @Get('metrics/daily-guidance') async dailyGuidance(@Headers('x-demo-user') id?:string) {
     const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
@@ -1122,17 +1165,18 @@ export class ApiController {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
     const endDate=shiftDate(`${month}-01`,-1);
     if(reference!==undefined&&reference!=='TEAM'&&reference!=='BRAND')return {error:'INVALID_SCOPE'};
-    if(requestedTeamId&&!canAccessTeamScope(actor,requestedTeamId))return {error:'OUTSIDE_SCOPE'};
+    const {teamId:reportTeamId,teams:reportTeams,personal}=reportTeamScope(actor,requestedTeamId);
+    if(requestedTeamId&&!(isOperatingDepartment(actor)?canAdminTeam(actor,requestedTeamId):canAccessTeamScope(actor,requestedTeamId)))return {error:'OUTSIDE_SCOPE'};
     let members=boardMembers(actor,store.members,requestedTeamId).filter(member=>!requestedTeamId||member.teamId===requestedTeamId);
     if(requestedUserId!==undefined||requestedBrand!==undefined){
       if(reference!==undefined)return {error:'INVALID_SCOPE'};
       if(requestedBrand!==undefined&&!['ALL','ZHENYAN','YEMEI'].includes(requestedBrand))return {error:'INVALID_BRAND'};
-      if(requestedBrand&&requestedBrand!=='ALL'&&!isGlobalAdmin(actor)&&!teamsForActor(actor).some(team=>(team.brand??'ZHENYAN')===requestedBrand))return {error:'OUTSIDE_SCOPE'};
-      const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
-      const teamIds=new Set(teamsForActor(actor).filter(team=>(!teamId||team.id===teamId)&&(!requestedBrand||requestedBrand==='ALL'||(team.brand??'ZHENYAN')===requestedBrand)).map(team=>team.id));
+      if(requestedBrand&&requestedBrand!=='ALL'&&!isGlobalAdmin(actor)&&!reportTeams.some(team=>(team.brand??'ZHENYAN')===requestedBrand))return {error:'OUTSIDE_SCOPE'};
+      const teamId=reportTeamId;
+      const teamIds=new Set(reportTeams.filter(team=>(!teamId||team.id===teamId)&&(!requestedBrand||requestedBrand==='ALL'||(team.brand??'ZHENYAN')===requestedBrand)).map(team=>team.id));
       if(teamId&&!teamIds.has(teamId))return {error:'OUTSIDE_SCOPE'};
       const allowed=store.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??''));
-      const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;
+      const userId=personal?actor.id:requestedUserId;
       if(userId&&!allowed.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
       members=userId?allowed.filter(member=>member.id===userId):allowed;
     }
@@ -1174,25 +1218,27 @@ export class ApiController {
   }
   @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview',@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);
-    if(actor.role==='OPERATOR'&&section==='members')return {error:'FORBIDDEN'};
-    const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
+    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if(personal&&section==='members')return {error:'FORBIDDEN'};
     if(teamId&&!store.teams.some(team=>team.id===teamId))return {error:'INVALID_TEAM'};
-    if(teamId&&!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};
+    if(teamId&&!teams.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
-    const effectiveBrand=(actor.role==='MANAGER'||actor.role==='OPERATOR')?(store.teams.find(team=>team.id===actor.teamId)?.brand??'ZHENYAN'):isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brand;
-    const scopedTeams=teamsForActor(actor).filter(team=>(!teamId||team.id===teamId)&&(effectiveBrand==='ALL'||(team.brand??'ZHENYAN')===effectiveBrand));
+    if(department&&brand!=='ALL'&&brand!==department.brand)return {error:'OUTSIDE_SCOPE'};
+    const effectiveBrand=fixedBrand??brand;
+    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(effectiveBrand==='ALL'||(team.brand??'ZHENYAN')===effectiveBrand));
     if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map(team=>team.id));const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;
+    const teamIds=new Set(scopedTeams.map(team=>team.id));const userId=personal?actor.id:requestedUserId;
     const allowed=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));
     if(userId&&!allowed.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
     if(userId&&section==='members')return {error:'FORBIDDEN'};
     const members=userId?allowed.filter(member=>member.id===userId):allowed;
     const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-    if((teamId||userId)&&!ids.length)return {error:'CRM_BINDING_REQUIRED'};
-    const scope={brand:effectiveBrand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired:!!teamId||!!userId};
-    const scopeIds=teamId||userId?ids:[];
+    const bindingRequired=!!(department||teamId||userId);
+    if(bindingRequired&&!ids.length)return {error:'CRM_BINDING_REQUIRED'};
+    const scope={brand:effectiveBrand as 'ALL'|'ZHENYAN'|'YEMEI',bindingRequired};
+    const scopeIds=bindingRequired?ids:[];
     try {
       if(section==='dispatch-city'){
         const raw=await this.crm.dispatchCities({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
@@ -1202,7 +1248,7 @@ export class ApiController {
       if(section==='dispatch-top'){
         const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
         const projects=rankDispatchProjects(rows);
-        const partial=!!(teamId||userId)&&members.some(member=>!member.crmEmployeeId);
+        const partial=bindingRequired&&members.some(member=>!member.crmEmployeeId);
         return {section,teamId,brand:effectiveBrand,...period,projects,syncStatus:'SUCCESS',warning:partial?'部分成员未绑定 CRM，榜单仅覆盖已绑定成员。':undefined,updatedAt:new Date().toISOString()};
       }
       if(section==='summary'){
@@ -1294,11 +1340,15 @@ export class ApiController {
   }
   @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('summaryOnly') summaryOnly?:string,@Query('rowsOnly') rowsOnly?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;const actorBrand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'||actor.role==='OPERATOR'||isBrandScopedAdmin(actor)?actorBrand:requested;
-    const scopedTeams=teamsForActor(actor).filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
+    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
+    const brand=fixedBrand??requested;
+    const userId=personal?actor.id:requestedUserId;
+    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
     const teamIds=new Set(scopedTeams.map((team)=>team.id));const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some((member)=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
-    const selected=userId?allowedMembers.filter((member)=>member.id===userId):teamId?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const scope={startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!teamId||!!userId};
+    const selected=userId?allowedMembers.filter((member)=>member.id===userId):(department||teamId)?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const scope={startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!(department||teamId||userId)};
     const loadRows=async()=>{
       const entities=userId?selected:teamId?allowedMembers:scopedTeams;
       const rowMembers=entities.map((entity:any)=>teamId||userId?[entity]:store.members.filter(member=>member.role!=='SUPER_ADMIN'&&member.teamId===entity.id&&memberInPeriod(member,startDate,endDate)));
@@ -1450,18 +1500,15 @@ export class ApiController {
     if(!['performance','history','projects','cities','deal-breakdown'].includes(section))return {error:'INVALID_SECTION'};
     if (!['member','team'].includes(groupBy)) return {error:'INVALID_SCOPE'};
     const departments = store.departments ?? [];
-    const leadDepartments = departments.filter(department => leadsDepartment(actor,department,store.teams));
+    const department=departmentAdminScope(actor,departments,store.teams);
     const admin = isAdmin(actor);
-    if (groupBy === 'team' && !admin && !leadDepartments.length) return {error:'FORBIDDEN'};
-    const visible = groupBy === 'team' && !admin
-      ? store.teams.filter(team => leadDepartments.some(department => department.id === team.departmentId && department.brand === team.brand))
-      : comparisonTeams(actor,store.teams,departments);
+    if (groupBy === 'team' && !admin && !department) return {error:'FORBIDDEN'};
+    const visible=comparisonTeams(actor,store.teams,departments);
     if (brand !== 'ALL' && !visible.some(team => (team.brand ?? 'ZHENYAN') === brand)
-      && !(groupBy === 'team' && !admin && leadDepartments.some(department => department.brand === brand))) return {error:'OUTSIDE_SCOPE'};
+      && department?.brand!==brand) return {error:'OUTSIDE_SCOPE'};
     const teams=visible.filter(team=>brand==='ALL'||(team.brand??'ZHENYAN')===brand),teamIds=new Set(teams.map(team=>team.id));
     if (groupBy === 'team') return this.compareTeamRows(teams,startDate,endDate,section,requestedTeamIds);
-    const departmentLead=managedDepartmentTeams(actor,store.departments??[],store.teams).length>0;
-    const members=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||departmentLead||member.id===actor.id));
+    const members=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||department||member.id===actor.id));
     if (section !== 'performance') {
       if (typeof requestedIds !== 'string') return {error:'INVALID_SCOPE'};
       const ids = new Set(requestedIds.split(',').filter(Boolean));
@@ -1510,15 +1557,19 @@ export class ApiController {
   @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     if(section!=='all'&&section!=='week'&&section!=='month')return {error:'INVALID_SECTION'};
-    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;const actorBrand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'||actor.role==='OPERATOR'||isBrandScopedAdmin(actor)?actorBrand:requested;
-    const scopedTeams=teamsForActor(actor).filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const userId=actor.role==='OPERATOR'?actor.id:requestedUserId;const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
+    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
+    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
+    const brand=fixedBrand??requested;
+    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const teamIds=new Set(scopedTeams.map((team)=>team.id));const userId=personal?actor.id:requestedUserId;const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
     const periodMembers=userId?allowedMembers.filter(member=>member.id===userId):allowedMembers;const operators=userId?periodMembers:periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(teamId||userId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length,projectReadSkipped=!!(teamId||userId)&&crmEmployeeIds.length===0;
+    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(department?true:teamId||userId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length,projectReadSkipped=scope.bindingRequired&&crmEmployeeIds.length===0;
     // The weekly summary must not wait for expensive project attribution. The
     // latter is loaded independently by /metrics/weekly-report/projects.
     const {week,monthData}=await readWeeklySections(this.crm,{startDate,endDate,...scope},{startDate:monthStart,endDate:monthEnd,...scope},section);
-    const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||teamId?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>userId?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
+    const deptOrTeam=department||teamId;
+    const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||deptOrTeam?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>userId?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
     const goals={gmv:target('gmv'),firstDispatchCustomers:target('first_dispatch_customers')};
     const monthFacts=monthData??(includeSummary==='true'&&section==='week'&&startDate===monthStart&&endDate===monthEnd?week:undefined);
     const monthly=monthFacts?{gmv:reliableSummaryValue(monthFacts,'gmv'),firstDispatchCustomers:reliableSummaryValue(monthFacts,'first_dispatch_customers'),syncStatus:monthFacts.syncStatus,warning:monthFacts.warning,syncedAt:monthFacts.syncedAt}:undefined;
@@ -1534,11 +1585,14 @@ export class ApiController {
   }
   @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
-    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;const actorBrand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):store.teams.find((team)=>team.id===actor.teamId)?.brand??'ZHENYAN';const brand=actor.role==='MANAGER'||actor.role==='OPERATOR'||isBrandScopedAdmin(actor)?actorBrand:requested;
-    const scopedTeams=teamsForActor(actor).filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(actor.role!=='OPERATOR'||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const scope={brand,...weeklyCrmScope(teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length;
+    const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
+    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
+    const brand=fixedBrand??requested;
+    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(!personal||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const scope={brand,...weeklyCrmScope(department?true:teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length;
     const base={brand,startDate,endDate,teamId:teamId??null};
-    if(teamId&&!crmEmployeeIds.length)return {...base,projectSyncStatus:'STALE' as const,projectWarning:'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
+    if(scope.bindingRequired&&!crmEmployeeIds.length)return {...base,projectSyncStatus:'STALE' as const,projectWarning:'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
     if((process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return {...base,projectSyncStatus:'MOCK' as const,projectWarning:'当前为模拟数据，未读取真实 CRM 派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
     if(!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {...base,projectSyncStatus:'STALE' as const,projectWarning:'CRM 数据网关尚未配置，暂不能确认派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
     try{
@@ -1890,8 +1944,9 @@ export class ApiController {
 
   private async dispatchWarningNotifications(actor:StoredMember) {
     const personal=this.hasPersonalDispatchWarnings(actor)&&isDispatchWarningMember(actor);
-    if(!personal&&actor.role!=='MANAGER'&&!isBrandScopedAdmin(actor))return [];
-    const teams=teamsForActor(actor);
+    const department=departmentAdminScope(actor,store.departments??[],store.teams);
+    if(!department&&!personal&&actor.role!=='MANAGER'&&!isBrandScopedAdmin(actor))return [];
+    const teams=department?store.teams.filter(team=>department.teamIds.has(team.id)):teamsForActor(actor);
     const date=shiftDate(shanghaiDate(),-1);
     const {rows}=await this.visibleDispatchWarnings(teams,date,personal?actor.id:undefined);
     if(personal)return rows.flatMap(row=>row.kinds.filter(kind=>kind!=='YESTERDAY').map(kind=>({
@@ -1941,7 +1996,7 @@ export class ApiController {
     if(!directCrmQueries())this.adminYesterdayBriefingCache.set(cacheKey,{expiresAt,value});return value;
   }
   @Get('management-follow-ups') async listManagementFollowUps(@Headers('x-demo-user') id?:string,@Query('teamId') requestedTeamId?:string) {const actor=currentUser(id);if(actor.role==='OPERATOR')return store.managementFollowUps({memberId:actor.id});const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(!teamId)return [];if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};return store.managementFollowUps({teamId});}
-  @Get('notifications') async notifications(@Headers('x-demo-user') id?:string) {const actor=currentUser(id),items:any[]=[];if(actor.role==='OPERATOR'){const followUps=await store.managementFollowUps({memberId:actor.id});for(const item of followUps.filter(value=>value.status!=='GREEN')){const label=item.dimension==='ACCOUNT_COUNT'?'账号数量':item.dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果',unit=item.dimension==='SPEECH_QUALITY'?'%':item.dimension==='ACCOUNT_COUNT'?'个':'次';items.push({id:`follow-up-${item.id}`,kind:'MANAGEMENT_FOLLOW_UP',createdAt:item.updatedAt.toISOString(),pending:true,title:'新的管理跟进',detail:`${label}：${item.baselineValue}${unit} → ${item.targetValue}${unit}，请按组长约定完成行动。`,status:item.status,followUpId:item.id,actionPath:`/tasks?followUpId=${item.id}`});}}else{const requests=store.leaveRequests.filter(request=>isGlobalAdmin(actor)||isBrandScopedAdmin(actor)&&canAccessTeamScope(actor,request.teamId)||actor.role==='MANAGER'&&request.teamId===actor.teamId);for(const request of requests.filter(value=>value.status==='PENDING')){const member=store.members.find(value=>value.id===request.memberId);items.push({id:`leave-${request.id}`,kind:'LEAVE_REQUEST',createdAt:request.submittedAt,pending:isAdmin(actor),title:'离职审批',detail:`${member?.name??'成员'} 申请离职，离职日期 ${request.leaveDate}。`,status:request.status,leaveRequestId:request.id,memberName:member?.name??'已删除成员'});}if(actor.role==='MANAGER'&&actor.teamId){const followUps=await store.managementFollowUps({teamId:actor.teamId});for(const item of followUps.filter(value=>value.submissionStatus==='PENDING')){const member=store.members.find(value=>value.id===item.memberId);items.push({id:`follow-up-submission-${item.id}`,kind:'FOLLOW_UP_SUBMISSION',createdAt:item.submittedAt?.toISOString()??item.updatedAt.toISOString(),pending:true,title:'组员提交了跟进结果',detail:`${member?.name??'成员'} 已提交管理跟进结果，等待验收。`,status:item.status,followUpId:item.id,actionPath:'/follow-ups'});}}}
+  @Get('notifications') async notifications(@Headers('x-demo-user') id?:string) {const actor=currentUser(id),items:any[]=[];if(actor.role==='OPERATOR'&&!actor.departmentAccess){const followUps=await store.managementFollowUps({memberId:actor.id});for(const item of followUps.filter(value=>value.status!=='GREEN')){const label=item.dimension==='ACCOUNT_COUNT'?'账号数量':item.dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果',unit=item.dimension==='SPEECH_QUALITY'?'%':item.dimension==='ACCOUNT_COUNT'?'个':'次';items.push({id:`follow-up-${item.id}`,kind:'MANAGEMENT_FOLLOW_UP',createdAt:item.updatedAt.toISOString(),pending:true,title:'新的管理跟进',detail:`${label}：${item.baselineValue}${unit} → ${item.targetValue}${unit}，请按组长约定完成行动。`,status:item.status,followUpId:item.id,actionPath:`/tasks?followUpId=${item.id}`});}}else{const requests=store.leaveRequests.filter(request=>isGlobalAdmin(actor)||canAdminTeam(actor,request.teamId));for(const request of requests.filter(value=>value.status==='PENDING')){const member=store.members.find(value=>value.id===request.memberId);items.push({id:`leave-${request.id}`,kind:'LEAVE_REQUEST',createdAt:request.submittedAt,pending:isTeamAdmin(actor),title:'离职审批',detail:`${member?.name??'成员'} 申请离职，离职日期 ${request.leaveDate}。`,status:request.status,leaveRequestId:request.id,memberName:member?.name??'已删除成员'});}if(actor.role==='MANAGER'&&actor.teamId){const followUps=await store.managementFollowUps({teamId:actor.teamId});for(const item of followUps.filter(value=>value.submissionStatus==='PENDING')){const member=store.members.find(value=>value.id===item.memberId);items.push({id:`follow-up-submission-${item.id}`,kind:'FOLLOW_UP_SUBMISSION',createdAt:item.submittedAt?.toISOString()??item.updatedAt.toISOString(),pending:true,title:'组员提交了跟进结果',detail:`${member?.name??'成员'} 已提交管理跟进结果，等待验收。`,status:item.status,followUpId:item.id,actionPath:'/follow-ups'});}}}
     try {
       items.push(...await this.dispatchWarningNotifications(accountUser(id)));
     } catch {

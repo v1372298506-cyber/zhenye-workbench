@@ -1,5 +1,5 @@
 import {visibleTeamsFor} from './access-scope';
-import {managedDepartmentTeams} from './department-access';
+import {departmentAdminScope} from './department-access';
 import {weeklyRate,consistentAverageOrderValue} from './weekly-report';
 import {historicalDispatchCustomerValue} from './historical-dispatch-value';
 import type {StoredTeam,StoredDepartment} from './store';
@@ -7,9 +7,8 @@ import type {MetricSummary} from './crm-gateway';
 
 /** A department lead may compare all managed groups, regardless of the currently entered group. */
 export function comparisonTeams(actor:any,teams:StoredTeam[],departments:StoredDepartment[]){
-  const managed=new Set(managedDepartmentTeams(actor,departments,teams).map(team=>team.id));
-  return managed.size&&!['SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(actor.role)
-    ? teams.filter(team=>managed.has(team.id)):visibleTeamsFor(actor,teams);
+  const department=departmentAdminScope(actor,departments,teams);
+  return department?teams.filter(team=>department.teamIds.has(team.id)):visibleTeamsFor(actor,teams);
 }
 export function comparisonMetrics(summary:MetricSummary|undefined,privateMessages:number){
   const read=(key:string)=>{const value=summary?.values[key];return summary?.syncStatus==='SUCCESS'&&!summary.warning&&typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;};
