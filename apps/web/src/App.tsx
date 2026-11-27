@@ -1,4 +1,3 @@
-import {isRegenerativeProject} from './features/sales/project-display';
 import {MemberComparison} from './features/data-center/MemberComparison';
 import './features/data-center/data-center-navigation.css';
 import {monthlyGoalMetrics,isMonthlyGoalMetric} from './monthly-goals';
@@ -116,7 +115,6 @@ export { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeMo
 import type {
   Goal,
   DailyGoal,
-  DeepDive,
   Metric,
   Role,
   Summary,
@@ -383,12 +381,6 @@ function ScratchAmount({amount,onComplete}:{amount:number;onComplete:()=>void}) 
 
 function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const nav = useNavigate();
-  const [deepOpen,setDeepOpen]=useState(false);
-  const [deepLoading,setDeepLoading]=useState(false);
-  const [deepMode,setDeepMode]=useState<'OVERVIEW'|'DISPATCH'|'DEAL'>('OVERVIEW');
-  const [deepData,setDeepData]=useState<DeepDive>();
-  const [deepError,setDeepError]=useState('');
-  const [deepPeriod,setDeepPeriod]=useState('');
   const [dealSurprise,setDealSurprise]=useState<{delta:number;snapshot:number;deals:RecentDeal[];kind:'CURRENT'|'NEW'}|null>(null);
   const [dealRevealed,setDealRevealed]=useState(false);
   const [dealOpen,setDealOpen]=useState(false);
@@ -427,7 +419,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [reviewDetail,setReviewDetail]=useState<ManagementReview>();
   const [reviewForm]=Form.useForm();
   const surpriseInitialized=useRef('');
-  const openDeep=async()=>{setDeepOpen(true);setDeepLoading(true);setDeepError('');const admin=isAdminRole(data.user?.role);const start=brandRange[0].format('YYYY-MM-DD'),end=brandRange[1].format('YYYY-MM-DD');const query=admin?`startDate=${start}&endDate=${end}&brand=${brand}`:`month=${data.selectedMonth}`;setDeepPeriod(admin?(start===end?brandRange[0].format('YYYY年M月D日'):`${brandRange[0].format('YYYY年M月D日')}—${brandRange[1].format('M月D日')}`):dayjs(data.selectedMonth).format('YYYY年M月'));try{setDeepData(await api<DeepDive>(`/metrics/deep-dive?${query}`));}catch{setDeepError('深层数据暂时无法读取，请稍后重试');}finally{setDeepLoading(false);}};
   const metricMap = Object.fromEntries(data.metrics.map((m) => [m.code, m]));
   const visibleGoals =
     isAdminRole(data.user?.role)
@@ -593,15 +584,9 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
               className="panel overview-card"
               title="团队经营概览"
               extra={
-                <Space><Button type="link" onClick={()=>void openDeep()}>查看深层数据 →</Button><Tag
-                  color={
-                    data.summary?.syncStatus === "SUCCESS" ? "green" : "gold"
-                  }
-                >
-                  {data.summary?.source === "CRM_GATEWAY"
-                    ? "CRM 数据网关"
-                    : "CRM 模拟数据"}
-                </Tag></Space>
+                <Tag color={data.summary?.syncStatus === "SUCCESS" ? "green" : "gold"}>
+                  {data.summary?.source === "CRM_GATEWAY" ? "CRM 数据网关" : "CRM 模拟数据"}
+                </Tag>
               }
             >
               {isAdminRole(data.user?.role)&&<div className="brand-toolbar"><Segmented value={brand} disabled={isBrandAdminRole(data.user?.role)} onChange={(value)=>setBrand(value as BrandKey)} options={isBrandAdminRole(data.user?.role)?[{label:'当前范围',value:roleBrand(data.user?.role)!}]:[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/><RangePicker allowClear={false} value={brandRange} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setBrandRange([values[0],values[1]])}/></div>}
@@ -741,17 +726,6 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
       <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Typography.Paragraph type="secondary">提交后才计入今日管理闭环；当天可继续修改，系统保留最后提交时间。</Typography.Paragraph><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写问题；如无异常可填写“今日无异常”'}]}><Input.TextArea rows={2} placeholder="例如：2名成员派单率低于团队平均" maxLength={300} showCount/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写今天采取的管理动作'}]}><Input.TextArea rows={2} placeholder="例如：完成一对一复盘并派发话术练习任务" maxLength={500} showCount/></Form.Item><Form.Item label="重点跟进成员（可多选）" name="followUpMemberIds"><BulkSelect allowClear placeholder="今日无重点成员可不选" options={data.members.filter((member)=>member.active&&member.teamId===data.user?.teamId&&member.role!=='SUPER_ADMIN').map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日管理计划'}]}><Input.TextArea rows={2} placeholder="例如：上午检查跟进结果，下午复核派单转化" maxLength={300} showCount/></Form.Item></Form></Modal>
       <Modal title="组长今日管理复盘" open={!!reviewDetail} onCancel={()=>setReviewDetail(undefined)} footer={<Button type="primary" onClick={()=>setReviewDetail(undefined)}>知道了</Button>}><div className="review-detail"><span>提交时间</span><b>{reviewDetail?dayjs(reviewDetail.submittedAt).format('YYYY年M月D日 HH:mm'):'--'}</b><span>今日问题</span><p>{reviewDetail?.issueSummary}</p><span>管理动作</span><p>{reviewDetail?.actions}</p><span>跟进成员</span><p>{reviewDetail?.followUpMemberIds.map((memberId)=>data.members.find((member)=>member.id===memberId)?.name??memberId).join('、')||'无重点跟进成员'}</p><span>明日计划</span><p>{reviewDetail?.tomorrowPlan}</p></div></Modal>
       <Modal title={`设置${isBrandAdminRole(data.user?.role)?'当前范围':brand==='ALL'?'全部渠道':brand==='ZHENYAN'?'帧颜':'野美'}目标`} open={brandGoalOpen} onCancel={()=>setBrandGoalOpen(false)} onOk={()=>void saveBrandGoals()} okText="保存目标"><Typography.Paragraph type="secondary">目标月份：{brandRange[0].format('YYYY年M月')}。完成率按当前所选日期范围的实际数据计算。</Typography.Paragraph><Form form={brandGoalForm} layout="vertical"><Form.Item label="派单客资目标" name="first_dispatch_customers" rules={[{required:true,message:'请输入派单客资目标'}]}><InputNumber min={0} precision={0} addonAfter="人" style={{width:'100%'}}/></Form.Item><Form.Item label="成交金额目标" name="gmv" rules={[{required:true,message:'请输入成交金额目标'}]}><InputNumber min={0} precision={2} addonAfter="元" style={{width:'100%'}}/></Form.Item></Form></Modal>
-      <Drawer title="团队经营深层数据" open={deepOpen} onClose={()=>setDeepOpen(false)} width={760}>
-        <Spin spinning={deepLoading}>
-          {deepError?<Typography.Text type="danger">{deepError}</Typography.Text>:<>
-            <Segmented block value={deepMode} onChange={(value)=>setDeepMode(value as typeof deepMode)} options={[{label:'成交概览',value:'OVERVIEW'},{label:'派单项目占比',value:'DISPATCH'},{label:'成交项目',value:'DEAL'}]} />
-            <Typography.Paragraph type="secondary" style={{marginTop:14}}>统计区间：{deepPeriod}。派单按实际派单时间、客户去重，不受客户录入日期限制；项目归入该客户在本区间最早派单的项目。成交按成交记录创建时间统计。</Typography.Paragraph>
-            {deepMode==='OVERVIEW'&&<Row gutter={[12,12]}>{[['成交订单',deepData?.deal_orders,'单'],['成交客户',deepData?.deal_customers,'人'],['成交金额',deepData?.gmv,'元'],['平均客单价',deepData?.average_order_value,'元']].map(([name,value,unit])=><Col span={12} key={String(name)}><Card size="small"><Statistic title={name} value={Number(value??0)} suffix={unit} precision={name==='成交金额'||name==='平均客单价'?2:0}/></Card></Col>)}</Row>}
-            {deepMode==='DISPATCH'&&<Table rowKey="id" size="small" pagination={false} dataSource={deepData?.dispatch_projects??[]} expandable={{defaultExpandAllRows:false,rowExpandable:row=>Boolean(row.children?.length)}} columns={[{title:'项目类别',dataIndex:'name',render:(name:string,row)=> <Space size={5}><b>{name}</b>{row.focus==='MAJOR'&&<Tag color="purple">重点 · 三大项</Tag>}{isRegenerativeProject(name)&&<Tag color="magenta">重点 · 再生</Tag>}</Space>},{title:'派单客户',dataIndex:'dispatch_customers',render:(value:number)=>`${value}人`},{title:'占比',dataIndex:'share',render:(value:number)=><div style={{minWidth:130}}><Progress percent={value} size="small"/></div>},{title:'成交客户',dataIndex:'deal_customers'},{title:'成交订单',dataIndex:'deal_orders'},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
-            {deepMode==='DEAL'&&<Table rowKey="name" size="small" pagination={false} dataSource={deepData?.deal_projects??[]} columns={[{title:'成交项目',dataIndex:'name'},{title:'成交客户',dataIndex:'deal_customers',render:(value:number)=>`${value}人`},{title:'成交订单',dataIndex:'deal_orders',render:(value:number)=>`${value}单`},{title:'成交金额',dataIndex:'gmv',render:(value:number)=>`¥${value.toLocaleString()}`}]} />}
-          </>}
-        </Spin>
-      </Drawer>
       <Modal className="deal-reveal-modal" width={640} title={null} open={dealOpen} footer={null} onCancel={()=>setDealOpen(false)}><div className={`deal-reveal-hero ${scratchDeal?'scratch-mode':''}`}><div className="deal-orbit orbit-one"/><div className="deal-orbit orbit-two"/><div className="deal-reveal-badge"><GiftOutlined/> ZHENYE · GOOD NEWS</div><Typography.Text>{scratchDeal?'恭喜获得一笔大额成交':dealSurprise?.kind==='NEW'?'新的成交已经发生':'首次成交喜报'}</Typography.Text>{scratchDeal?<ScratchAmount key={scratchDeal.id} amount={scratchDeal.amount} onComplete={()=>{setScratchComplete(true);acknowledgeDeal();}}/>:<Typography.Title>{dealSurprise?.kind==='NEW'?'+ ':''}<small>¥</small>{dealSurprise?.delta.toLocaleString()}</Typography.Title>}<Typography.Paragraph>{scratchDeal&&!scratchComplete?'亲手刮开奖励，揭晓这一笔好结果':'好结果，来自每一个标准动作的持续积累'}</Typography.Paragraph></div>{(!scratchDeal||scratchComplete)&&<div className="deal-reveal-body"><div className="deal-detail-heading"><div><b>成交明细</b><span>CRM 实时数据</span></div><Tag color="gold">{dealSurprise?.deals.length??0} 笔成交</Tag></div><div className="deal-detail-list">{dealSurprise?.deals.map((deal,index)=><div key={deal.id} className="deal-detail-card"><div className="deal-index">{String(index+1).padStart(2,'0')}</div><div className="deal-main"><b>{deal.projects}</b><small>{dayjs(deal.dealDate).format('YYYY年M月D日')} · 成交周期 {deal.cycleDays} 天</small></div><div className="deal-amount">¥{deal.amount.toLocaleString()}</div></div>)}</div><Button className="deal-accept-button" type="primary" size="large" block onClick={()=>setDealOpen(false)}>收下喜报，继续创造结果</Button></div>}</Modal>
       <div className="section-title">
         <Typography.Title level={3}>{dayjs(data.selectedMonth).format('YYYY年M月')}目标</Typography.Title>
