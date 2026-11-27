@@ -94,7 +94,9 @@ const libraryScopeLabel = (actor:any, scope:keyof typeof brandScopeLabels) =>
 const collectionResourceIds = (value:unknown):string[] => Array.isArray(value)
   ? [...new Set(value.map((item)=>String(item).trim()).filter((item)=>item.length>0))].slice(0,60)
   : [];
-const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:member.active, mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
+const canSignIn = (member:Pick<StoredMember,'active'|'employmentStatus'>) =>
+  member.active&&member.employmentStatus!=='LEFT';
+const publicMember = (member: any) => ({ id:member.id, name:member.name, username:member.username, crmEmployeeId:member.crmEmployeeId, role:member.role, teamId:member.teamId, active:canSignIn(member), mustChangePassword:member.mustChangePassword, permissions:member.permissions??[], joinedAt:member.joinedAt,joinedAtSource:member.joinedAtSource??'MANUAL',employmentStatus:member.employmentStatus??(member.active===false?'LEFT':'IN_SERVICE'),leftAt:member.leftAt??null,managerAssignedAt:member.managerAssignedAt??null });
 const passwordDigest = (password:string, salt:string) => scryptSync(password, salt, 64).toString('hex');
 const setPassword = (member:any, password:string, mustChange=false) => { const salt=randomBytes(16).toString('hex'); member.passwordSalt=salt; member.passwordHash=passwordDigest(password,salt); member.mustChangePassword=mustChange; member.tokenVersion=(member.tokenVersion??0)+1; };
 const validPassword = (member:any, password:string) => { if (!member.passwordHash || !member.passwordSalt) return false; const actual=Buffer.from(passwordDigest(password,member.passwordSalt),'hex'); const expected=Buffer.from(member.passwordHash,'hex'); return actual.length===expected.length && timingSafeEqual(actual,expected); };
@@ -116,10 +118,12 @@ const leaveDateError = (leaveDate:string,joinedAt:string) => {
   if(joinedDate&&leaveDate<joinedDate)return 'LEAVE_BEFORE_JOINED';
 };
 const markMemberLeft = (member:StoredMember,leaveDate:string) => {
+  const previous={active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,tokenVersion:member.tokenVersion};
   member.active=false;
   member.employmentStatus='LEFT';
   member.leftAt=new Date(leaveDate+'T00:00:00+08:00').toISOString();
   member.tokenVersion=(member.tokenVersion??0)+1;
+  return ()=>Object.assign(member,previous);
 };
 const isCurrentTeamMember = (member:any) => member.active && member.employmentStatus !== 'LEFT';
 const mapWithCrmConcurrency = async <T,R>(items:T[],load:(item:T)=>Promise<R>,limit=3):Promise<R[]> => {
@@ -159,7 +163,7 @@ export class AuthMiddleware implements NestMiddleware {
       if (!token) return res.status(401).json({ error:'UNAUTHENTICATED' });
       try {
         const { payload } = await jwtVerify(token, sessionSecret(), { algorithms:['HS256'] });
-        const member = store.members.find((item) => item.id === payload.sub && item.active);
+        const member = store.members.find((item) => item.id === payload.sub && canSignIn(item));
         if (!member || Number(payload.version) !== (member.tokenVersion??0)) return res.status(401).json({ error:'SESSION_REVOKED' });
         return this.accept(req,res,next,member);
       } catch { return res.status(401).json({ error:'INVALID_TOKEN' }); }
@@ -171,7 +175,7 @@ export class AuthMiddleware implements NestMiddleware {
     try {
       const { payload } = await jwtVerify(token, await this.getJwks(issuer), { issuer, audience });
       const username = normalizeUsername(payload.preferred_username ?? payload.name);
-      const member = store.members.find((item) => item.active && (item.authSubject === payload.sub || (!item.authSubject && normalizeUsername(item.username) === username)));
+      const member = store.members.find((item) => canSignIn(item) && (item.authSubject === payload.sub || (!item.authSubject && normalizeUsername(item.username) === username)));
       if (!member) return res.status(403).json({ error:'ACCOUNT_NOT_BOUND' });
       if (!member.authSubject) { member.authSubject = payload.sub ?? null; await store.save(); }
       return this.accept(req,res,next,member);
@@ -242,7 +246,7 @@ export class ApiController {
     const username=normalizeUsername(body.username); const password=String(body.password??''); const deviceId=String(deviceHeader??'unknown-device').slice(0,120);const attemptKey=`${username}:${deviceId}`,attempt=this.loginAttempts.get(attemptKey);
     if (attempt && attempt.lockedUntil>Date.now()) return { error:'ACCOUNT_TEMPORARILY_LOCKED' };
     const member=store.members.find((item)=>normalizeUsername(item.username)===username);
-    if (!member?.active || !validPassword(member,password)) { const count=(attempt?.count??0)+1; this.loginAttempts.set(attemptKey,{count:count>=5?0:count,lockedUntil:count>=5?Date.now()+15*60_000:0}); return { error:'INVALID_CREDENTIALS' }; }
+    if (!member || !canSignIn(member) || !validPassword(member,password)) { const count=(attempt?.count??0)+1; this.loginAttempts.set(attemptKey,{count:count>=5?0:count,lockedUntil:count>=5?Date.now()+15*60_000:0}); return { error:'INVALID_CREDENTIALS' }; }
     this.loginAttempts.delete(attemptKey); return { token:await issueToken(member), user:publicMember(member) };
   }
   @Post('auth/change-password') async changePassword(@Headers('x-demo-user') id:string|undefined,@Body() body:any) {
@@ -308,14 +312,13 @@ export class ApiController {
       status:'PENDING',reviewerId:null,reviewedAt:null,reviewNote:null,
     };
     const previousRequest=pending?{...pending}:undefined;
-    const previousMember={active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,tokenVersion:member.tokenVersion};
     Object.assign(request,{leaveDate,status:'APPROVED',reviewerId:actor.id,reviewedAt:now,reviewNote:'总超管直接确认离职'});
     if(!pending)store.leaveRequests.unshift(request);
-    markMemberLeft(member,leaveDate);
+    const undoMemberChange=markMemberLeft(member,leaveDate);
     try {
       await store.save({requireRecoveryFile:false});
     } catch(error) {
-      Object.assign(member,previousMember);
+      undoMemberChange();
       if(previousRequest)Object.assign(request,previousRequest);
       else store.leaveRequests.splice(store.leaveRequests.indexOf(request),1);
       throw error;
@@ -334,9 +337,17 @@ export class ApiController {
     if(decision==='APPROVE'&&(!member||member.teamId!==request.teamId||member.employmentStatus==='LEFT')) {
       return {error:!member?'MEMBER_NOT_FOUND':member.teamId!==request.teamId?'LEAVE_REQUEST_TEAM_CHANGED':'MEMBER_ALREADY_LEFT'};
     }
+    const previousRequest={...request};
     request.status=decision==='APPROVE'?'APPROVED':'REJECTED';request.reviewerId=actor.id;request.reviewedAt=new Date().toISOString();request.reviewNote=String(body.reviewNote??'').trim().slice(0,500)||null;
-    if(decision==='APPROVE'&&member)markMemberLeft(member,request.leaveDate);
-    await store.save();await this.audit(id,decision==='APPROVE'?'LEAVE_REQUEST_APPROVE':'LEAVE_REQUEST_REJECT','LEAVE_REQUEST',request.id,{memberId:request.memberId,teamId:request.teamId,leaveDate:request.leaveDate,reviewNote:request.reviewNote});
+    const undoMemberChange=decision==='APPROVE'&&member?markMemberLeft(member,request.leaveDate):undefined;
+    try {
+      await store.save({requireRecoveryFile:false});
+    } catch(error) {
+      Object.assign(request,previousRequest);
+      undoMemberChange?.();
+      throw error;
+    }
+    await this.audit(id,decision==='APPROVE'?'LEAVE_REQUEST_APPROVE':'LEAVE_REQUEST_REJECT','LEAVE_REQUEST',request.id,{memberId:request.memberId,teamId:request.teamId,leaveDate:request.leaveDate,reviewNote:request.reviewNote});
     return {...request,member:member?publicMember(member):null};
   }
   @Get('member-vacations') async memberVacations(@Headers('x-demo-user') id:string|undefined,@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shiftDate(shanghaiDate(),30),@Query('teamId') requestedTeamId?:string) {

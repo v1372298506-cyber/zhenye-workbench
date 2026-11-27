@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {ApiController} from './main';
+import {randomUUID,scryptSync} from 'node:crypto';
+import {ApiController,AuthMiddleware} from './main';
 import type {StoredLeaveRequest,StoredMember,StoredTeam} from './store';
 
 const store=vi.hoisted(()=>({
@@ -31,7 +32,28 @@ beforeEach(()=>{
   store.save.mockClear();
   store.audit.mockClear();
 });
-afterEach(()=>vi.restoreAllMocks());
+afterEach(()=>{
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+function staffCredentials(){
+  vi.stubEnv('AUTH_MODE','local');
+  vi.stubEnv('SESSION_SECRET',randomUUID());
+  const staff=store.members.find(member=>member.id==='staff')!;
+  const password=randomUUID();
+  const salt=randomUUID();
+  Object.assign(staff,{passwordSalt:salt,passwordHash:scryptSync(password,salt,64).toString('hex')});
+  return {staff,credentials:{username:staff.username,password}};
+}
+
+async function sessionStatus(token:string){
+  let status=200;
+  const req={path:'/api/me',headers:{authorization:`Bearer ${token}`}};
+  const res={status(code:number){status=code;return this;},json(){return this;}};
+  await new AuthMiddleware().use(req as never,res as never,()=>{});
+  return status;
+}
 
 describe('global administrator offboarding',()=>{
   it('requires explicit confirmation and leaves non-global roles on their usual workflow',async()=>{
@@ -78,6 +100,37 @@ describe('global administrator offboarding',()=>{
     expect(await api.reviewLeaveRequest('brand-admin',request.id,{decision:'APPROVE'})).toMatchObject({
       id:request.id,status:'APPROVED',reviewerId:'brand-admin',member:{active:false,employmentStatus:'LEFT'},
     });
+  });
+
+  it('rejects new logins and an existing session for a legacy account marked as departed but still enabled',async()=>{
+    const api=new ApiController();
+    const {staff,credentials}=staffCredentials();
+    const {token}=await api.login(credentials);
+    expect(token).toBeTypeOf('string');
+    expect(await sessionStatus(token!)).toBe(200);
+    staff.employmentStatus='LEFT';
+
+    expect(await api.login(credentials)).toEqual({error:'INVALID_CREDENTIALS'});
+    expect(await sessionStatus(token!)).toBe(401);
+    expect(api.listMembers('global').find(member=>member.id==='staff')).toMatchObject({active:false,employmentStatus:'LEFT'});
+  });
+
+  it('revokes access after a successful approval and restores the state on a failed write',async()=>{
+    const api=new ApiController();
+    const {staff,credentials}=staffCredentials();
+    const {token}=await api.login(credentials);
+    await api.createLeaveRequest('leader','staff',{leaveDate:date});
+    const request=store.leaveRequests[0];
+    store.save.mockRejectedValueOnce(new Error('write failed'));
+    await expect(api.reviewLeaveRequest('brand-admin',request.id,{decision:'APPROVE'})).rejects.toThrow('write failed');
+    expect(request.status).toBe('PENDING');
+    expect(staff).toMatchObject({active:true,employmentStatus:'IN_SERVICE',tokenVersion:2});
+    expect(await sessionStatus(token!)).toBe(200);
+
+    expect(await api.reviewLeaveRequest('brand-admin',request.id,{decision:'APPROVE'})).toMatchObject({status:'APPROVED'});
+    expect(staff).toMatchObject({active:false,employmentStatus:'LEFT',tokenVersion:3});
+    expect(await sessionStatus(token!)).toBe(401);
+    expect(await api.login(credentials)).toEqual({error:'INVALID_CREDENTIALS'});
   });
 
   it('rejects invalid dates and restores the roster when saving fails',async()=>{

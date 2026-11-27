@@ -53,7 +53,23 @@ export class WorkbenchStore {
   async initialize(){
     await this.prisma.$connect();
     await this.prisma.metricDefinition.upsert({where:{code:'dispatch_customers'},update:{},create:seedMetrics.find((metric)=>metric.code==='dispatch_customers')!});
-    if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
+    if(await this.prisma.member.count()){
+      if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});
+      if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});
+      await this.prisma.member.updateMany({
+        where:{employmentStatus:'LEFT',active:true},
+        data:{active:false,tokenVersion:{increment:1}},
+      });
+      this.data=await this.loadDatabase();
+      this.writeRecoveryFile();
+      return {source:'POSTGRESQL' as const,counts:this.counts()};
+    }
+    for(const member of this.data.members){
+      if(member.employmentStatus==='LEFT'&&member.active){
+        member.active=false;
+        member.tokenVersion++;
+      }
+    }
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
   async save({requireRecoveryFile=true}={}){
