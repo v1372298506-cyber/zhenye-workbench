@@ -42,7 +42,6 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
   refreshKey?: string;
 }) {
   const [revision, setRevision] = useState(0);
-  const [expandedKey, setExpandedKey] = useState('');
   const [settled, setSettled] = useState<{key: string; report?: DispatchCityReport; error?: string}>();
   const completed = useRef<{key: string; report: DispatchCityReport} | undefined>(undefined);
   const key = JSON.stringify([query, refreshKey, revision]);
@@ -73,7 +72,6 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
 
   const report = current?.report;
   const busy = active && !current;
-  const expanded = expandedKey === key;
   const topCities = report ? topDispatchCities(report.cities) : [];
   return <section className="weekly-dispatch-top-five" aria-label={dispatchCityTopFiveTitle} aria-busy={busy}>
     <div className="weekly-top-five-heading">
@@ -96,11 +94,6 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
       </li>)}</ol> : <p className="weekly-top-five-empty">
         {report.syncStatus==='SUCCESS' && !report.cities.length ? '所选期间暂无派单。' : '所选期间暂无已确认的派单城市。'}
       </p>}
-      {report.cities.length > topCities.length && <Button type="link" size="small" aria-expanded={expanded}
-        onClick={() => setExpandedKey(expanded ? '' : key)}>
-        {expanded ? '收起全部地区' : '查看全部地区'}
-      </Button>}
-      {expanded && <DispatchCityTable cities={report.cities}/>}
     </> : <p className={current?.error ? 'weekly-top-five-error' : 'weekly-top-five-empty'} role="status">
       {current?.error ?? (busy ? '正在加载派单地区…' : '等待查询派单地区…')}
     </p>}

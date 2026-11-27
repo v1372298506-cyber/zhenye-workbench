@@ -127,6 +127,8 @@ it('admin can return to all authorized teams and switching teams clears the chos
 
 it('places city coverage directly after the top-five row and passes the same report scope',async()=>{
   vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();
+  expect(Array.from(container.querySelectorAll('button')).map(button=>button.textContent)).toContain('周报/月报');
+  expect(Array.from(container.querySelectorAll('h3')).some(heading=>heading.textContent?.startsWith('周报/月报 · '))).toBe(true);
   await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();
   const top=container.querySelector('[data-testid="weekly-top-five"]')!;const query=new URLSearchParams(top.getAttribute('data-query')!);
   expect(query.get('teamId')).toBe('team-a');expect(query.get('userId')).toBe('member-a');expect(query.get('brand')).toBe('YEMEI');expect(top.getAttribute('data-active')).toBe('true');
@@ -176,6 +178,6 @@ it('shows unavailable dispatch progress without hiding confirmed deal amounts',a
   expect(cards[0].textContent).toContain('8,400');
   expect(cards[1].textContent).toContain('月数据 —');
   expect(cards[1].textContent).toContain('月进度 —');
-  expect(cards[1].textContent).toContain('周进度 —');
+  expect(cards[1].textContent).toContain('本期进度 —');
   expect(cards[1].textContent).not.toContain('—人');
 });

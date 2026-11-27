@@ -1726,7 +1726,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
           if(sameMonthRange&&value.monthData)setMonthly({goals:value.goals,monthData:value.monthData});
         },
         failed:cause=>{
-          failure(setWeeklyError,'周报')(cause);
+          failure(setWeeklyError,'报表')(cause);
           if(bundle){failure(setError,'CRM 汇总')(cause);if(sameMonthRange)failure(setMonthError,'月度累计')(cause);}
         },
         settled:()=>{
@@ -1780,7 +1780,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):'当前范围';
   const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??null,unit:'元'},{label:'当月派单客资目标',target:goals?.firstDispatchCustomers??0,monthValue:monthly?.monthData.firstDispatchCustomers??null,weekValue:week?.firstDispatchCustomers??null,unit:'人'}];
   const projectReliable=!!weekly?.coreOutcomes&&weeklyReliable;
-  const frontMetrics:[string,number|null|undefined,string][]=[['本周客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
+  const frontMetrics:[string,number|null|undefined,string][]=[['本期客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
   const dispatchCustomerValue=weeklyReliable&&week?periodDispatchCustomerValue(week.gmv,week.dispatchCustomers):null;
   const backMetrics:[string,number|null|undefined,string][]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元'],['当月派单客户价值',dispatchCustomerValue,'元/人']];
   const renderMetrics=(metrics:[string,number|null|undefined,string][],className='',extra?:ReactNode)=> <Row gutter={[12,12]} className={`weekly-metric-row ${className}`}>{metrics.map(([name,value,unit])=><Col xs={12} md={6} xl={4} key={name}><div className={`weekly-metric ${name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值'?'dispatch-emphasis':''}`}><span>{name}</span><b className={(name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值')&&weeklyReliable&&value!=null?'dispatch-value':undefined}>{weeklyReliable&&value!=null?Number(value).toLocaleString():'—'}<small>{weeklyReliable&&value!=null?unit:''}</small></b></div></Col>)}{extra}</Row>;
@@ -1788,7 +1788,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const displayMonth=(value:number|null|undefined)=>monthReliable&&value!=null?Number(value).toLocaleString():'—';
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
-    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。周报和自定义日期均按所选范围统计。到院和成交指标按所选日期统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
+    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
     <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'当前对比范围（在下方继续筛选）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&isAdminRole(data.user?.role)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
       value={teamId??''} style={{minWidth:180}}
       options={[{value:'',label:'当前范围全部团队'},...scopedTeams.map((team)=>({value:team.id,label:team.name}))]}
@@ -1818,7 +1818,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
         setCenterView(value as typeof centerView);
       }}
       options={[
-        {label:'周报',value:'WEEK',icon:<CalendarOutlined/>},
+        {label:'周报/月报',value:'WEEK',icon:<CalendarOutlined/>},
         {label:'成员对比',value:'COMPARE',icon:<TeamOutlined/>},
         {label:'成交分析',value:'SALES',icon:<BarChartOutlined/>},
       ]}/>
@@ -1826,21 +1826,21 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
     {centerView==='WEEK'&&weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
     {centerView==='WEEK'&&monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
-    {centerView==='WEEK'&&weeklyLoading&&<Typography.Text type="secondary">正在读取周报。</Typography.Text>}
-    {centerView==='WEEK'&&monthLoading&&!sameMonthRange&&<Typography.Text type="secondary">月度累计单独加载中，周报无需等待。</Typography.Text>}
+    {centerView==='WEEK'&&weeklyLoading&&<Typography.Text type="secondary">正在读取报表。</Typography.Text>}
+    {centerView==='WEEK'&&monthLoading&&!sameMonthRange&&<Typography.Text type="secondary">正在读取月度累计。</Typography.Text>}
     <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/>
       {crmReliable&&values.first_dispatch_customers==null&&<Alert type="warning" showIcon message="首次派单与派单率待确认" description={result?.summary.funnelWarning??'开放平台暂未返回所选范围的首次派单人数。'}/>}
       <Row gutter={[14,14]} className="data-summary-row">{summaryMetrics.map(([name,code,unit])=><Col xs={12} md={8} xl={4} key={code}><Card className={code==='first_dispatch_customers'||code==='dispatch_rate'?'dispatch-emphasis':undefined}><Statistic title={name} valueStyle={crmReliable&&(code==='first_dispatch_customers'||code==='dispatch_rate')?{color:'var(--wb-dispatch)',fontWeight:750}:undefined} value={crmReliable&&typeof values[code]==='number'?values[code]:'—'} suffix={crmReliable&&typeof values[code]==='number'?unit:''}/></Card></Col>)}</Row></Spin>
     </div>
     <MemberComparison key={`${data.user?.id}:${data.user?.role}`} canCompareTeams={isAdminRole(data.user?.role)||!!data.user?.departmentLead} brand={brand} startDate={range[0].format('YYYY-MM-DD')} endDate={range[1].format('YYYY-MM-DD')} active={centerView==='COMPARE'}/>
-    <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新周报</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
+    <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报/月报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新报表</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>
-      <Typography.Paragraph type="secondary">月目标按所选团队或个人的目标展示；周进度表示所选期间为月目标贡献的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
-      <Row gutter={[14,14]}>{goalCards.map(item=><Col xs={24} md={12} key={item.label}><div className="weekly-goal-card"><b>{item.label}</b><div><span>月目标 <strong>{item.target?item.target.toLocaleString():'未设置'}{item.target?item.unit:''}</strong></span><span>月数据 <strong>{displayMonth(item.monthValue)}{monthReliable&&item.monthValue!=null?item.unit:''}</strong></span></div><div><Tag color={item.target&&monthReliable&&item.monthValue!=null?'purple':'default'}>月进度 {item.target&&monthReliable&&item.monthValue!=null?`${progress(item.monthValue,item.target)}%`:'—'}</Tag><Tag color={item.target&&weeklyReliable&&item.weekValue!=null?'blue':'default'}>周进度 {item.target&&weeklyReliable&&item.weekValue!=null?`${progress(item.weekValue,item.target)}%`:'—'}</Tag></div></div></Col>)}</Row>
+      <Typography.Paragraph type="secondary">月目标按所选团队或个人展示。本期进度是所选期间数据占月目标的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
+      <Row gutter={[14,14]}>{goalCards.map(item=><Col xs={24} md={12} key={item.label}><div className="weekly-goal-card"><b>{item.label}</b><div><span>月目标 <strong>{item.target?item.target.toLocaleString():'未设置'}{item.target?item.unit:''}</strong></span><span>月数据 <strong>{displayMonth(item.monthValue)}{monthReliable&&item.monthValue!=null?item.unit:''}</strong></span></div><div><Tag color={item.target&&monthReliable&&item.monthValue!=null?'purple':'default'}>月进度 {item.target&&monthReliable&&item.monthValue!=null?`${progress(item.monthValue,item.target)}%`:'—'}</Tag><Tag color={item.target&&weeklyReliable&&item.weekValue!=null?'blue':'default'}>本期进度 {item.target&&weeklyReliable&&item.weekValue!=null?`${progress(item.weekValue,item.target)}%`:'—'}</Tag></div></div></Col>)}</Row>
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       {monthReliable&&monthly?.monthData.firstDispatchCustomers==null&&<Typography.Text type="warning">月度派单进度待确认</Typography.Text>}
-      <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本周新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="周工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
+      <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本期新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="本期工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
       <div className="weekly-metric-group">
         <h3>前端数据</h3>
         <Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>
