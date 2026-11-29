@@ -9,6 +9,8 @@ const store=vi.hoisted(()=>({
   members:[] as Array<{id:string;name:string;username:string;role:string;teamId:string|null;active:boolean;tokenVersion:number;joinedAt:string;crmEmployeeId:string;employmentStatus:string}>,
   leaveRequests:[] as Array<{id:string;memberId:string;teamId:string;requestedBy:string;leaveDate:string;status:string}>,
   goals:[] as unknown[],
+  dailyGoals:[] as unknown[],
+  memberVacations:vi.fn(async()=>[]),
   metrics:[{code:'valid_leads'}],
   dailyReports:[{id:'report-a',userId:'member-a'},{id:'report-b',userId:'member-b'}],
   updateDailyReport:vi.fn(async(id:string,data:object)=>({id,...data})),
@@ -114,6 +116,38 @@ describe('department organization',()=>{
     expect(await api.createTeam('head',{name:'新小组',departmentId:'one'})).toMatchObject({departmentId:'one',brand});
     expect(await api.createGoal('ordinary',{...batch,scope:'TEAM',targetIds:['a']})).toMatchObject({error:'TEAM_GOAL_ADMIN_REQUIRED'});
     expect(await api.createGoal('head-three',{...batch,scope:'TEAM',targetIds:['b']})).toMatchObject({error:'OUTSIDE_SCOPE'});
+  });
+
+  it('defaults yesterday completion to the managed department even when another team context is selected',async()=>{
+    const api=new ApiController();
+    const facts=vi.fn(async(_profile:string,scopes:Array<{crmEmployeeIds:string[]}>)=>
+      scopes.map(()=>({syncStatus:'SUCCESS',values:{first_dispatch_customers:3}})));
+    (api as any).crm.facts=facts;
+    await scoped('head','b',async()=>{
+      expect(api.me('head')).toMatchObject({teamId:'b',ownManagerTeamId:'a'});
+      const defaults=await api.yesterdayLeadCompletion('head');
+      expect(defaults).toMatchObject({summary:{memberCount:4,completed:4}});
+      expect([...new Set(facts.mock.lastCall?.[1].flatMap(item=>item.crmEmployeeIds))].sort())
+        .toEqual(['crm-head','crm-member-a','crm-member-b','crm-ordinary']);
+      const detail='rows' in defaults?defaults.rows:undefined;
+      expect(detail).toEqual(expect.arrayContaining([expect.objectContaining({memberId:'member-b',teamName:'乙组'})]));
+      expect(await api.yesterdayLeadCompletion('head','OWN_TEAM')).toMatchObject({summary:{memberCount:3,completed:3}});
+      expect(await api.yesterdayLeadCompletion('head','ACTIVE_TEAM')).toMatchObject({summary:{memberCount:1,completed:1}});
+    });
+    expect(await api.yesterdayLeadCompletion('ordinary')).toMatchObject({summary:{memberCount:1}});
+    expect(await api.yesterdayLeadCompletion('ordinary','DEPARTMENT')).toEqual({error:'FORBIDDEN'});
+    expect(await api.yesterdayLeadCompletion('member-a')).toEqual({error:'FORBIDDEN'});
+    expect(await api.yesterdayLeadCompletion('head','outside')).toEqual({error:'INVALID_SCOPE'});
+  });
+
+  it('allows a department-only operator to read the department without exposing an own-team scope',async()=>{
+    store.members.find(member=>member.id==='head')!.role='OPERATOR';
+    const api=new ApiController();
+    const facts=vi.fn(async(_profile:string,scopes:unknown[])=>scopes.map(()=>({syncStatus:'STALE',values:{}})));
+    (api as any).crm.facts=facts;
+    expect(api.me('head')).toMatchObject({departmentAdmin:true,ownManagerTeamId:null});
+    expect(await api.yesterdayLeadCompletion('head')).toMatchObject({summary:{memberCount:4,unavailable:4}});
+    expect(await api.yesterdayLeadCompletion('head','OWN_TEAM')).toEqual({error:'FORBIDDEN'});
   });
 
   it('sends only assigned employees to CRM for department-wide totals and filters',async()=>{

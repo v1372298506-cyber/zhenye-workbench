@@ -278,6 +278,7 @@ export class ApiController {
     const user=currentUser(id),account=accountUser(id);
     return {...publicMember(user),departmentLead:store.departments?.some(department=>leadsDepartment(account,department,store.teams))??false,
       departmentAdmin:!!user.departmentAccess,departmentBrand:user.departmentAccess?.brand,
+      ownManagerTeamId:account.role==='MANAGER'?account.teamId:null,
       departmentTeamId:departmentContext.getStore()?.teamId??null};
   }
   @Get('companies') companies() { return [company]; }
@@ -1859,10 +1860,21 @@ export class ApiController {
     return {rows,dataAsOf:results.find(result=>result?.dataAsOf)?.dataAsOf};
   }
 
-  @Get('metrics/yesterday-lead-completion') async yesterdayLeadCompletion(@Headers('x-demo-user') id?:string) {
-    const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
-    const date=shiftDate(shanghaiDate(),-1),cacheKey=`${actor.teamId}:${date}`;
-    const members=store.members.filter(member=>member.teamId===actor.teamId&&member.role==='OPERATOR'&&memberInPeriod(member,date,date));
+  @Get('metrics/yesterday-lead-completion') async yesterdayLeadCompletion(@Headers('x-demo-user') id?:string,@Query('scope') requestedScope?:string) {
+    const actor=currentUser(id),account=accountUser(id),department=actor.departmentAccess;
+    const scope=requestedScope??(department?'DEPARTMENT':'ACTIVE_TEAM');
+    if(scope!=='DEPARTMENT'&&scope!=='OWN_TEAM'&&scope!=='ACTIVE_TEAM')return {error:'INVALID_SCOPE'};
+    const isDepartment=scope==='DEPARTMENT';
+    const teamActor=scope==='OWN_TEAM'?account:actor;
+    const teamId=teamActor.role==='MANAGER'?teamActor.teamId:null;
+    const teamIds=isDepartment?department?.teamIds:teamId?new Set([teamId]):undefined;
+    if(!teamIds)return {error:'FORBIDDEN'};
+    const includeLeaders=isDepartment||(scope==='OWN_TEAM'&&!!department);
+    const date=shiftDate(shanghaiDate(),-1);
+    const teamNames=new Map(store.teams.filter(team=>teamIds.has(team.id)).map(team=>[team.id,team.name]));
+    const members=store.members.filter(member=>teamIds.has(member.teamId??'')&&
+      (member.role==='OPERATOR'||(includeLeaders&&member.role==='MANAGER'))&&memberInPeriod(member,date,date));
+    const cacheKey=JSON.stringify([scope,date,[...teamNames].sort(),members.map(member=>member.id).sort()]);
     const vacations=await this.dispatchVacations(members.map(member=>member.id),date);
     const vacationKey=JSON.stringify(vacations.map(({memberId,startDate,endDate})=>[memberId,startDate,endDate].join(':')).sort());
     const cached=this.yesterdayLeadCompletionCache.get(cacheKey);
@@ -1881,7 +1893,7 @@ export class ApiController {
         notRequired:rows.filter(row=>row.status==='NOT_REQUIRED').length,onLeave:rows.filter(row=>row.status==='ON_LEAVE').length,
         belowTarget:belowTarget.length,unavailable,consecutive2:belowTarget.filter(row=>row.consecutiveMissedDays===2).length,
         consecutive3:belowTarget.filter(row=>(row.consecutiveMissedDays??0)>=3).length,
-        consecutive4:belowTarget.filter(row=>(row.consecutiveMissedDays??0)>=4).length},rows};
+        consecutive4:belowTarget.filter(row=>(row.consecutiveMissedDays??0)>=4).length},rows:rows.map(row=>({...row,teamName:teamNames.get(row.teamId??'')}))};
     if(!directCrmQueries())this.yesterdayLeadCompletionCache.set(cacheKey,{expiresAt:unavailable?Date.now()+5_000:expiresAt,vacationKey,value});
     return value;
   }
@@ -2003,6 +2015,10 @@ export class ApiController {
     }
     const departments=store.departments??[];
     const allowed=dispatchWarningScope(actor,store.teams,departments);
+    if(teamId&&actor.role==='MANAGER'&&actor.teamId===teamId&&!allowed.some(team=>team.id===teamId)){
+      const ownTeam=store.teams.find(team=>team.id===teamId);
+      if(ownTeam)allowed.push(ownTeam);
+    }
     if(teamId&&!allowed.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
     const teams=teamId?allowed.filter(team=>team.id===teamId):allowed;
     const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,undefined,true);

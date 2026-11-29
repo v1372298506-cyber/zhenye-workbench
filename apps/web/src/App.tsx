@@ -20,7 +20,7 @@ import { ManagerBoardTabs } from './features/manager/ManagerBoardTabs';
 import {loadManagerView} from './features/manager/load-manager-view';
 import type {ManagerDashboardRecords} from './types';
 import { normalizeAccountUsername } from './account-username';
-import { ManagerYesterdayLeadCompletion } from './features/manager/ManagerYesterdayLeadCompletion';
+import { HomeYesterdayLeadCompletion } from './features/manager/ManagerYesterdayLeadCompletion';
 import { DispatchWarningsEntry, DispatchWarningsPage } from './features/manager/DispatchWarnings';
 import './features/manager/manager-priority-panels.css';
 import { FeedbackState } from './shared/components/FeedbackState';
@@ -143,7 +143,6 @@ import type {
   DailyReport,
   DailyAccount,
   ManagerDashboard,
-  YesterdayLeadCompletion,
   ManagementFollowUp,
   ManagerManagementRanking,
   ManagerManagementRankingResult,
@@ -398,10 +397,6 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   const [managerChecklistRecords,setManagerChecklistRecords]=useState<ManagerDashboardRecords>();
   const [managerDashboardError,setManagerDashboardError]=useState('');
   const [managerChecklistDashboard,setManagerChecklistDashboard]=useState<ManagerDashboard>();
-  const [yesterdayLeadCompletion,setYesterdayLeadCompletion]=useState<YesterdayLeadCompletion>();
-  const [yesterdayLeadCompletionLoading,setYesterdayLeadCompletionLoading]=useState(false);
-  const [yesterdayLeadCompletionError,setYesterdayLeadCompletionError]=useState('');
-  const [yesterdayLeadCompletionRefresh,setYesterdayLeadCompletionRefresh]=useState(0);
   const [dashboardDate,setDashboardDate]=useState(()=>localStorage.getItem('zhenye:manager-dashboard-date')??new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000)));
   const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'>(()=>hash==='#team-goals'||(hash!=='#member-operations'&&localStorage.getItem('zhenye:manager-board')==='TEAM')?'TEAM':'MEMBERS');
   const [myFollowUps,setMyFollowUps]=useState<ManagementFollowUp[]>([]);
@@ -502,7 +497,6 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   useEffect(()=>{if(!isAdminRole(data.user?.role))return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);setBrand(roleBrand(data.user?.role)??'ALL');},[data.user?.role,data.selectedMonth]);
   useEffect(()=>{if(!isAdminRole(data.user?.role))return;const [start,end]=brandRange;setBrandLoading(true);setBrandSummary(undefined);return scheduleBrandSummary(signal=>api<BrandSummary>(`/metrics/brand-summary?brand=${roleBrand(data.user?.role)??brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`,{signal}),setBrandSummary,()=>{message.warning('当前范围经营数据暂时无法读取，请重试。');},()=>setBrandLoading(false));},[data.user?.role,data.user?.id,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
   useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;const checklistDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000));setManagerDashboard(undefined);setManagerChecklistDashboard(undefined);setManagerRecords(undefined);setManagerChecklistRecords(undefined);setManagerDashboardError('');void loadManagerView([dashboardDate,checklistDate],()=>active,{records:(date,value)=>{if(date===dashboardDate)setManagerRecords(value);if(date===checklistDate)setManagerChecklistRecords(value);},dashboard:(date,value)=>{if(date===dashboardDate)setManagerDashboard(value);if(date===checklistDate)setManagerChecklistDashboard(value);},failed:date=>{if(date===dashboardDate)setManagerDashboardError('当前日期的 CRM 与预警暂时无法读取，请重试；已加载的日报仍可使用。');if(date===checklistDate&&date!==dashboardDate)message.warning('昨日预警待确认，日报仍可核验。');}});return()=>{active=false;};},[data.user?.role,data.user?.id,data.user?.teamId,data.lastUpdated,dashboardDate]);
-  useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;setYesterdayLeadCompletionLoading(true);setYesterdayLeadCompletionError('');void api<YesterdayLeadCompletion>('/metrics/yesterday-lead-completion').then((result)=>{if(active)setYesterdayLeadCompletion(result);}).catch(()=>{if(active)setYesterdayLeadCompletionError('请检查 CRM 连接后重新读取。');}).finally(()=>{if(active)setYesterdayLeadCompletionLoading(false);});return()=>{active=false;};},[data.user?.role,data.user?.teamId,data.lastUpdated,yesterdayLeadCompletionRefresh]);
   useEffect(()=>{if(data.user?.role==='MANAGER'){localStorage.setItem('zhenye:manager-board',managerBoardView);localStorage.setItem('zhenye:manager-dashboard-date',dashboardDate);}},[data.user?.role,managerBoardView,dashboardDate]);
   useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
@@ -539,8 +533,8 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
     <WorkspaceHomeLinks directions={directions} onOpen={onOpenDirection}/>
-    {(data.user?.teamId||data.user?.departmentLead)&&<DispatchWarningsEntry
-      scopeKey={`${data.user!.id}:${data.user!.role}`} personal={!data.user?.departmentLead}/>}
+    {data.user?.departmentAdmin?<HomeYesterdayLeadCompletion user={data.user} updatedAt={data.lastUpdated}/>:data.user?.teamId&&<DispatchWarningsEntry
+      scopeKey={`${data.user.id}:${data.user.role}`} personal/>}
     {Object.keys(data.liveErrors).length>0&&<Alert type="warning" message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>void data.refreshLive()}>重试</Button>}/>}
     <div className="workspace-home-anchor" id={hash==='#personal-goals'?'personal-goals':'personal-operations'}><Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards key={hash} initialView={hash==='#personal-goals'?'GOALS':'DIMENSIONS'} user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)&&(item.value!=='HOME_LEARNING'||canViewFeature(data.user,'LEARNING'))).map(item=>item.value)}/></Suspense></div>
   </div>;
@@ -570,9 +564,7 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
       {loadingNotice}
       <div className="manager-priority-panels">
       <ManagerTodayChecklist anchorId="manager-checklist" date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
-      <ManagerYesterdayLeadCompletion anchorId="yesterday-dispatch" data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError}
-        onRetry={()=>setYesterdayLeadCompletionRefresh(value=>value+1)}
-        warningEntry={<DispatchWarningsEntry compact scopeKey={`${data.user!.id}:${data.user!.role}`} teamId={data.user!.teamId??undefined} department={data.user!.departmentLead}/>}/>
+      <HomeYesterdayLeadCompletion user={data.user!} updatedAt={data.lastUpdated}/>
       </div>
       <div id="member-operations" className="workspace-home-anchor"><Suspense fallback={<Skeleton active paragraph={{rows:4}}/>}><ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} records={managerRecords} error={managerDashboardError} onRetry={()=>void data.refreshLive()} allowFollowUps={canViewFeature(data.user,'FOLLOW_UPS')} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary} monthlyByMember={data.monthlyMembers??Object.fromEntries((effectivenessTeam?.members??[]).map(member=>[member.memberId,member.values]))} monthlyMonth={data.selectedMonth}/></Suspense></div>
       {managerBoardView!=='MEMBERS'&&<div className="section-title compact-section-title"><div><ManagerBoardTabs labels="full" value={managerBoardView} onChange={setManagerBoardView}/><Typography.Text type="secondary">{`${monthStart.format('YYYY年M月')} · 时间进度 ${timeProgress}%`}</Typography.Text></div>{managerBoardView==='TEAM'?<DatePicker picker="month" allowClear={false} value={monthStart} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>:null}</div>}
