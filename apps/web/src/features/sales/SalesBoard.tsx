@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Alert,Button,DatePicker,Drawer,Empty,Input,Segmented,Space,Tag} from 'antd';
 import type {ColumnsType} from 'antd/es/table';
@@ -20,7 +21,7 @@ const errors:Record<string,string>={CRM_QUERY_FAILED:'CRM 查询暂时失败，�
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const filterProjects=(projects:Project[],search:string):Project[]=>{if(!search)return projects;return projects.flatMap(project=>{const children=filterProjects(project.children??[],search);return project.name.includes(search)||children.length?[{...project,children:children.length?children:project.children}]:[];});};
 const findProject=(projects:Project[],name:string):Project|undefined=>projects.find(project=>project.name===name)??projects.flatMap(project=>project.children??[]).map(project=>findProject([project],name)).find(Boolean);
-export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='ALL',scopeRange,sharedFilters=false,active=true}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean;active?:boolean}){
+export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='ALL',scopeRange,sharedFilters=false,active=true,refreshKey=0}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean;active?:boolean;refreshKey?:number}){
   const [range,setRange]=useState(()=>scopeRange??[`${month}-01`,[dayjs(month).endOf('month').format('YYYY-MM-DD'),today()].sort()[0]]);
   const brand=scopeBrand;const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');const [filtersOpen,setFiltersOpen]=useState(false);
   const query=(section:string)=>new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand,section,...(scopeUserId?{userId:scopeUserId}:{})});
@@ -29,33 +30,33 @@ export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='
   const [showPrior,setShowPrior]=useState(false);const projectActive=tab!=='MEMBER';
   const [priorData,setPriorData]=useState<Overview>();const [priorLoading,setPriorLoading]=useState(false);const [priorError,setPriorError]=useState('');const [priorReload,setPriorReload]=useState(0);
   const [quick,setQuick]=useState<QuickSales>();const [quickError,setQuickError]=useState('');const [summaryReload,setSummaryReload]=useState(0);
-  const readKey=JSON.stringify([teamId,range,brand,reload,personal,scopeUserId]);
+  const readKey=JSON.stringify([teamId,range,brand,reload,refreshKey,personal,scopeUserId]);
   const projectRead=useRef<{key:string;value:SalesData}|undefined>(undefined);const memberRead=useRef<{key:string;value:Member[]}|undefined>(undefined);
   useEffect(()=>setShowPrior(false),[teamId,range,brand,scopeUserId]);
   useEffect(()=>{if(!active)return;const controller=new AbortController();setQuick(undefined);setQuickError('');
     api<QuickSales>(`/metrics/sales-board?${query('summary')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted&&value.summary)setQuick(value);}).catch(()=>{if(!controller.signal.aborted)setQuickError('成交汇总暂时无法读取，贡献占比待确认。');});
     return()=>controller.abort();
-  },[active,teamId,range,brand,reload,scopeUserId,summaryReload]);
+  },[active,teamId,range,brand,reload,refreshKey,scopeUserId,summaryReload]);
   useEffect(()=>{if(!active){projectRead.current=undefined;return;}setError('');if(projectRead.current?.key!==readKey){projectRead.current=undefined;setData(undefined);}if(!projectActive){setLoading(false);return;}if(projectRead.current){setData(projectRead.current.value);setLoading(false);return;}const controller=new AbortController();setLoading(true);
     api<SalesData>(`/metrics/sales-board?${query('current')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted){projectRead.current={key:readKey,value};setData(value);}}).catch(e=>{if(!controller.signal.aborted)setError(personal&&e.message==='CRM_BINDING_REQUIRED'?'本人尚未绑定 CRM 员工，请联系组长完成绑定。':errors[e.message]??'成交数据加载失败，请稍后重试。');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[active,teamId,range,brand,reload,personal,scopeUserId,projectActive]);
+  },[active,teamId,range,brand,reload,refreshKey,personal,scopeUserId,projectActive]);
   useEffect(()=>{setPriorData(undefined);setPriorError('');if(!active||!showPrior||!projectActive){setPriorLoading(false);return;}const controller=new AbortController();setPriorLoading(true);
     api<{previous:Overview}>(`/metrics/sales-board?${query('previous')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted)setPriorData(value.previous);})
       .catch(()=>{if(!controller.signal.aborted)setPriorError('上期对比暂时无法读取，本期数据不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setPriorLoading(false);});
     return()=>controller.abort();
-  },[active,teamId,range,brand,reload,priorReload,scopeUserId,showPrior,projectActive]);
+  },[active,teamId,range,brand,reload,refreshKey,priorReload,scopeUserId,showPrior,projectActive]);
   useEffect(()=>{const key=`${readKey}:${memberReload}`;setMemberError('');if(!active||memberRead.current?.key!==key){memberRead.current=undefined;setMembers(undefined);}if(!active||personal||tab!=='MEMBER'){setMemberLoading(false);return;}if(memberRead.current){setMembers(memberRead.current.value);setMemberLoading(false);return;}const controller=new AbortController();setMemberLoading(true);
     api<{members:Member[]}>(`/metrics/sales-board?${query('members')}`,{signal:controller.signal})
       .then(result=>{if(!Array.isArray(result.members))throw new Error('INVALID_MEMBERS');if(!controller.signal.aborted){memberRead.current={key,value:result.members};setMembers(result.members);}})
       .catch(()=>{if(!controller.signal.aborted)setMemberError('成员贡献暂时无法读取，可单独重试；项目分析和成交汇总不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setMemberLoading(false);});
     return()=>controller.abort();
-  },[active,tab,teamId,range,brand,personal,scopeUserId,reload,memberReload]);
+  },[active,tab,teamId,range,brand,personal,scopeUserId,reload,refreshKey,memberReload]);
   const projects=useMemo(()=>data?(tab==='DISPATCH'?injectionProjectRows(data.current.dispatch_projects):data.current.deal_projects):[],[data,tab]);
   const previousProjects=useMemo(()=>priorData?(tab==='DISPATCH'?injectionProjectRows(priorData.dispatch_projects):priorData.deal_projects):[],[priorData,tab]);
   const previous=(row:Project)=>findProject(previousProjects,row.name);
@@ -74,12 +75,12 @@ export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='
     ...(['gmv','deal_orders'] as const).map(key=>({title:key==='gmv'?'成交金额':'成交订单数',width:180,sorter:(a:Member,b:Member)=>(a.current?.[key]??-1)-(b.current?.[key]??-1),render:(_:unknown,r:Member)=>r.status==='SUCCESS'?<span>{key==='gmv'?'¥ ':''}{number(r.current?.[key]??0)}{r.previousStatus==='SUCCESS'?delta(r.current?.[key]??0,r.previous?.[key]??0,true):<small>上期数据不可用</small>}</span>:'—'})),
     {title:'客单价',width:170,render:(_,r)=>r.status==='SUCCESS'?`¥ ${number(r.current?.deal_orders?(r.current.gmv/r.current.deal_orders):0)}`:'—'},
     {title:'团队贡献占比',width:200,render:(_,r)=>r.status==='SUCCESS'&&quick?.summary.gmv!=null?`${ratio(r.current?.gmv??0,quick.summary.gmv).toFixed(1)}%`:'—'}];
-  const salesFilters=<><DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/><Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</Button></>;
+  const salesFilters=<><DatePicker picker="month" placeholder="按月选择" format="YYYY年M月" onChange={v=>v&&setRange([v.startOf('month').format('YYYY-MM-DD'),[v.endOf('month').format('YYYY-MM-DD'),today()].sort()[0]])} disabledDate={v=>v.startOf('month').format('YYYY-MM-DD')>today()}/><DatePicker.RangePicker allowClear={false} value={[dayjs(range[0]),dayjs(range[1])]} format="YYYY-MM-DD" onChange={v=>v?.[0]&&v[1]&&setRange([v[0].format('YYYY-MM-DD'),v[1].format('YYYY-MM-DD')])} disabledDate={v=>v.format('YYYY-MM-DD')>today()}/><RefreshDataButton loading={loading} onClick={()=>setReload(v=>v+1)}>刷新</RefreshDataButton></>;
   const quickView=quick&&<><div className="sales-period">统计 {quick.startDate} 至 {quick.endDate} <Tag color="green">CRM 汇总</Tag></div><CrmDataStatus data={{...quick,source:'CRM_GATEWAY'}}/>{priorError&&<Alert type="warning" message={priorError} action={<Button size="small" onClick={()=>setPriorReload(value=>value+1)}>重试上期</Button>}/>}<div className="sales-overview">{[{label:'成交金额',key:'gmv',value:quick.summary.gmv,unit:'元'},{label:'成交订单数',key:'deal_orders',value:quick.summary.deal_orders,unit:'单'},{label:'客单价',key:'average_order_value',value:quick.summary.average_order_value,unit:'元'},{label:'平均成交周期',key:'cycle_days',value:null,unit:'天'}].map(item=>{const before=priorData?.[item.key as keyof Overview] as number|null|undefined;return <div className="sales-kpi" key={item.label}><label>{item.label}</label><strong>{item.value==null?(item.key==='cycle_days'?(tab==='MEMBER'?'—':error?'待确认':'读取中'):'—'):number(item.value)} <em>{item.value==null?'':item.unit}</em></strong><p>{tab==='MEMBER'?(item.key==='cycle_days'?'周期见项目分析':'上期比较见成员表'):!priorData?(priorLoading?'上期读取中':showPrior?'上期待确认':'点击查看上期对比'):before==null?'上期暂无有效样本':`上期 ${number(before)} ${item.unit}`}</p><small>{item.value==null||before==null?'—':`较上期 ${comparison(item.value,before)}`}</small></div>;})}</div></>;
   const sectionTabs=<div className="sales-detail-heading sales-section-tabs"><Segmented className="sales-project-tabs" aria-label="成交分析模块" value={tab} onChange={value=>{setTab(String(value));setSearch('');}} options={[{label:'派单项目',value:'DISPATCH'},{label:'成交项目',value:'DEAL'},...(!personal?[{label:'成员贡献',value:'MEMBER'}]:[])]}/><Space wrap><Input allowClear placeholder={tab==='MEMBER'?'搜索成员':'搜索项目'} value={search} onChange={event=>setSearch(event.target.value)} style={{width:220}}/>{projectActive&&!showPrior&&<Button onClick={()=>setShowPrior(true)}>查看上期对比</Button>}</Space></div>;
   const memberView=<>{quickView}<div className="sales-detail"><p className="sales-definition">包含当前在职、启用的组长和组员，按 CRM 绑定渠道统计。团队数据按渠道去重，贡献占比以团队成交金额为分母。</p>{memberError&&<Alert type="warning" showIcon message={memberError} action={<Button onClick={()=>setMemberReload(value=>value+1)}>重试成员贡献</Button>}/>}<BoundedTable loading={memberLoading} rowKey="id" pagination={false} columns={memberColumns} dataSource={(members??[]).filter(member=>member.name.includes(search))} scroll={{x:950}} locale={{emptyText:memberError?'成员数据待确认':<Empty description="所选周期暂无成员贡献数据"/>}}/>{members&&quick&&Math.abs(members.filter(member=>member.status==='SUCCESS').reduce((sum,member)=>sum+(member.current?.gmv??0),0)-quick.summary.gmv)>.01&&<Alert type="info" message="成员金额合计与团队去重金额不一致，可能存在重复绑定、渠道归属重叠或成员数据缺失；贡献占比不强行归一。"/>}</div></>;
   return <section className="sales-board">
-    <div className="sales-toolbar"><div><h3>{personal?'个人成交看板':'成交看板'}</h3><p>{sharedFilters?'使用数据中心上方的范围和日期筛选。':'看清项目表现，把精力放在有依据的方向上。'}</p></div>{sharedFilters?<Button loading={loading} onClick={()=>setReload(v=>v+1)}>刷新成交看板</Button>:<><Space className="sales-filter-controls" wrap>{salesFilters}</Space><Button className="mobile-filter-trigger" onClick={()=>setFiltersOpen(true)}>筛选与时间</Button></>}</div>
+    <div className="sales-toolbar"><div><h3>{personal?'个人成交看板':'成交看板'}</h3><p>{sharedFilters?'使用数据中心上方的范围和日期筛选。':'看清项目表现，把精力放在有依据的方向上。'}</p></div>{sharedFilters?<RefreshDataButton loading={loading} onClick={()=>setReload(v=>v+1)}>刷新成交看板</RefreshDataButton>:<><Space className="sales-filter-controls" wrap>{salesFilters}</Space><Button className="mobile-filter-trigger" onClick={()=>setFiltersOpen(true)}>筛选与时间</Button></>}</div>
     {!sharedFilters&&<Drawer className="mobile-filter-drawer" title="成交看板筛选" placement="bottom" height="auto" open={filtersOpen} onClose={()=>setFiltersOpen(false)}><Space direction="vertical" style={{width:'100%'}}>{salesFilters}</Space></Drawer>}
     {sectionTabs}
     {quickError&&<Alert type="warning" showIcon message={quickError} action={<Button onClick={()=>setSummaryReload(value=>value+1)}>重试成交汇总</Button>}/>}

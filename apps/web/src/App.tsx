@@ -1,3 +1,4 @@
+import {RefreshDataButton} from './shared/components/RefreshDataButton';
 import {MemberComparison} from './features/data-center/MemberComparison';
 import './features/data-center/data-center-navigation.css';
 import {monthlyGoalMetrics,isMonthlyGoalMetric} from './monthly-goals';
@@ -515,7 +516,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const loadingNotice=<>{Object.keys(data.liveErrors).length>0&&<Alert type="warning" showIcon message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>{void data.refreshLive();if(data.referencesLoaded)void data.loadReferences();}}>重试</Button>}/>}<Space wrap style={{marginBottom:12}}><Button loading={data.referenceLoading} onClick={()=>void data.loadReferences()}>{data.referencesLoaded?'刷新经营分析 / 成交提醒':'按需查看经营分析 / 成交提醒'}</Button><Typography.Text type="secondary">参考分析独立加载，不阻塞核心数据。</Typography.Text></Space></>;
   const beijingHour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hourCycle:'h23'}).format(new Date()));
   const greeting=beijingHour<6?'凌晨好':beijingHour<12?'早上好':beijingHour<18?'下午好':'晚上好';
-  const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button></div></section>;
+  const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
     {(data.user?.teamId||data.user?.departmentLead)&&<DispatchWarningsEntry
@@ -575,7 +576,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
             今天也从清晰的目标开始，把好工具变成好结果。
           </Typography.Paragraph>
         </div>
-        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><Button className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>{data.refreshing?'更新中':'刷新数据'}</Button><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
+        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
       </section>
       {isAdminRole(data.user?.role)&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
       <Row gutter={[18, 18]}>
@@ -904,7 +905,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const beijingDay=(value?:string|null)=>dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(value?new Date(value):new Date()));
   const employmentDays=(member:User)=>Math.max(1,beijingDay(member.employmentStatus==='LEFT'&&member.leftAt?member.leftAt:null).diff(beijingDay(member.joinedAt),'day')+1);
   const loadLeaveRequests=async()=>{if(data.user?.role==='OPERATOR'&&!departmentAdmin)return;try{setLeaveRequests(await api<LeaveRequest[]>('/admin/leave-requests'));}catch{setLeaveRequests([]);}};
-  const loadVacations=async()=>{if(data.user?.role==='OPERATOR'&&!departmentAdmin)return;setVacationLoading(true);try{setVacations(await api<MemberVacation[]>('/member-vacations?startDate='+beijingDay().format('YYYY-MM-DD')+'&endDate='+beijingDay().add(30,'day').format('YYYY-MM-DD')));}catch{setVacations([]);}finally{setVacationLoading(false);}};
+  const loadVacations=async()=>{if(data.user?.role==='OPERATOR'&&!departmentAdmin)return;setVacationLoading(true);try{setVacations(await api<MemberVacation[]>('/member-vacations?startDate='+beijingDay().subtract(7,'day').format('YYYY-MM-DD')+'&endDate='+beijingDay().add(30,'day').format('YYYY-MM-DD')));}catch{setVacations([]);}finally{setVacationLoading(false);}};
   useEffect(()=>{void loadLeaveRequests();},[data.user?.id,data.lastUpdated]);
   useEffect(()=>{void loadVacations();},[data.user?.id,data.lastUpdated]);
   const create = async () => {
@@ -1340,7 +1341,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
         ]}/>
       </Modal>
       <Modal title="组员休假排班" open={vacationOpen} onCancel={()=>{if(!vacationSaving)setVacationOpen(false);}} footer={<Button onClick={()=>setVacationOpen(false)}>关闭</Button>} width={860}>
-        <Typography.Paragraph type="secondary">先点选成员，再点本周休假日期即可完成排班。休假日不进入昨日客资红灯、连续未完成和日报未提交统计；CRM 实际产出仍完整保留。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">先点选成员，再点本周休假日期即可完成排班。休假日不进入昨日派单未完成、连续未完成和日报未提交统计；CRM 实际产出仍完整保留。</Typography.Paragraph>
         <section className="vacation-quick-schedule" aria-label="快捷休假排班">
           <div className="vacation-section-head"><div><b>1. 选择休假成员</b><span>仅展示当前在职组员</span></div>{vacationMemberId&&<Tag color="purple">已选择 {vacationMembers.find(member=>member.id===vacationMemberId)?.name}</Tag>}</div>
           <div className="vacation-member-grid">{vacationMembers.map(member=><button key={member.id} type="button" className={vacationMemberId===member.id?'selected':''} aria-pressed={vacationMemberId===member.id} onClick={()=>{setVacationMemberId(member.id);setVacationDays([]);}}><b>{member.name}</b><span>{member.username}</span></button>)}</div>
@@ -1350,7 +1351,7 @@ function TeamPage({ data }: { data: ReturnType<typeof useWorkspace> }) {
           <div className="vacation-day-grid">{vacationWeekDays.map(day=>{const date=day.format('YYYY-MM-DD');const scheduled=!!vacationMemberId&&isVacationScheduled(vacationMemberId,date);const selected=vacationDays.includes(date);return <button key={date} type="button" disabled={!vacationMemberId||scheduled} className={`${selected?'selected ':''}${scheduled?'scheduled':''}`} onClick={()=>toggleVacationDay(date)}><span>{['周一','周二','周三','周四','周五','周六','周日'][day.day()===0?6:day.day()-1]}</span><b>{day.format('M/D')}</b><small>{scheduled?'已排班':selected?'已选择':'可休假'}</small></button>;})}</div>
           <div className="vacation-note-row"><Input value={vacationNote} onChange={event=>setVacationNote(event.target.value)} maxLength={200} placeholder="说明（可选），例如：年假、调休、培训"/><Button type="primary" loading={vacationSaving} disabled={!vacationMemberId||!vacationDays.length} onClick={()=>void saveVacation()}>保存 {vacationDays.length?`${vacationDays.length} 天`:'休假排班'}</Button></div>
         </section>
-        <Card size="small" style={{marginTop:18}} title="未来 30 天排班"><Table size="small" loading={vacationLoading} rowKey="id" dataSource={vacations} pagination={{pageSize:6,hideOnSinglePage:true}} locale={{emptyText:'暂无已排休假'}} columns={[{title:'成员',dataIndex:'memberName',render:(name:string,row:MemberVacation)=><div><b>{name}</b><br/><Typography.Text type="secondary">{row.memberUsername}</Typography.Text></div>},{title:'休假日期',render:(_:unknown,row:MemberVacation)=>`${dayjs(row.startDate).format('M月D日')}—${dayjs(row.endDate).format('M月D日')}`},{title:'说明',dataIndex:'note',render:(value:string|null)=>value??'—'},{title:'操作',render:(_:unknown,row:MemberVacation)=><Button danger type="link" loading={vacationSaving} onClick={()=>void removeVacation(row)}>删除</Button>}]}/></Card>
+        <Card size="small" style={{marginTop:18}} title="近 7 天与未来 30 天排班"><Table size="small" loading={vacationLoading} rowKey="id" dataSource={vacations} pagination={{pageSize:6,hideOnSinglePage:true}} locale={{emptyText:'暂无已排休假'}} columns={[{title:'成员',dataIndex:'memberName',render:(name:string,row:MemberVacation)=><div><b>{name}</b><br/><Typography.Text type="secondary">{row.memberUsername}</Typography.Text></div>},{title:'休假日期',render:(_:unknown,row:MemberVacation)=>`${dayjs(row.startDate).format('M月D日')}—${dayjs(row.endDate).format('M月D日')}`},{title:'说明',dataIndex:'note',render:(value:string|null)=>value??'—'},{title:'操作',render:(_:unknown,row:MemberVacation)=><Button danger type="link" loading={vacationSaving} onClick={()=>void removeVacation(row)}>删除</Button>}]}/></Card>
       </Modal>
       <Modal title={batchRole=== 'MANAGER'?'批量设置组长模块':'批量设置组员模块'} open={!!batchRole} onCancel={()=>{if(!batchSaving){setBatchRole(undefined);setBatchMemberIds([]);}}} onOk={()=>void saveBatchPermissions()} okText="覆盖并保存" width={620} confirmLoading={batchSaving} cancelButtonProps={{disabled:batchSaving}}>
         <Typography.Paragraph type="secondary">将覆盖当前筛选条件下的 <b>{batchMemberIds.length}</b> 名{batchRole==='MANAGER'?'组长':'组员'}配置。工作台首页与每日数据填报／核验是固定核心模块，其余功能可独立开关；学习入口与首页学习卡需分别勾选。</Typography.Paragraph>
@@ -1680,6 +1681,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
   const [centerView,setCenterView]=useState<'WEEK'|'SALES'|'COMPARE'>(import.meta.env.DEV&&new URLSearchParams(location.search).get('view')==='compare'?'COMPARE':savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':'WEEK');
   const [salesVisited,setSalesVisited]=useState(savedScope.view==='SALES');
+  const [salesRefresh,setSalesRefresh]=useState(0);
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
   const [monthly,setMonthly]=useState<WeeklyMonth>();const [monthLoading,setMonthLoading]=useState(false);const [monthError,setMonthError]=useState('');const sectionReads=useRef(new SectionReads());
   const scopedTeams=data.teams.filter((team)=>brand==='ALL'||team.brand===brand);const members=data.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&(!teamId||member.teamId===teamId)&&(!brand||brand==='ALL'||scopedTeams.some((team)=>team.id===member.teamId)));
@@ -1744,7 +1746,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     if(!sameMonthRange)void readSection('month');
   };
   const load=()=>{
-    clearSections();
+    if(centerView==='SALES')setSalesRefresh(value=>value+1);
     readVisible(centerView);
   };
   const baseScope=JSON.stringify([data.user?.id,data.user?.role,data.user?.departmentTeamId,brand,teamId,range[0].valueOf(),range[1].valueOf()]);
@@ -1780,7 +1782,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     {centerView!=='COMPARE'&&!isOperator&&<Select allowClear aria-label="筛选成员" placeholder="全部成员" showSearch optionFilterProp="label"
       value={userId??''} style={{minWidth:180}}
       options={[{value:'',label:teamId?'整个团队':'当前范围全部成员'},...members.map((member)=>({value:member.id,label:`${member.name} · ${member.username}`}))]}
-      onChange={(value)=>setUserId(value||undefined)}/>}{centerView!=='COMPARE'&&<Button loading={loading} onClick={()=>void load()}>刷新</Button>}</Flex></Card>
+      onChange={(value)=>setUserId(value||undefined)}/>}{centerView!=='COMPARE'&&<RefreshDataButton type="primary" loading={loading||weeklyLoading||monthLoading} onClick={load}>刷新</RefreshDataButton>}</Flex></Card>
     <Segmented block aria-label="数据中心模块" className="data-center-tabs" value={centerView}
       onChange={value=>{
         if(value==='COMPARE'){
@@ -1812,13 +1814,13 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     {centerView==='WEEK'&&monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
     {centerView==='WEEK'&&weeklyLoading&&<Typography.Text type="secondary">正在读取报表。</Typography.Text>}
     {centerView==='WEEK'&&monthLoading&&!sameMonthRange&&<Typography.Text type="secondary">正在读取月度累计。</Typography.Text>}
-    <Space wrap><Button size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</Button></Space>
+    <Space wrap><RefreshDataButton size="small" loading={loading} onClick={()=>void readSection('summary')}>刷新汇总</RefreshDataButton></Space>
     <Spin spinning={loading&&!result}><CrmDataStatus data={result?.summary}/>
       {crmReliable&&values.first_dispatch_customers==null&&<Alert type="warning" showIcon message="首次派单与派单率待确认" description={result?.summary.funnelWarning??'开放平台暂未返回所选范围的首次派单人数。'}/>}
       <Row gutter={[14,14]} className="data-summary-row">{summaryMetrics.map(([name,code,unit])=><Col xs={12} md={8} xl={4} key={code}><Card className={code==='first_dispatch_customers'||code==='dispatch_rate'?'dispatch-emphasis':undefined}><Statistic title={name} valueStyle={crmReliable&&(code==='first_dispatch_customers'||code==='dispatch_rate')?{color:'var(--wb-dispatch)',fontWeight:750}:undefined} value={crmReliable&&typeof values[code]==='number'?values[code]:'—'} suffix={crmReliable&&typeof values[code]==='number'?unit:''}/></Card></Col>)}</Row></Spin>
     </div>
     <MemberComparison key={`${data.user?.id}:${data.user?.role}`} canCompareTeams={isAdminRole(data.user?.role)||!!data.user?.departmentLead} brand={brand} startDate={range[0].format('YYYY-MM-DD')} endDate={range[1].format('YYYY-MM-DD')} active={centerView==='COMPARE'}/>
-    <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报/月报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><Button size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新报表</Button><Button size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</Button></Space>}>
+    <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报/月报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><RefreshDataButton size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新报表</RefreshDataButton><RefreshDataButton size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</RefreshDataButton></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>
       <Typography.Paragraph type="secondary">月目标按所选团队或个人展示。本期进度是所选期间数据占月目标的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
       <Row gutter={[14,14]}>{goalCards.map(item=><Col xs={24} md={12} key={item.label}><div className="weekly-goal-card"><b>{item.label}</b><div><span>月目标 <strong>{item.target?item.target.toLocaleString():'未设置'}{item.target?item.unit:''}</strong></span><span>月数据 <strong>{displayMonth(item.monthValue)}{monthReliable&&item.monthValue!=null?item.unit:''}</strong></span></div><div><Tag color={item.target&&monthReliable&&item.monthValue!=null?'purple':'default'}>月进度 {item.target&&monthReliable&&item.monthValue!=null?`${progress(item.monthValue,item.target)}%`:'—'}</Tag><Tag color={item.target&&weeklyReliable&&item.weekValue!=null?'blue':'default'}>本期进度 {item.target&&weeklyReliable&&item.weekValue!=null?`${progress(item.weekValue,item.target)}%`:'—'}</Tag></div></div></Col>)}</Row>
@@ -1840,7 +1842,7 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
       {weekly?.warning&&<Typography.Text type="warning">{weekly.warning}</Typography.Text>}
 
     </Card></div>
-    <div hidden={centerView!=='SALES'}>{salesVisited&&<Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard active={centerView==='SALES'} key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedFilters/></Suspense>}</div>
+    <div hidden={centerView!=='SALES'}>{salesVisited&&<Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard active={centerView==='SALES'} refreshKey={salesRefresh} key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedFilters/></Suspense>}</div>
   </div>;
 }
 function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {

@@ -250,6 +250,56 @@ describe('dispatch warning reports and inbox',()=>{
    .toEqual(Array.from({length:25},(_,index)=>index).filter(index=>dispatch.get(String(500+index))===6).map(index=>'extra-'+index).sort());
  });
 
+ it('adds a monthly completion mark only for confirmed individual first-dispatch goals as of the alert date',async()=>{
+  const {api,read}=prepare();
+  const base={month:'2026-10',scope:'USER',metricCode:'first_dispatch_customers',target:20};
+  state.store.goals=[
+   {...base,userId:'operator'},{...base,userId:'two-days'},
+   {...base,userId:'edge-seven',metricCode:'valid_leads'},{...base,scope:'TEAM',teamId:'team'},
+  ];
+  const original=read.getMockImplementation();
+  read.mockImplementation(async(profile:string,scopes:any[])=>scopes[0]?.startDate==='2026-10-01'
+   ?scopes.map(scope=>scope.crmEmployeeIds[0]==='123'?{...summary,values:{first_dispatch_customers:20}}:{...summary,syncStatus:'STALE',values:{first_dispatch_customers:30}})
+   :original(profile,scopes));
+  await api.refreshDispatchWarnings();
+  expect(read.mock.calls.flatMap(([,scopes]:any)=>scopes).filter((scope:any)=>scope.startDate==='2026-10-01')).toEqual([
+   {startDate:'2026-10-01',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true},
+   {startDate:'2026-10-01',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['456'],bindingRequired:true},
+  ]);
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report.rows.find((row:any)=>row.memberId==='operator')).toMatchObject({
+   monthlyDispatchGoal:{actual:20,target:20},kinds:['YESTERDAY','MISSED_3','LOW_7'],
+  });
+  expect(report.rows.filter((row:any)=>row.monthlyDispatchGoal)).toHaveLength(1);
+  state.store.goals[0].target=21;
+  read.mockClear();
+  expect((await api.dispatchWarnings('operator') as any).rows[0].monthlyDispatchGoal).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+ });
+
+ it('updates an existing warning snapshot when a rest day is added or cancelled',async()=>{
+  const {api,read}=prepare();
+  const rest=(memberId:string,date:string)=>({memberId,startDate:date,endDate:date});
+  state.store.memberVacations.mockResolvedValue([rest('two-days','2026-10-26')]);
+  await api.refreshDispatchWarnings();
+  expect((await api.dispatchWarnings('manager') as any).rows.map((row:any)=>row.memberId)).not.toContain('two-days');
+  read.mockClear();
+  state.store.memberVacations.mockResolvedValue([rest('operator','2026-10-26'),rest('two-days','2026-10-25')]);
+  const report=await api.dispatchWarnings('manager') as any;
+  expect(report.rows.find((row:any)=>row.memberId==='operator')).toMatchObject({
+   onLeave:true,belowTarget:false,missedDays:0,yesterday:1,kinds:['LOW_7'],
+  });
+  expect(report.rows.find((row:any)=>row.memberId==='two-days')).toMatchObject({
+   onLeave:false,missedDays:1,kinds:['YESTERDAY'],
+  });
+  const notices=(await api.notifications('operator')).items.filter(item=>item.kind==='DISPATCH_WARNING');
+  expect(notices.map(item=>item.actionPath)).toEqual(['/dispatch-warnings?kind=LOW_7']);
+  expect(read).not.toHaveBeenCalled();
+  read.mockImplementationOnce(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,values:{first_dispatch_customers:1}})));
+  const completion=await api.yesterdayLeadCompletion('manager') as any;
+  expect(completion.rows.find((row:any)=>row.memberId==='operator')).toMatchObject({status:'ON_LEAVE',firstDispatchCustomers:1});
+ });
+
  it('omits former members from existing warning snapshots and inbox counts',async()=>{
   const {api,read}=prepare();
   await api.refreshDispatchWarnings();

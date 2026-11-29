@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {Alert,Button,Card,Col,DatePicker,Drawer,Empty,Flex,Form,Input,InputNumber,Modal,Row,Segmented,Select,Space,Statistic,Switch,Tag,Timeline,Typography,message} from 'antd';
@@ -56,7 +57,7 @@ export function FollowUpCenterPage({data}:{data:WorkspaceData}){
   const openReview=(item:FollowUpRow)=>{setReviewing(item);setReviewNote('');setReviewError('');};
   const addTask=(item:FollowUpRow)=>nav(`/tasks?assigneeId=${item.memberId}&followUpId=${item.id}&issue=${encodeURIComponent(label(item.dimension))}&action=${encodeURIComponent(item.note)}`);
   const stateTag=(item:FollowUpRow)=><Space direction="vertical" size={2}><Tag color={item.status==='GREEN'?'green':item.status==='RED'?'red':'gold'}>{item.status==='GREEN'?'已闭环':item.status==='RED'?'已逾期':'跟进中'}</Tag>{item.submissionStatus==='PENDING'&&<Tag color="blue">旧流程待验收</Tag>}</Space>;
-  const metrics=result?.metrics;return <div className="page follow-up-center-page"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>管理跟进中心</Typography.Title><Typography.Paragraph type="secondary">统一追踪黄灯跟进、逾期红灯和达标结果，衡量组长是否及时把异常真正解决。</Typography.Paragraph></div><Space><Button loading={loading} onClick={()=>void load()}>刷新列表</Button><Button loading={refreshing} onClick={()=>void refresh()}>刷新经营判定</Button></Space></Flex>
+  const metrics=result?.metrics;return <div className="page follow-up-center-page"><Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>管理跟进中心</Typography.Title><Typography.Paragraph type="secondary">统一追踪黄灯跟进、逾期红灯和达标结果，衡量组长是否及时把异常真正解决。</Typography.Paragraph></div><Space><RefreshDataButton loading={loading} onClick={()=>void load()}>刷新列表</RefreshDataButton><RefreshDataButton loading={refreshing} onClick={()=>void refresh()}>刷新经营判定</RefreshDataButton></Space></Flex>
     {rulesError&&!ruleOpen&&<Alert type="warning" showIcon message={rulesError} action={<Button onClick={()=>void loadRules()}>重试标准与排名</Button>}/>}
     {error&&<Alert type="error" showIcon message={error} action={<Button onClick={()=>void load()}>重试列表</Button>}/>}
     <Alert type={assessment?.syncStatus==='STALE'?'warning':'info'} showIcon message={refreshing?'正在独立刷新经营判定，已保存的工单可先查看。':assessment?.syncStatus==='STALE'?assessment.warning??'部分经营判定待确认，请重试。':assessment?`经营判定已刷新 · ${dayjs(assessment.checkedAt).format('M月D日 HH:mm:ss')}；工单仍按原达标规则更新。`:'当前展示已保存的跟进状态，尚未完成本次经营判定刷新。'}/>

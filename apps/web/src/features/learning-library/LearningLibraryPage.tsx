@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Drawer, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import { EditOutlined, PlusOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
@@ -157,7 +158,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
           : <Tooltip title="投稿只能写到自己所属品牌，由服务端按团队归属判定。没有可投稿范围通常是团队归属没配置，请联系管理员核对。">
             <Button size="large" icon={<PlusOutlined />} disabled>新建投稿</Button>
           </Tooltip>}
-        <Button size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</Button>
+        <RefreshDataButton size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</RefreshDataButton>
         <Typography.Text className="library-hero-note">
           {options.writableScopes.length === 0
             ? '你的账号没有可投稿范围，请联系管理员核对团队归属'

@@ -1,6 +1,7 @@
 import {visibleTeamsFor} from './access-scope';
 import {departmentAdminScope} from './department-access';
-import type {StoredDepartment,StoredMember,StoredTeam} from './store';
+import type {StoredDepartment,StoredGoal,StoredMember,StoredTeam} from './store';
+import {yesterdayLeadCompletion,type LeadCompletionDay} from './yesterday-lead-completion';
 
 export type DispatchWarningRow={
   memberId:string;
@@ -10,6 +11,9 @@ export type DispatchWarningRow={
   sevenDayCount:number|null;
   belowTarget:boolean;
   pending?:boolean;
+  history?:LeadCompletionDay[];
+  rollingEligible?:boolean;
+  monthCount?:number|null;
 };
 export type DispatchWarningKind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 export type DispatchWarningDay={
@@ -27,6 +31,28 @@ export const dispatchWarningsFor=(row:DispatchWarningRow):DispatchWarningKind[]=
   ...((row.missedDays??0)>=3?['MISSED_3' as const]:(row.missedDays??0)===2?['MISSED_2' as const]:[]),
   ...(row.sevenDayCount!==null&&row.sevenDayCount<=7?['LOW_7' as const]:[]),
 ];
+
+export function monthlyDispatchTargets(goals:StoredGoal[],date:string){
+  return new Map(goals.flatMap(goal=>goal.scope==='USER'&&goal.userId&&goal.metricCode==='first_dispatch_customers'
+    &&goal.month===date.slice(0,7)&&Number.isSafeInteger(goal.target)&&goal.target>0?[[goal.userId,goal.target] as const]:[]));
+}
+
+export function dispatchWarningWithSchedule(row:DispatchWarningRow,dates:string[],onVacation:(date:string)=>boolean){
+  const onLeave=onVacation(dates[0]);
+  const rollingPending=!!row.rollingEligible&&row.sevenDayCount===null;
+  if(row.history){
+    const completion=yesterdayLeadCompletion(row.history.map(day=>({...day,onLeave:onVacation(day.date)})));
+    const belowTarget=completion.status==='BELOW_TARGET';
+    const pending=rollingPending||completion.status==='UNAVAILABLE'||(belowTarget&&completion.consecutiveMissedDays===null);
+    return {...row,onLeave,belowTarget,missedDays:completion.consecutiveMissedDays,pending};
+  }
+  // Old snapshots only kept the computed streak. Apply any newly saved rest day
+  // that can shorten it until background work captures the underlying daily counts.
+  const restIndex=dates.findIndex(onVacation);
+  const missedDays=restIndex>=0&&row.missedDays!==null?Math.min(row.missedDays,restIndex):row.missedDays;
+  return {...row,onLeave,belowTarget:!onLeave&&row.belowTarget,missedDays:onLeave?0:missedDays,
+    pending:onLeave?rollingPending&&!!row.pending:!!row.pending};
+}
 
 export function isDispatchWarningMember(member:StoredMember){
   return member.role==='OPERATOR'&&

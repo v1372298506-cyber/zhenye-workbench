@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useMemo,useState} from 'react';
 import {Alert,Button,Modal,Select} from 'antd';
 import dayjs from 'dayjs';
@@ -210,7 +211,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
           <button type="button" aria-pressed={byTeam} onClick={() => changeMode('team')}>按团队</button>
         </div>}
       </div>
-      <Button loading={busy} onClick={refresh}>刷新对比</Button>
+      <RefreshDataButton loading={busy} onClick={refresh}>刷新对比</RefreshDataButton>
     </div>
     <div className="comparison-toolbar">
       <div className="comparison-filters">

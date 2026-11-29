@@ -1,4 +1,5 @@
 import {transientReads} from './shared/data/loading';
+import {dataLoadLabel,dataLoadProblem,notifyDataLoadProblem} from './shared/data/data-load-feedback';
 const base = import.meta.env.VITE_API_BASE ?? '/api';
 const readLocal=(key:string)=>{try{return localStorage.getItem(key)??undefined;}catch{return undefined;}};
 const writeLocal=(key:string,value?:string)=>{try{if(value===undefined)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch{/* Restrictive browser storage should never prevent a normal login. */}};
@@ -38,6 +39,13 @@ export function api<T>(path:string,init?:RequestInit):Promise<T>{
 async function requestApi<T>(path:string, init:RequestInit|undefined, token:string|undefined, team:string|undefined):Promise<T> {
   const requestId=newRequestId();
   const route=path.split('?')[0];
+  const loadLabel=dataLoadLabel(path,(init?.method??'GET').toUpperCase());
+  const page=typeof window==='undefined'?'':window.location.pathname;
+  const reportLoadProblem=(partial:boolean)=>{
+    if(loadLabel&&token===accessToken&&team===departmentTeam&&!init?.signal?.aborted){
+      notifyDataLoadProblem({page,label:loadLabel,partial});
+    }
+  };
   const startedAt=performance.now();
   let status:number|string='NETWORK_ERROR';
   try {
@@ -61,7 +69,12 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
     }
     const payload=await response.json();
     if(payload?.error) throw new Error(payload.error==='CRM_DATA_UNAVAILABLE'?'部分 CRM 数据待确认，请稍后重试或检查员工关联。':payload.error==='QUERY_BUDGET_EXCEEDED'?'查询超出总等待时间，请刷新当前模块重试。':payload.error);
+    const problem=loadLabel?dataLoadProblem(payload,path):undefined;
+    if(problem)reportLoadProblem(problem==='partial');
     return payload;
+  } catch(error) {
+    if(status!==401&&!(error instanceof Error&&error.name==='AbortError'))reportLoadProblem(false);
+    throw error;
   } finally {
     if(route.includes('/metrics/')) console.info('[workbench:request-timing]',{requestId,route,status,durationMs:Math.round((performance.now()-startedAt)*10)/10});
   }

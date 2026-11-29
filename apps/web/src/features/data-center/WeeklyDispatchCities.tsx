@@ -1,5 +1,5 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect, useRef, useState} from 'react';
-import {Button} from 'antd';
 import {api} from '../../api';
 import './weekly-dispatch-top-five.css';
 import './weekly-dispatch-cities.css';
@@ -79,7 +79,7 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
         <h4>{dispatchCityTopFiveTitle}</h4>
         <span>按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
       </div>
-      <Button size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</Button>
+      <RefreshDataButton size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</RefreshDataButton>
     </div>
     {report ? <>
       <dl className="weekly-city-totals">

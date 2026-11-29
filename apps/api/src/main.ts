@@ -32,7 +32,7 @@ import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
 import { acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
-import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, isDispatchWarningMember,
+import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets,
   type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from './dispatch-warnings';
 import { newcomerStatus, onboardingDispatchTarget, dailyDispatchGoal } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
@@ -124,6 +124,7 @@ const shanghaiDate = () => asShanghaiDate(new Date());
 const shanghaiMonth = () => shanghaiDate().slice(0,7);
 const shiftMonth = (month:string,offset:number) => { const [year,value]=month.split('-').map(Number);const date=new Date(Date.UTC(year,value-1+offset,1));return `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}`; };
 const shiftDate = (value:string,offset:number) => {const [year,month,day]=value.split('-').map(Number);const date=new Date(Date.UTC(year,month-1,day+offset));return date.toISOString().slice(0,10);};
+const dispatchCheckDates=(date:string)=>[0,1,2,3].map(offset=>shiftDate(date,-offset));
 const beijingMemberDate = (value?:string|null) => value ? asShanghaiDate(new Date(value)) : null;
 const memberInPeriod = (member:any,startDate:string,endDate:string) => {
   const joinedAt=beijingMemberDate(member.joinedAt);
@@ -210,7 +211,7 @@ export class ApiController {
   private readonly loginAttempts = new Map<string,{count:number; lockedUntil:number}>();
   private readonly effectivenessCache = new Map<string,{expiresAt:number;value:any}>();
   private dispatchWarningRun?:Promise<void>;
-  private readonly yesterdayLeadCompletionCache = new Map<string,{expiresAt:number;value:any}>();
+  private readonly yesterdayLeadCompletionCache = new Map<string,{expiresAt:number;vacationKey:string;value:any}>();
   private readonly adminYesterdayBriefingCache = new Map<string,{expiresAt:number;value:any}>();
   private readonly briefingDirectionCache = new Map<string,{expiresAt:number;value:any}>();
   private async historicalMemberDispatchValue(member:any,endDate:string,brand:string) {
@@ -1781,8 +1782,22 @@ export class ApiController {
     const stateRows=await Promise.all(resultRows.map(async(row:any)=>{if(row.onLeave)return {...row,light:'GRAY',dataStatus:'ON_LEAVE',alerts:[],speechQuality:'NO_DATA'};const stateAlerts=[] as any[];for(const rule of rules as any[]){if(!rule.enabled)continue;const previous=existingAlertStates.find(item=>item.memberId===row.memberId&&item.dimension===rule.dimension);const raw=row.alerts.find((item:any)=>item.dimension===rule.dimension);const dimensionComplete=rule.dimension==='ACCOUNT_COUNT'||row.dataStatus==='COMPLETE';if(!dimensionComplete){if(previous&&['RED','YELLOW'].includes(previous.status))stateAlerts.push({...previous,level:previous.status,alertStateId:previous.id,label:labels[rule.dimension],suggestedTarget:previous.benchmarkValue});continue;}const trend=nextTrendState(previous?{status:previous.status,sourceDate:previous.sourceDate,consecutiveAbnormal:previous.consecutiveAbnormal,consecutiveRecovery:previous.consecutiveRecovery}:undefined,{date,abnormal:!!raw,severe:raw?.level==='RED'});const detail=raw??{dimension:rule.dimension,label:labels[rule.dimension],currentValue:rule.dimension==='ACCOUNT_COUNT'?row.accountCount:rule.dimension==='PRIVATE_MESSAGES'?row.privateMessages:row.conversionRate,benchmarkValue:previous?.benchmarkValue??0,suggestedTarget:previous?.benchmarkValue??0,reason:`${labels[rule.dimension]}已回到标准范围`,sourceDate:date,source:rule.dimension==='ACCOUNT_COUNT'?'账号档案':rule.dimension==='PRIVATE_MESSAGES'?'每日填报':'CRM+每日填报',ruleVersion:Number(rule.version??1)};const changedAt=new Date(),newEpisode=!!raw&&(!previous||previous.status==='GREEN'),redStarted=trend.status==='RED'&&previous?.status!=='RED',resolved=!raw&&trend.status==='GREEN'&&!!previous&&previous.status!=='GREEN';const stateInput={id:previous?.id??`alert-state-${row.memberId}-${rule.dimension.toLowerCase()}`,teamId,memberId:row.memberId,dimension:rule.dimension,status:trend.status,disposition:newEpisode?'ACTIVE':previous?.disposition==='IGNORED'&&previous.sourceDate!==date?'ACTIVE':previous?.disposition==='SNOOZED'&&previous.snoozedUntil&&previous.snoozedUntil<date?'ACTIVE':previous?.disposition??'ACTIVE',consecutiveAbnormal:trend.consecutiveAbnormal,consecutiveRecovery:trend.consecutiveRecovery,currentValue:detail.currentValue,benchmarkValue:detail.benchmarkValue,reason:detail.reason,sourceDate:date,source:detail.source,ruleVersion:Number(rule.version??1),snoozedUntil:newEpisode?null:previous?.snoozedUntil,actionReason:newEpisode?null:previous?.actionReason,actionBy:newEpisode?null:previous?.actionBy,actionAt:newEpisode?null:previous?.actionAt,followUpId:newEpisode?null:previous?.followUpId,firstHandledAt:newEpisode?null:previous?.firstHandledAt,firstAlertedAt:newEpisode?changedAt:previous?.firstAlertedAt,redAt:redStarted?changedAt:newEpisode?null:previous?.redAt,resolvedAt:resolved?changedAt:newEpisode?null:previous?.resolvedAt,alertCount:(previous?.alertCount??0)+(newEpisode?1:0),handledCount:previous?.handledCount??0,redCount:(previous?.redCount??0)+(redStarted?1:0),redResolvedCount:(previous?.redResolvedCount??0)+(resolved&&!!previous?.redAt?1:0)};const state=persist&&date===shiftDate(shanghaiDate(),-1)?await store.upsertManagementAlertState(stateInput):{...stateInput};const episodeActive=newEpisode||!!previous&&previous.status!=='GREEN'||resolved;if(persist&&date===shiftDate(shanghaiDate(),-1)&&episodeActive){const episodeDate=asShanghaiDate(state.firstAlertedAt??changedAt);await store.upsertManagementAlertEvent({id:`alert-event-${row.memberId}-${rule.dimension.toLowerCase()}-${episodeDate}`,teamId,memberId:row.memberId,dimension:rule.dimension,sourceDate:episodeDate,level:trend.status,managerId:assignedManager?.id??null,alertStateId:state.id,followUpId:state.followUpId,detectedAt:state.firstAlertedAt??changedAt,handledAt:state.firstHandledAt??null,redAt:state.redAt??null,resolvedAt:state.resolvedAt??null});}const suppressed=state.disposition==='IGNORED'&&state.sourceDate===date||state.disposition==='SNOOZED'&&!!state.snoozedUntil&&state.snoozedUntil>=date;if(!suppressed&&state.status!=='GREEN')stateAlerts.push({...detail,level:state.status,alertStateId:state.id,consecutiveAbnormal:state.consecutiveAbnormal,consecutiveRecovery:state.consecutiveRecovery,disposition:state.disposition});}const mappedLevels=stateAlerts.map(item=>item.level==='RED'?'RED':item.level==='YELLOW'?'YELLOW':null).filter((value):value is 'RED'|'YELLOW'=>value!==null);const light=alertLight({followUpStatuses:row.followUps.map((item:any)=>item.status),alertLevels:mappedLevels,dataComplete:row.dataStatus==='COMPLETE'&&!stateAlerts.some(item=>item.level==='OBSERVING'||item.level==='RECOVERING')});return {...row,light,alerts:stateAlerts};}));
     return {date,teamId,benchmarks:{accountAverage,privateMessageAverage,teamAverageConversion},brandBenchmarks,tenureBenchmarks,teamAverageConversion,conversionSampleCount:conversion.count,rows:stateRows.map(row=>{const base=vacationResultRows.find((item:any)=>item.memberId===row.memberId)??row;return {...row,...(base.onLeave?{light:'GRAY',dataStatus:'ON_LEAVE',alerts:[],speechQuality:'NO_DATA'}:{}),tenureBenchmark:tenureBenchmarks[row.tenureStage]};})};
   }
-  private async readDispatchCompletion(members:StoredMember[],date:string,includeRolling:boolean) {
-    const historyDates=[0,1,2,3].map(offset=>shiftDate(date,-offset));
+  private async dispatchWarningFacts(scopes:GatewayScope[]){
+    // Send each background batch after the previous one releases the CRM lane.
+    const results:MetricSummary[]=[],batchSize=100;
+    for(let offset=0;offset<scopes.length;offset+=batchSize){
+      results.push(...await this.crm.facts('dispatch_goal',scopes.slice(offset,offset+batchSize),1));
+    }
+    return results;
+  }
+
+  private async dispatchVacations(memberIds:string[],date:string){
+    return memberIds.length?store.memberVacations({memberIds,startDate:shiftDate(date,-3),endDate:date}):[];
+  }
+
+  private async readDispatchCompletion(members:StoredMember[],date:string,includeRolling:boolean,
+    latestVacations?:Awaited<ReturnType<WorkbenchStore['memberVacations']>>) {
+    const historyDates=dispatchCheckDates(date);
     const rollingStart=shiftDate(date,-6);
     const scopesFor=(member:StoredMember)=>({
       brand:brandForTeam(store.teams,member.teamId??''),crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true,
@@ -1795,24 +1810,9 @@ export class ApiController {
     })):[];
     const tasks=[...historyTasks,...rollingTasks];
     const scopes=tasks.map(task=>task.scope);
-    const readFacts=async()=>{
-      if(!scopes.length)return [];
-      if(!includeRolling)return this.crm.facts('dispatch_goal',scopes,1);
-      // The gateway admits one background request at a time. Send the next
-      // batch only after the current batch returns so it cannot time out in line.
-      const results:MetricSummary[]=[];
-      const batchSize=100;
-      for(let offset=0;offset<scopes.length;offset+=batchSize){
-        results.push(...await this.crm.facts('dispatch_goal',scopes.slice(offset,offset+batchSize),1));
-      }
-      return results;
-    };
-    const teamIds=new Set(members.map(member=>member.teamId));
     const [vacations,results]=await Promise.all([
-      members.length?store.memberVacations({
-        teamId:teamIds.size===1?members[0].teamId??undefined:undefined,startDate:historyDates.at(-1),endDate:date,
-      }):[],
-      readFacts(),
+      latestVacations??this.dispatchVacations(members.map(member=>member.id),date),
+      includeRolling?this.dispatchWarningFacts(scopes):scopes.length?this.crm.facts('dispatch_goal',scopes,1):[],
     ]);
     const summaries=new Map(tasks.map((task,index)=>[task.key,results[index]]));
     const rows=members.map(member=>{
@@ -1837,17 +1837,20 @@ export class ApiController {
       return {memberId:member.id,teamId:member.teamId,name:member.name,username:member.username,newcomer:newcomerStatus(member.joinedAt,date),
         target:yesterday.target,onboardingStage:yesterday.onboardingStage,validLeads:null,firstDispatchCustomers:yesterday.firstDispatchCustomers,
         status:completion.status,missing:completion.missing,consecutiveMissedDays:completion.consecutiveMissedDays,
-        onLeave:yesterday.onLeave,history,sevenDayCount,pending,retryable:pending&&!!member.crmEmployeeId};
+        onLeave:yesterday.onLeave,history,sevenDayCount,rollingEligible,pending,retryable:pending&&!!member.crmEmployeeId};
     });
     return {rows,dataAsOf:results.find(result=>result?.dataAsOf)?.dataAsOf};
   }
 
   @Get('metrics/yesterday-lead-completion') async yesterdayLeadCompletion(@Headers('x-demo-user') id?:string) {
     const actor=currentUser(id);if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
-    const date=shiftDate(shanghaiDate(),-1),cacheKey=`${actor.teamId}:${date}`,cached=this.yesterdayLeadCompletionCache.get(cacheKey);
-    if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
+    const date=shiftDate(shanghaiDate(),-1),cacheKey=`${actor.teamId}:${date}`;
     const members=store.members.filter(member=>member.teamId===actor.teamId&&member.role==='OPERATOR'&&memberInPeriod(member,date,date));
-    const {rows,dataAsOf}=await this.readDispatchCompletion(members,date,false);
+    const vacations=await this.dispatchVacations(members.map(member=>member.id),date);
+    const vacationKey=JSON.stringify(vacations.map(({memberId,startDate,endDate})=>[memberId,startDate,endDate].join(':')).sort());
+    const cached=this.yesterdayLeadCompletionCache.get(cacheKey);
+    if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now()&&cached.vacationKey===vacationKey)return cached.value;
+    const {rows,dataAsOf}=await this.readDispatchCompletion(members,date,false,vacations);
     rows.sort((a,b)=>{
       const rank=(row:typeof a)=>row.status==='BELOW_TARGET'?Math.max(0,4-(row.consecutiveMissedDays??0)):row.status==='UNAVAILABLE'?5:6;
       return rank(a)-rank(b)||(b.consecutiveMissedDays??0)-(a.consecutiveMissedDays??0)
@@ -1862,7 +1865,7 @@ export class ApiController {
         belowTarget:belowTarget.length,unavailable,consecutive2:belowTarget.filter(row=>row.consecutiveMissedDays===2).length,
         consecutive3:belowTarget.filter(row=>(row.consecutiveMissedDays??0)>=3).length,
         consecutive4:belowTarget.filter(row=>(row.consecutiveMissedDays??0)>=4).length},rows};
-    if(!directCrmQueries())this.yesterdayLeadCompletionCache.set(cacheKey,{expiresAt:unavailable?Date.now()+5_000:expiresAt,value});
+    if(!directCrmQueries())this.yesterdayLeadCompletionCache.set(cacheKey,{expiresAt:unavailable?Date.now()+5_000:expiresAt,vacationKey,value});
     return value;
   }
 
@@ -1874,17 +1877,34 @@ export class ApiController {
     this.dispatchWarningRun=withCrmPriority('background',async()=>{
       const sourceDate=shiftDate(shanghaiDate(),-1);
       const existing=new Map((await store.dispatchWarningDays(sourceDate,store.teams.map(team=>team.id))).map(day=>[day.teamId,day]));
+      const targets=monthlyDispatchTargets(store.goals,sourceDate);
+      const members=store.members.filter(member=>member.teamId&&isDispatchWarningMember(member)&&memberInPeriod(member,sourceDate,sourceDate));
       const due=store.teams.filter(team=>{
         const day=existing.get(team.id);
-        return !day||day.retryable&&(retryRecent||Date.now()-day.checkedAt.getTime()>=60*60_000);
+        if(!day)return true;
+        if(!retryRecent&&Date.now()-day.checkedAt.getTime()<60*60_000)return false;
+        if(day.retryable)return true;
+        const known=new Map(day.rows.map(row=>[row.memberId,row]));
+        return members.some(member=>{
+          if(member.teamId!==team.id)return false;
+          const row=known.get(member.id);
+          return !row?.history||(targets.has(member.id)&&!!member.crmEmployeeId&&row.monthCount==null);
+        });
       });
+      const monthlyBatches:Array<{members:StoredMember[];days:DispatchWarningDay[]}>=[];
       for(const brand of ['ZHENYAN','YEMEI']){
         const targetTeams=due.filter(team=>(team.brand??'ZHENYAN')===brand);
         if(!targetTeams.length)continue;
         const teamIds=new Set(targetTeams.map(team=>team.id));
-        const members=store.members.filter(member=>isDispatchWarningMember(member)
-          &&member.teamId&&teamIds.has(member.teamId)&&memberInPeriod(member,sourceDate,sourceDate));
-        const {rows}=await this.readDispatchCompletion(members,sourceDate,true);
+        const selected=members.filter(member=>member.teamId&&teamIds.has(member.teamId));
+        const {rows}=await this.readDispatchCompletion(selected,sourceDate,true);
+        const monthCounts=new Map<string,number>();
+        for(const team of targetTeams){
+          for(const row of existing.get(team.id)?.rows??[]){
+            if(row.monthCount!=null)monthCounts.set(row.memberId,row.monthCount);
+          }
+        }
+        const monthly=selected.filter(member=>targets.has(member.id)&&member.crmEmployeeId&&!monthCounts.has(member.id));
         const checkedAt=new Date();
         const days=targetTeams.flatMap((team):DispatchWarningDay[]=>{
           const teamRows=rows.filter(row=>row.teamId===team.id);
@@ -1896,11 +1916,30 @@ export class ApiController {
           const warnings=teamRows.map((row):DispatchWarningRow=>({
             memberId:row.memberId,missedDays:row.consecutiveMissedDays,yesterday:row.firstDispatchCustomers,
             target:row.target,sevenDayCount:row.sevenDayCount,belowTarget:row.status==='BELOW_TARGET',
+            history:row.history.map(day=>({date:day.date,validLeads:day.firstDispatchCustomers,reliable:day.reliable,target:day.target})),
+            rollingEligible:row.rollingEligible,monthCount:monthCounts.get(row.memberId)??null,
             ...(row.pending?{pending:true}:{}),
-          })).filter(row=>row.pending||dispatchWarningsFor(row).length>0);
+          }));
           return [{teamId:team.id,sourceDate,rows:warnings,pendingCount,retryable:teamRows.some(row=>row.retryable),checkedAt}];
         });
         await store.saveDispatchWarningDays(days);
+        if(monthly.length)monthlyBatches.push({members:monthly,days});
+      }
+      // Publish the daily warnings before querying optional date-range context.
+      const monthStart=sourceDate.slice(0,7)+'-01';
+      for (const {members,days} of monthlyBatches){
+        const results=await this.dispatchWarningFacts(members.map(member=>({
+          brand:brandForTeam(store.teams,member.teamId!),crmEmployeeIds:[member.crmEmployeeId!],
+          bindingRequired:true,startDate:monthStart,endDate:sourceDate,
+        }))).catch(()=>[] as MetricSummary[]);
+        const counts=new Map(members.map((member,index)=>[member.id,confirmedFirstDispatch(results[index])]));
+        const enriched=days.filter(day=>day.rows.some(row=>counts.get(row.memberId)!=null)).map(day=>({
+          ...day,rows:day.rows.map(row=>{
+            const monthCount=counts.get(row.memberId);
+            return monthCount==null?row:{...row,monthCount};
+          }),
+        }));
+        if(enriched.length)await store.saveDispatchWarningDays(enriched);
       }
     }).finally(()=>{this.dispatchWarningRun=undefined;});
     return this.dispatchWarningRun;
@@ -1910,18 +1949,30 @@ export class ApiController {
     return actor.role==='OPERATOR'&&!(store.departments??[]).some(department=>leadsDepartment(actor,department,store.teams));
   }
 
-  private async visibleDispatchWarnings(teams:StoredTeam[],sourceDate:string,memberId?:string) {
+  private async visibleDispatchWarnings(teams:StoredTeam[],sourceDate:string,memberId?:string,includeMonth=false) {
     const days=await store.dispatchWarningDays(sourceDate,teams.map(team=>team.id));
     const teamMap=new Map(teams.map(team=>[team.id,team]));
     const members=new Map(store.members.filter(member=>(!memberId||member.id===memberId)&&isDispatchWarningMember(member))
       .map(member=>[member.id,member]));
-    const visible=days.flatMap(day=>day.rows.flatMap(row=>{
+    const eligibleRows=days.flatMap(day=>day.rows.flatMap(row=>{
       const team=teamMap.get(day.teamId),member=members.get(row.memberId);
-      if(!team||!member||member.teamId!==team.id)return [];
-      return [{...row,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand??'ZHENYAN',
-        kinds:dispatchWarningsFor(row),checkedAt:day.checkedAt.toISOString()}];
+      return team&&member&&member.teamId===team.id?[{team,member,row,checkedAt:day.checkedAt.toISOString()}]:[];
     }));
-    return {days,rows:visible.filter(row=>row.kinds.length>0),pending:visible.some(row=>row.pending)};
+    const vacations=await this.dispatchVacations([...new Set(eligibleRows.map(({member})=>member.id))],sourceDate);
+    const dates=dispatchCheckDates(sourceDate),rollingStart=shiftDate(sourceDate,-6);
+    const targets=includeMonth?monthlyDispatchTargets(store.goals,sourceDate):undefined;
+    const visible=eligibleRows.map(({team,member,row,checkedAt})=>{
+      const {history,rollingEligible,monthCount,...warning}=dispatchWarningWithSchedule({
+        ...row,rollingEligible:row.rollingEligible??memberInPeriod(member,rollingStart,rollingStart),
+      },dates,date=>vacations.some(item=>item.memberId===member.id&&item.startDate<=date&&item.endDate>=date));
+      const monthTarget=targets?.get(member.id);
+      return {...warning,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand??'ZHENYAN',
+        kinds:dispatchWarningsFor(warning),checkedAt,...(monthCount!=null&&monthTarget&&monthCount>=monthTarget
+          ?{monthlyDispatchGoal:{actual:monthCount,target:monthTarget}}:{})};
+    });
+    const pending=visible.filter(row=>row.pending).length;
+    const legacyPending=memberId?0:days.reduce((count,day)=>count+Math.max(0,day.pendingCount-day.rows.filter(row=>row.pending).length),0);
+    return {days,rows:visible.filter(row=>row.kinds.length>0),pending:pending+legacyPending};
   }
 
   @Get('metrics/dispatch-warnings') async dispatchWarnings(@Headers('x-demo-user') id?:string,@Query('teamId') teamId?:string) {
@@ -1930,16 +1981,16 @@ export class ApiController {
     if(this.hasPersonalDispatchWarnings(actor)){
       if(teamId&&teamId!==actor.teamId)return {error:'OUTSIDE_SCOPE'};
       const teams=isDispatchWarningMember(actor)?teamsForActor(actor):[];
-      const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,actor.id);
+      const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,actor.id,true);
       return {date,startDate,rows,teams:[],pendingMembers:pending||teams.length>days.length?1:0,pendingTeams:0};
     }
     const departments=store.departments??[];
     const allowed=dispatchWarningScope(actor,store.teams,departments);
     if(teamId&&!allowed.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
     const teams=teamId?allowed.filter(team=>team.id===teamId):allowed;
-    const {days,rows}=await this.visibleDispatchWarnings(teams,date);
+    const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,undefined,true);
     return {date,startDate,rows,teams:allowed.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN'})),
-      pendingMembers:days.reduce((total,day)=>total+day.pendingCount,0),pendingTeams:teams.length-days.length};
+      pendingMembers:pending,pendingTeams:teams.length-days.length};
   }
 
   private async dispatchWarningNotifications(actor:StoredMember) {

@@ -1,5 +1,5 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useRef,useState} from 'react';
-import {Button} from 'antd';
 import {api} from '../../api';
 import type {DispatchProjectRank} from './member-comparison';
 import './weekly-dispatch-top-five.css';
@@ -22,7 +22,7 @@ export function WeeklyDispatchTopFive({query,active,refreshKey}:{query:string;ac
   },[key,active]);
   const current=shown.current?.key===key?data:undefined;
   return <section className="weekly-dispatch-top-five" aria-label="派单项目 TOP5">
-    <div className="weekly-top-five-heading"><div><h4>派单项目 TOP5</h4><span>按本期实际派单客户数排序 · 占同期全部实际派单客户</span></div><Button size="small" loading={busy} disabled={!active} onClick={()=>{setError('');setRevision(value=>value+1);}}>刷新项目</Button></div>
+    <div className="weekly-top-five-heading"><div><h4>派单项目 TOP5</h4><span>按本期实际派单客户数排序 · 占同期全部实际派单客户</span></div><RefreshDataButton size="small" loading={busy} disabled={!active} onClick={()=>{setError('');setRevision(value=>value+1);}}>刷新项目</RefreshDataButton></div>
     {current?.projects.length?<ol>{current.projects.map((project,index)=><li key={project.id}><span className="weekly-project-rank">{index+1}</span><div><strong title={project.name}>{project.name}</strong><span><b>{project.dispatchCustomers.toLocaleString('zh-CN')}</b> 人{Number.isFinite(project.share)&&<> · {project.share}%</>}</span></div></li>)}</ol>
       :<p className={error?'weekly-top-five-error':'weekly-top-five-empty'} role={error?'status':undefined}>{error||(!active||busy?'派单项目单独加载中…':'所选期间暂无派单项目')}</p>}
     {current?.warning&&<p className="weekly-top-five-warning">{current.warning}</p>}

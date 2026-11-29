@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useState} from 'react';
 import {Alert,Button,Card,Empty,Flex,Select,Space,Table,Tag,Typography} from 'antd';
 import {useNavigate,useSearchParams} from 'react-router-dom';
@@ -5,7 +6,8 @@ import {api} from '../../api';
 
 type Kind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 type WarningRow={memberId:string;name:string;teamId:string;teamName:string;brand:'ZHENYAN'|'YEMEI';
-  kinds:Kind[];missedDays:number|null;yesterday:number|null;target:number;sevenDayCount:number|null};
+  kinds:Kind[];missedDays:number|null;yesterday:number|null;target:number;sevenDayCount:number|null;onLeave?:boolean;
+  monthlyDispatchGoal?:{actual:number;target:number}};
 type WarningReport={date:string;startDate:string;rows:WarningRow[];pendingMembers:number;pendingTeams:number;
   teams:Array<{id:string;name:string;brand:'ZHENYAN'|'YEMEI'}>};
 const labels:Record<Kind,string>={
@@ -77,7 +79,7 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
   return <div className="page">
     <Flex align="center" justify="space-between" gap={12} wrap>
       <Typography.Title level={2}>{personal?'我的派单预警':'派单预警'}</Typography.Title>
-      <Button onClick={reload} loading={loading}>{personal?'刷新预警':'刷新名单'}</Button>
+      <RefreshDataButton onClick={reload} loading={loading}>{personal?'刷新预警':'刷新名单'}</RefreshDataButton>
     </Flex>
     <Card className="panel">
       <Flex wrap align="center" gap={12} style={{marginBottom:16}}>
@@ -102,10 +104,16 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
           description={emptyText}/>}}
         columns={[
           {title:'成员 / 小组',render:(_,row)=><div><b>{row.name}</b><br/><Typography.Text type="secondary">{row.teamName}</Typography.Text></div>},
-          {title:'昨日派单 / 目标',align:'right',render:(_,row)=>`${row.yesterday??'—'} / ${row.target}`},
-          {title:'连续未完成',align:'right',render:(_,row)=>row.missedDays===null?'—':`${row.missedDays} 天`},
+          {title:'昨日派单 / 目标',align:'right',render:(_,row)=>row.onLeave?
+            <Space size={6}>{row.yesterday??'—'}<Tag>昨日排休</Tag></Space>:`${row.yesterday??'—'} / ${row.target}`},
+          {title:'连续未完成',align:'right',render:(_,row)=>row.onLeave||row.missedDays===null?'—':`${row.missedDays} 天`},
           {title:'近 7 天首次派单',align:'right',render:(_,row)=>row.sevenDayCount===null?'—':`${row.sevenDayCount} 人`},
-          {title:'预警',render:(_,row)=><Space wrap size={[4,4]}>{row.kinds.map(value=><Tag key={value} color={value==='MISSED_3'?'red':'gold'}>{labels[value]}</Tag>)}</Space>},
+          {title:'预警',render:(_,row)=><Space wrap size={[4,4]}>
+            {row.kinds.map(value=><Tag key={value} color={value==='MISSED_3'?'red':'gold'}>{labels[value]}</Tag>)}
+            {row.monthlyDispatchGoal&&<Tag color="green">
+              月度派单目标已完成 · {row.monthlyDispatchGoal.actual} / {row.monthlyDispatchGoal.target}
+            </Tag>}
+          </Space>},
         ]}/>
     </Card>
   </div>;

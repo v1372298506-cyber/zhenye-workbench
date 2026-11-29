@@ -148,7 +148,8 @@ export function installDesktopPreview(){
       const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
         .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
           kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
-          yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index})));
+          yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index,
+          ...(index===0?{monthlyDispatchGoal:{actual:46,target:45}}:{}),...(index===2?{onLeave:true}:{})})));
       payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
         rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
     }
@@ -251,6 +252,9 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/personal-dashboard')payload={date:d,accountCount:7,privateMessages:scenario==='missing'?null:120,totalCustomers:scenario==='crm-error'?null:5,validLeads:scenario==='crm-error'?null:4,conversionRate:scenario==='missing'||scenario==='crm-error'?null:4.17,reportUpdatedAt:scenario==='missing'?null:now,reportStatus:scenario==='missing'?null:'PENDING',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',syncedAt:now,warning:scenario==='crm-error'?'演示：CRM 数据待确认':null};
     else if(path==='/metrics/personal-benchmarks')payload={benchmark:{memberCount:12,accountAverage:6.5,privateMessageAverage:108,customerAverage:4.8,conversionRate:4.4},syncStatus:'SUCCESS',warning:null};
+    else if(scenario==='crm-error'&&path==='/metrics/sales-board'&&['dispatch-city','dispatch-top'].includes(q.get('section')??'')){
+      return new Response(JSON.stringify({error:'CRM_QUERY_FAILED'}),{status:503,headers:{'Content-Type':'application/json'}});
+    }
     else if(path==='/metrics/sales-board'&&q.get('section')==='dispatch-city'){
       const personal=q.has('userId');
       const counts=personal?[8,4,3,1]:[46,38,11,5];

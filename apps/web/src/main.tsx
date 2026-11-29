@@ -7,6 +7,7 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import App from './App';
 import { AuthGate } from './auth';
+import { DataLoadNotifications } from './shared/components/DataLoadNotifications';
 import './styles.css';
 import './mobile.css';
 import './visual-foundation.css';
@@ -21,7 +22,7 @@ async function start(){
   const PreviewBanner=preview?(await import('./dev/desktop-preview')).installDesktopPreview():null;
   const palette:Record<string,string>={purple:'#6d5dfc',navy:'#28578a',green:'#327565',graphite:'#4d5667'};
   const primary=preview ? palette[document.documentElement.dataset.previewSkin??'purple']??palette.purple : palette.purple;
-  const app=<BrowserRouter><App/></BrowserRouter>;
+  const app=<BrowserRouter><DataLoadNotifications/><App/></BrowserRouter>;
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode><ConfigProvider locale={zhCN} theme={{ token:{ colorPrimary:primary, borderRadius:14, fontFamily:'Inter, "PingFang SC", sans-serif' } }}>{SigninPreview?<SigninPreview/>:PreviewBanner?<><PreviewBanner/>{app}</>:<AuthGate>{app}</AuthGate>}</ConfigProvider></React.StrictMode>
   );
