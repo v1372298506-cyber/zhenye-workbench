@@ -6,8 +6,8 @@ import {NotificationCenter,type NotificationItem} from './NotificationCenter';
 import {api} from '../../api';
 
 vi.mock('../../api',()=>({api:vi.fn()}));
-vi.mock('react-router-dom',()=>({useNavigate:()=>vi.fn()}));
-const notices=vi.hoisted(()=>({success:vi.fn(),error:vi.fn()}));
+const notices=vi.hoisted(()=>({success:vi.fn(),error:vi.fn(),warning:vi.fn(),navigate:vi.fn()}));
+vi.mock('react-router-dom',()=>({useNavigate:()=>notices.navigate}));
 vi.mock('@ant-design/icons',()=>({MailOutlined:()=>null,ReloadOutlined:()=>null}));
 vi.mock('antd',()=>{
   const Box=({children}:any)=><div>{children}</div>;
@@ -22,7 +22,7 @@ const button=(text:string)=>[...container.querySelectorAll('button')].find(node=
 const click=async(text:string)=>{await act(async()=>button(text).click());await flush();};
 const open=async()=>{await act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="打开通知中心"]')!.click());await flush();};
 const render=async(selected=user,onChanged=async()=>{})=>{await act(async()=>root.render(<NotificationCenter user={selected} onChanged={onChanged}/>));await flush();};
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;vi.useFakeTimers();vi.mocked(api).mockReset();notices.error.mockReset();notices.success.mockReset();container=document.createElement('div');document.body.append(container);root=createRoot(container);});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;vi.useFakeTimers();vi.mocked(api).mockReset();notices.error.mockReset();notices.success.mockReset();notices.warning.mockReset();notices.navigate.mockReset();container=document.createElement('div');document.body.append(container);root=createRoot(container);});
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();});
 
 it('does not present a failed notification read as an empty inbox and offers retry',async()=>{
@@ -55,4 +55,39 @@ it('discards a read that completes after the drawer was closed',async()=>{
  const old=deferred<{items:NotificationItem[]}>();vi.mocked(api).mockReturnValueOnce(old.promise as any).mockResolvedValue({items:[]});
  await render();await open();await click('关闭通知');await open();old.resolve({items:[item]});await flush();
  expect(container.textContent).not.toContain(item.title);expect(container.textContent).toContain('暂无通知');
+});
+
+const dispatchWarning:NotificationItem={
+ ...item,id:'dispatch-warning:2026-10-28:team:LOW_7',kind:'DISPATCH_WARNING',
+ title:'近 7 天首次派单不超过 7 人',actionPath:'/dispatch-warnings?teamId=team&kind=LOW_7',
+};
+
+it('acknowledges a warning before opening its details and clears the pending badge',async()=>{
+ let viewed=false;
+ const patch=deferred<unknown>();
+ vi.mocked(api).mockImplementation((path,options)=>{
+  if(path==='/notifications/dispatch-warnings/view'){
+   expect(JSON.parse(options?.body as string)).toEqual({id:dispatchWarning.id});
+   return patch.promise.then(result=>{viewed=true;return result;}) as any;
+  }
+  return Promise.resolve({items:viewed?[]:[dispatchWarning]}) as any;
+ });
+ await render();await open();
+ await click('查看人员');
+ expect(notices.navigate).not.toHaveBeenCalled();
+ patch.resolve({viewed:true});await flush();
+ expect(notices.navigate).toHaveBeenCalledWith(dispatchWarning.actionPath);
+ expect(container.querySelector('[data-dot="no"]')).not.toBeNull();
+ await open();
+ expect(container.textContent).not.toContain(dispatchWarning.title);
+});
+
+it('still opens warning details and preserves an unread warning when its receipt fails',async()=>{
+ vi.mocked(api).mockImplementation((path)=>path==='/notifications/dispatch-warnings/view'
+  ? Promise.reject(new Error('network'))
+  : Promise.resolve({items:[dispatchWarning]}) as any);
+ await render();await open();await click('查看人员');
+ expect(notices.warning).toHaveBeenCalled();
+ expect(notices.navigate).toHaveBeenCalledWith(dispatchWarning.actionPath);
+ expect(container.querySelector('[data-dot="yes"]')).not.toBeNull();
 });

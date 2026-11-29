@@ -187,6 +187,14 @@ describe('dispatch warning reports and inbox',()=>{
   state.store.dispatchWarningDays=vi.fn(async(date:string,teamIds:string[])=>teamIds
    .map(teamId=>saved.get(date+':'+teamId)).filter(Boolean));
   state.store.saveDispatchWarningDays=vi.fn(async(days:any[])=>days.forEach(day=>saved.set(day.sourceDate+':'+day.teamId,day)));
+  const viewed=new Map<string,Set<string>>();
+  state.store.viewedDispatchWarnings=vi.fn(async(actorId:string,ids:string[])=>
+   new Set(ids.filter(id=>viewed.get(actorId)?.has(id))));
+  state.store.markDispatchWarningViewed=vi.fn(async(actor:{id:string},id:string)=>{
+   const receipts=viewed.get(actor.id)??new Set<string>();
+   receipts.add(id);
+   viewed.set(actor.id,receipts);
+  });
   const api=controller();
   const read=(api as any).crm.facts;
   read.mockImplementation(async(_profile:string,scopes:any[])=>{
@@ -341,6 +349,32 @@ describe('dispatch warning reports and inbox',()=>{
   expect(await notices('under-seven')).toEqual([]);
   expect(await notices('pending')).toEqual([]);
   expect(read).not.toHaveBeenCalled();
+ });
+
+ it('hides a viewed warning for the current account and lets a newly eligible day remind again',async()=>{
+  const {api,read}=prepare();
+  const all=(actor:string)=>(api.notifications(actor)).then(result=>result.items.filter(item=>item.kind==='DISPATCH_WARNING'));
+  await api.refreshDispatchWarnings();
+  const operator=(await all('operator')).find(item=>item.actionPath.endsWith('LOW_7'))!;
+  const manager=(await all('manager')).find(item=>item.actionPath.endsWith('LOW_7'))!;
+  expect(await api.viewDispatchWarning('manager',{id:operator.id})).toEqual({error:'NOT_FOUND'});
+  expect(await api.viewDispatchWarning('manager',{id:manager.id})).toEqual({viewed:true});
+  expect(await api.viewDispatchWarning('manager',{id:manager.id})).toEqual({viewed:true});
+  expect((await all('manager')).map(item=>item.id)).not.toContain(manager.id);
+  expect((await all('head')).map(item=>item.id)).toContain(manager.id);
+  expect((await all('operator')).map(item=>item.id)).toContain(operator.id);
+  expect((await api.dispatchWarnings('manager') as any).rows.some((row:any)=>row.kinds.includes('LOW_7'))).toBe(true);
+
+  vi.setSystemTime(new Date('2026-10-28T10:00:00+08:00'));
+  await api.refreshDispatchWarnings();
+  expect((await all('manager')).find(item=>item.actionPath===manager.actionPath)?.id).toBe(
+   manager.id.replace('2026-10-26','2026-10-27'));
+  vi.setSystemTime(new Date('2026-10-29T10:00:00+08:00'));
+  read.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(scope=>({
+   ...summary,values:{first_dispatch_customers:scope.startDate?12:4},
+  })));
+  await api.refreshDispatchWarnings();
+  expect(await all('manager')).toEqual([]);
  });
 
  it('restricts management lists by assignment and retains scoped manager notices',async()=>{

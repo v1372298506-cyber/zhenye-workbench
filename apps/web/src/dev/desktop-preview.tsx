@@ -15,6 +15,8 @@ export function installDesktopPreview(){
   const skinUrl=(value:string)=>{const next=new URL(location.href);next.searchParams.set('preview','desktop');next.searchParams.set('role',role);next.searchParams.set('skin',value);return `${next.pathname}${next.search}`;};
   const scenario=params.get('scenario')??'normal';
   const currentDate=date(),yesterday=dayjs(currentDate).subtract(1,'day').format('YYYY-MM-DD'),month=currentDate.slice(0,7),now=new Date().toISOString();
+  const previewWarningId=`dispatch-warning:${yesterday}:demo:LOW_7`;
+  const viewedWarnings=new Set<string>();
   const teams:Team[]=[{id:'demo-t1',companyId:'demo',name:'示例进取组',brand:'ZHENYAN',departmentId:'demo-department'},{id:'demo-t2',companyId:'demo',name:'示例向阳组',brand:'YEMEI'}];
   const departments:Department[]=[{id:'demo-department',name:'示例一部',brand:'ZHENYAN',headMemberId:null}];
   if(scenario==='team-directory'){
@@ -128,6 +130,10 @@ export function installDesktopPreview(){
     else if(method==='PATCH'&&/^\/tasks\/[^/]+\/(submit|approve|reject)$/.test(path)){const id=path.split('/')[2],action=path.split('/')[3],item=demoTasks.find(task=>task.id===id);if(item){item.status=action==='approve'?'DONE':action==='reject'?'REJECTED':item.requiresApproval?'SUBMITTED':'DONE';payload=item;}else payload={error:'TASK_NOT_FOUND'};}
     else if(method==='DELETE'&&/^\/tasks\/[^/]+$/.test(path)){demoTasks=demoTasks.filter(task=>task.id!==path.split('/')[2]);payload={ok:true};}
     else if(method==='POST'&&path==='/management-follow-ups/refresh')payload={syncStatus:'SUCCESS',checkedAt:new Date().toISOString()};
+    else if(path==='/notifications/dispatch-warnings/view'&&method==='PATCH'){
+      if(submitted.id===previewWarningId){viewedWarnings.add(previewWarningId);payload={viewed:true};}
+      else payload={error:'NOT_FOUND'};
+    }
     else if(method!=='GET'&&path!=='/metrics/manager-dashboard/refresh')return new Response(JSON.stringify({message:'本地预览不支持此保存操作，真实数据不会改变。'}),{status:400,headers:{'Content-Type':'application/json'}});
     else if(path==='/learning/modules'||path==='/learning/submissions'||path==='/admin/learning/modules')payload=[];
     else if(path==='/learning-library/options')payload={categories:[{code:'PRIVATE_MESSAGE',label:'私信分享'},{code:'CONTENT_SHARING',label:'内容分享'},{code:'DAILY_LEAD_TOP',label:'每日客资 TOP 分享'},{code:'CONSULTATION_FEEDBACK',label:'咨询反馈总结分享'}],forms:[{code:'TEXT',label:'纯文字'},{code:'IMAGE_TEXT',label:'图文'},{code:'VIDEO',label:'视频'}],scopes:[{code:'SHARED',label:'共享资料'}],writableScopes:[],writableScope:null,choosesBrandScope:false,publishesDirectly:false,limits:{maxImages:12,maxImageBytes:12000000,maxVideos:1,maxVideoBytes:100000000,maxTextChars:50000},canReview:false,canManageCollections:false};
@@ -159,8 +165,8 @@ export function installDesktopPreview(){
       payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
         rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
     }
-    else if(path==='/notifications')payload={items:[...(['OPERATOR','MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length?[{
-      id:'demo-dispatch-warning',kind:'DISPATCH_WARNING',createdAt:now,pending:true,title:'近 7 天首次派单不超过 7 人',
+    else if(path==='/notifications')payload={items:[...(['OPERATOR','MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length&&!viewedWarnings.has(previewWarningId)?[{
+      id:previewWarningId,kind:'DISPATCH_WARNING',createdAt:now,pending:true,title:'近 7 天首次派单不超过 7 人',
       detail:role==='OPERATOR'?'你近 7 天首次派单 7 人。':`${allowedTeams[0].name}有 2 人符合提醒条件`,status:'PENDING',
       actionPath:`/dispatch-warnings?${new URLSearchParams(role==='OPERATOR'?{kind:'LOW_7'}:{teamId:allowedTeams[0].id,kind:'LOW_7'})}`,
     }]:[]),{id:'demo-notification-1',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:true,title:'成员跟进需要处理',detail:'示例成员的账号改善目标即将到期，请查看约定动作。',status:'YELLOW',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'},{id:'demo-notification-2',kind:'FOLLOW_UP_SUBMISSION',createdAt:now,pending:true,title:'执行结果待验收',detail:'成员已提交行动结果，请查看任务。',status:'YELLOW',actionPath:'/tasks'},{id:'demo-notification-3',kind:'MANAGEMENT_FOLLOW_UP',createdAt:now,pending:false,title:'一项管理跟进已闭环',detail:'成员达到约定目标，跟进已完成。',status:'GREEN',actionPath:role==='OPERATOR'?'/tasks':'/follow-ups'}]};

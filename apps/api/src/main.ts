@@ -2080,9 +2080,26 @@ export class ApiController {
     if(!directCrmQueries())this.adminYesterdayBriefingCache.set(cacheKey,{expiresAt,value});return value;
   }
   @Get('management-follow-ups') async listManagementFollowUps(@Headers('x-demo-user') id?:string,@Query('teamId') requestedTeamId?:string) {const actor=currentUser(id);if(actor.role==='OPERATOR')return store.managementFollowUps({memberId:actor.id});const teamId=actor.role==='MANAGER'?actor.teamId:requestedTeamId;if(!teamId)return [];if(!canAccessTeamScope(actor,teamId))return {error:'OUTSIDE_SCOPE'};return store.managementFollowUps({teamId});}
+  @Patch('notifications/dispatch-warnings/view') async viewDispatchWarning(@Headers('x-demo-user') id:string|undefined,@Body() body:{id?:unknown}) {
+    const actor=accountUser(id),notificationId=body?.id;
+    if(typeof notificationId!=='string'||!notificationId.startsWith('dispatch-warning:')||notificationId.length>256)
+      return {error:'INVALID_NOTIFICATION'};
+    const visible=await this.dispatchWarningNotifications(actor);
+    if(!visible.some(item=>item.id===notificationId))return {error:'NOT_FOUND'};
+    await store.markDispatchWarningViewed(actor,notificationId);
+    return {viewed:true};
+  }
   @Get('notifications') async notifications(@Headers('x-demo-user') id?:string) {const actor=currentUser(id),items:any[]=[];if(actor.role==='OPERATOR'&&!actor.departmentAccess){const followUps=await store.managementFollowUps({memberId:actor.id});for(const item of followUps.filter(value=>value.status!=='GREEN')){const label=item.dimension==='ACCOUNT_COUNT'?'账号数量':item.dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果',unit=item.dimension==='SPEECH_QUALITY'?'%':item.dimension==='ACCOUNT_COUNT'?'个':'次';items.push({id:`follow-up-${item.id}`,kind:'MANAGEMENT_FOLLOW_UP',createdAt:item.updatedAt.toISOString(),pending:true,title:'新的管理跟进',detail:`${label}：${item.baselineValue}${unit} → ${item.targetValue}${unit}，请按组长约定完成行动。`,status:item.status,followUpId:item.id,actionPath:`/tasks?followUpId=${item.id}`});}}else{const requests=store.leaveRequests.filter(request=>isGlobalAdmin(actor)||canAdminTeam(actor,request.teamId));for(const request of requests.filter(value=>value.status==='PENDING')){const member=store.members.find(value=>value.id===request.memberId);items.push({id:`leave-${request.id}`,kind:'LEAVE_REQUEST',createdAt:request.submittedAt,pending:isTeamAdmin(actor),title:'离职审批',detail:`${member?.name??'成员'} 申请离职，离职日期 ${request.leaveDate}。`,status:request.status,leaveRequestId:request.id,memberName:member?.name??'已删除成员'});}if(actor.role==='MANAGER'&&actor.teamId){const followUps=await store.managementFollowUps({teamId:actor.teamId});for(const item of followUps.filter(value=>value.submissionStatus==='PENDING')){const member=store.members.find(value=>value.id===item.memberId);items.push({id:`follow-up-submission-${item.id}`,kind:'FOLLOW_UP_SUBMISSION',createdAt:item.submittedAt?.toISOString()??item.updatedAt.toISOString(),pending:true,title:'组员提交了跟进结果',detail:`${member?.name??'成员'} 已提交管理跟进结果，等待验收。`,status:item.status,followUpId:item.id,actionPath:'/follow-ups'});}}}
     try {
-      items.push(...await this.dispatchWarningNotifications(accountUser(id)));
+      const account=accountUser(id);
+      const warnings=await this.dispatchWarningNotifications(account);
+      if(warnings.length){
+        const viewed=await store.viewedDispatchWarnings(account.id,warnings.map(item=>item.id)).catch(()=>{
+          console.error('Dispatch warning receipts could not be read');
+          return new Set<string>();
+        });
+        items.push(...warnings.filter(item=>!viewed.has(item.id)));
+      }
     } catch {
       console.error('Dispatch warning inbox could not be read');
     }

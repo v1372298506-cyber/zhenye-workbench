@@ -3,7 +3,7 @@ import {PointsRepository} from './points/repository';
 import { GoalScope, LeaveRequestStatus, OpenMode, PrismaClient } from '@prisma/client';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { recordQueryStage } from './request-timing';
 import type { DispatchWarningDay } from './dispatch-warnings';
@@ -32,6 +32,9 @@ type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; 
 
 const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),departments:[],members:structuredClone(seedMembers).map(member=>({...member,managerAssignedAt:member.role==='MANAGER'?member.joinedAt:null})),leaveRequests:[],metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),brandGoals:structuredClone(seedBrandGoals),dailyGoals:structuredClone(seedDailyGoals),dailyReports:[],battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
 const clone = <T>(value:T):T => structuredClone(value);
+const dispatchWarningViewAction='DISPATCH_WARNING_VIEWED';
+const dispatchWarningViewId=(actorId:string,notificationId:string)=>
+  createHash('sha256').update(JSON.stringify([dispatchWarningViewAction,actorId,notificationId])).digest('hex');
 
 export class WorkbenchStore {
   private readonly file=process.env.DATA_FILE??resolve(process.cwd(),'../../data/workbench.json');
@@ -89,7 +92,21 @@ export class WorkbenchStore {
   }
   async disconnect(){await this.prisma.$disconnect();}
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
-  async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async recentAudit(limit=100){return this.prisma.auditLog.findMany({where:{action:{not:dispatchWarningViewAction}},orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async viewedDispatchWarnings(actorId:string,notificationIds:string[]){
+    if(!notificationIds.length)return new Set<string>();
+    const receipts=await this.prisma.auditLog.findMany({
+      where:{id:{in:notificationIds.map(id=>dispatchWarningViewId(actorId,id))}},
+      select:{resourceId:true},
+    });
+    return new Set(receipts.flatMap(receipt=>receipt.resourceId?[receipt.resourceId]:[]));
+  }
+  async markDispatchWarningViewed(actor:StoredMember,notificationId:string){
+    await this.prisma.auditLog.createMany({skipDuplicates:true,data:[{
+      id:dispatchWarningViewId(actor.id,notificationId),actorId:actor.id,actorName:actor.name,
+      action:dispatchWarningViewAction,resource:'DISPATCH_WARNING',resourceId:notificationId,
+    }]});
+  }
   async upsertEffectivenessSnapshots(items:any[]){await this.prisma.$transaction(items.map((item)=>this.prisma.effectivenessSnapshot.upsert({where:{id:item.id},create:item,update:{...item,id:undefined,createdAt:undefined}})));}
   async effectivenessHistory(input:{teamIds:string[];memberIds:string[];startDate:string;endDate:string}){return this.prisma.effectivenessSnapshot.findMany({where:{date:{gte:input.startDate,lte:input.endDate},OR:[{teamId:{in:input.teamIds},kind:'TEAM'},{memberId:{in:input.memberIds},kind:'MEMBER'}]},orderBy:{date:'asc'}});}
   async historicalDispatchValueCache(id:string){return this.prisma.historicalDispatchValueCache.findUnique({where:{id}});}
