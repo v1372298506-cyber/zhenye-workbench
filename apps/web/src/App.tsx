@@ -64,6 +64,8 @@ import {
   EllipsisOutlined,
   PlusOutlined,
   SearchOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -595,7 +597,7 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
             今天也从清晰的目标开始，把好工具变成好结果。
           </Typography.Paragraph>
         </div>
-        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
+        <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>{isAdminRole(data.user?.role)&&<Button icon={<MessageOutlined/>} onClick={()=>nav('/daily-reports')}>数据核验</Button>}<RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
       </section>
       <WorkspaceHomeLinks directions={directions} onOpen={onOpenDirection}/>
       {isAdminRole(data.user?.role)&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
@@ -1944,13 +1946,13 @@ export default function App() {
   const reportView=dataCenterView(loc.search);
   const availableEntries=directions.flatMap(group=>group.entries);
   const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(path=>availableEntries.some(entry=>entry.path===path));
-  const primaryPaths=data.user?.role==='MANAGER'
-    ? ['/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]
-    : ['/daily-reports','/tasks'];
-  const mobilePrimaryMenu=[homeItem,...primaryPaths.flatMap(path=>{
-    const entry=availableEntries.find(entry=>entry.path===path);
-    return entry?[{key:path,icon:entry.icon,label:entry.label}]:[];
-  })];
+  const reportShortcut={
+    key:'/daily-reports',
+    icon:<MessageOutlined/>,
+    label:data.user?.role==='OPERATOR'?'每日数据填报':data.user?.role==='MANAGER'?'每日核验':'数据核验',
+  };
+  const mobileFocus=availableEntries.find(entry=>entry.path===(data.user?.role==='MANAGER'?managerMobileFocus:'/tasks'));
+  const mobilePrimaryMenu=[homeItem,reportShortcut,...(mobileFocus?[{key:mobileFocus.path,icon:mobileFocus.icon,label:mobileFocus.label}]:[])];
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
   const openDailyBriefing=()=>window.dispatchEvent(new Event('zhenye:open-daily-briefing'));
   const briefingTeam=data.effectiveness?.teams.find(team=>team.teamId===data.user?.teamId)??data.effectiveness?.teams[0];
@@ -1989,7 +1991,13 @@ export default function App() {
           {(data.user!.role==='MANAGER'||data.user!.role==='OPERATOR'||isAdminRole(data.user!.role))&&<Button type="text" className="daily-briefing-entry" aria-label="查看新版经营简报" title="查看新版经营简报" icon={<ReadOutlined/>} onClick={openDailyBriefing}/>}
           <NotificationCenter user={data.user!} onChanged={data.refreshDirectory}/>
           <PointsCenter user={data.user!}/>
-          <Avatar className="user-avatar" icon={<UserOutlined />} />
+          {data.user.role==='SUPER_ADMIN'?<Dropdown trigger={['click']} placement="bottomRight" menu={{items:[
+            {key:'/battle-steps',label:'作战流程',icon:<ThunderboltOutlined/>},
+            {key:'/settings',label:'应用管理',icon:<SettingOutlined/>},
+            {key:'/operations',label:'运行保障',icon:<SafetyCertificateOutlined/>},
+          ],onClick:({key})=>nav(key)}}>
+            <Button className="user-avatar" shape="circle" icon={<SettingOutlined/>} aria-label="系统管理" title="系统管理"/>
+          </Dropdown>:<Avatar className="user-avatar" icon={<UserOutlined />} />}
           <div className="user-name">
             <b>{data.user!.name}</b>
             <small>{data.user!.departmentAdmin?'部门超管':data.user!.departmentLead?'部门负责人':roleLabel[data.user!.role]}</small>
