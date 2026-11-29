@@ -1,5 +1,5 @@
-import {expect,it} from 'vitest';
-import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,reliableSummaryValue,weeklyCrmScope,weeklyProjectCategory,weeklyRate} from './weekly-report';
+import {describe,expect,it,vi} from 'vitest';
+import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,prorateReportGoals,reliableSummaryValue,weeklyCrmScope,weeklyProjectCategory,weeklyRate} from './weekly-report';
 
 it('calculates weekly customer price from matching deep-dive GMV and order count',()=>{
   expect(consistentAverageOrderValue(120000,3)).toBe(40000);
@@ -40,4 +40,32 @@ it('reduces CRM project rows to ranked acquisition directions',()=>{
   ]);
   expect(result.map(item=>[item.name,item.dispatchCustomers,item.share])).toEqual([['三大项',8,53.33],['微整注射',4,26.67],['其他',3,20]]);
   expect(result[2].details.map(item=>item.name)).toEqual(['眼部整形','鼻部整形']);
+});
+
+describe('prorateReportGoals',()=>{
+  it('counts inclusive days in one month and rounds only at presentation',()=>{
+    const goals=prorateReportGoals('2026-11-04','2026-11-10',()=>({gmv:300_000,firstDispatchCustomers:61}));
+    expect(goals.gmv).toBeCloseTo(70_000);
+    expect(goals.firstDispatchCustomers).toBeCloseTo(61*7/30,10);
+  });
+
+  it('uses each calendar month and its own target across a leap-month boundary',()=>{
+    const target=vi.fn((month:string)=>month==='2024-02'
+      ? {gmv:290_000,firstDispatchCustomers:58}
+      : {gmv:620_000,firstDispatchCustomers:93});
+    const goals=prorateReportGoals('2024-02-28','2024-03-03',target);
+    expect(target.mock.calls.map(call=>[...call])).toEqual([
+      ['2024-02','2024-02-28','2024-02-29'],['2024-03','2024-03-01','2024-03-03'],
+    ]);
+    expect(goals.gmv).toBeCloseTo(80_000);
+    expect(goals.firstDispatchCustomers).toBeCloseTo(13);
+  });
+
+  it('keeps a metric unavailable when a selected month has no goal for it',()=>{
+    const goals=prorateReportGoals('2026-10-31','2026-11-01',month=>({
+      gmv:month==='2026-11'?300_000:0,
+      firstDispatchCustomers:month==='2026-11'?60:62,
+    }));
+    expect(goals).toEqual({gmv:null,firstDispatchCustomers:4});
+  });
 });

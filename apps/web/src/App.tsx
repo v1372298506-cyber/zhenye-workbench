@@ -1,3 +1,5 @@
+import {WorkspaceDirectionPage, WorkspaceHomeLinks, workspaceDirections, type WorkspaceDirection} from './features/workspace/WorkspaceDirections';
+import {AcquisitionDirectionPage} from './features/workspace/AcquisitionDirectionPage';
 import {RefreshDataButton} from './shared/components/RefreshDataButton';
 import {MemberComparison} from './features/data-center/MemberComparison';
 import './features/data-center/data-center-navigation.css';
@@ -380,8 +382,9 @@ function ScratchAmount({amount,onComplete}:{amount:number;onComplete:()=>void}) 
   return <div className={`scratch-amount ${done?'done':''}`}><div className="scratch-prize"><small>本笔成交</small><b><span>¥</span>{amount.toLocaleString()}</b><em>恭喜成交，继续创造好结果</em></div><canvas ref={canvasRef} onPointerDown={(event)=>{drawing.current=true;event.currentTarget.setPointerCapture(event.pointerId);scratch(event);}} onPointerMove={scratch} onPointerUp={()=>drawing.current=false} onPointerCancel={()=>drawing.current=false}/>{!done&&<button onClick={()=>{setDone(true);onComplete();}}>无法刮动？点击揭晓</button>}</div>;
 }
 
-function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
+function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions:WorkspaceDirection[]}) {
   const nav = useNavigate();
+  const {hash, key:locationKey} = useLocation();
   const [dealSurprise,setDealSurprise]=useState<{delta:number;snapshot:number;deals:RecentDeal[];kind:'CURRENT'|'NEW'}|null>(null);
   const [dealRevealed,setDealRevealed]=useState(false);
   const [dealOpen,setDealOpen]=useState(false);
@@ -400,7 +403,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const [yesterdayLeadCompletionError,setYesterdayLeadCompletionError]=useState('');
   const [yesterdayLeadCompletionRefresh,setYesterdayLeadCompletionRefresh]=useState(0);
   const [dashboardDate,setDashboardDate]=useState(()=>localStorage.getItem('zhenye:manager-dashboard-date')??new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000)));
-  const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'>(()=>localStorage.getItem('zhenye:manager-board')==='TEAM'?'TEAM':'MEMBERS');
+  const [managerBoardView,setManagerBoardView]=useState<'MEMBERS'|'TEAM'>(()=>hash==='#team-goals'||(hash!=='#member-operations'&&localStorage.getItem('zhenye:manager-board')==='TEAM')?'TEAM':'MEMBERS');
   const [myFollowUps,setMyFollowUps]=useState<ManagementFollowUp[]>([]);
   const [followUpOpen,setFollowUpOpen]=useState<{row:ManagerDashboard['rows'][number];alert?:ManagerDashboard['rows'][number]['alerts'][number];followUp?:ManagementFollowUp}>();
   const [followUpSaving,setFollowUpSaving]=useState(false);
@@ -473,11 +476,27 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const runManagement=(path:string)=>{if(path==='#review'){openReview();return;}if(path==='#ranking'||path==='#performance'){const section=document.querySelector(path);if(section)section.scrollIntoView({behavior:'smooth',block:'start'});else nav('/data-center');return;}nav(path);};
   const openReview=()=>{reviewForm.setFieldsValue(todayReview??{issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});setReviewOpen(true);};
   useEffect(()=>{
-    if(data.user?.role!=='MANAGER'||todayReview)return;
-    reviewForm.setFieldsValue({issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});
-    setReviewOpen(true);
-  },[data.user?.id,todayReview?.id,reviewForm]);
-  const saveReview=async()=>{const values=await reviewForm.validateFields();setReviewSaving(true);try{await api('/management-reviews',{method:'POST',body:JSON.stringify({date:dayjs().format('YYYY-MM-DD'),...values})});message.success('今日管理复盘已提交并留痕');setReviewOpen(false);await data.refreshLive();}catch{message.error('复盘保存失败，内容已保留，可稍后重试');}finally{setReviewSaving(false);}};
+    if(data.user?.role!=='MANAGER')return;
+    if(hash==='#team-goals')setManagerBoardView('TEAM');
+    if(hash==='#member-operations')setManagerBoardView('MEMBERS');
+  },[data.user?.role,hash,locationKey]);
+  useEffect(()=>{
+    if(data.user?.role!=='MANAGER')return;
+    if(hash==='#management-review'||(!hash&&!todayReview)){
+      reviewForm.setFieldsValue(todayReview??{issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});
+      setReviewOpen(true);
+    }
+  },[data.user?.id,data.user?.role,hash,locationKey,todayReview?.id,reviewForm]);
+  useEffect(()=>{
+    if(!hash||hash==='#management-review')return;
+    const frame=requestAnimationFrame(()=>document.getElementById(hash.slice(1))?.scrollIntoView({block:'start'}));
+    return ()=>cancelAnimationFrame(frame);
+  },[hash,locationKey,managerBoardView]);
+  const closeReview=()=>{
+    setReviewOpen(false);
+    if(hash==='#management-review')nav('/workspace/review',{replace:true});
+  };
+  const saveReview=async()=>{const values=await reviewForm.validateFields();setReviewSaving(true);try{await api('/management-reviews',{method:'POST',body:JSON.stringify({date:dayjs().format('YYYY-MM-DD'),...values})});message.success('今日管理复盘已提交并留痕');closeReview();await data.refreshLive();}catch{message.error('复盘保存失败，内容已保留，可稍后重试');}finally{setReviewSaving(false);}};
   useEffect(()=>{if(!isAdminRole(data.user?.role)||!data.referencesLoaded)return;setAdminTeams([]);let active=true;const controller=new AbortController();void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`,{signal:controller.signal}).then((result)=>{if(active){setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);}}).catch(()=>{if(active)message.warning('团队对比暂时无法读取，品牌主看板不受影响。');});return()=>{active=false;controller.abort();};},[data.user?.role,data.user?.id,data.selectedMonth,data.lastUpdated,data.referencesLoaded]);
   useEffect(()=>{if(!isAdminRole(data.user?.role)||!adminTeamId||!data.referencesLoaded)return;setAdminRanking(undefined);setAdminPerformance(undefined);let active=true;const controller=new AbortController();void api<TeamRanking>(`/metrics/team-ranking?teamId=${adminTeamId}&date=${dayjs().format('YYYY-MM-DD')}`,{signal:controller.signal}).then(value=>{if(active)setAdminRanking(value);}).catch(()=>{});void api<TeamPerformance>(`/metrics/team-performance?teamId=${adminTeamId}&month=${data.selectedMonth}`,{signal:controller.signal}).then(value=>{if(active)setAdminPerformance(value);}).catch(()=>{});return()=>{active=false;controller.abort();};},[data.user?.role,data.user?.id,adminTeamId,data.selectedMonth,data.lastUpdated,data.referencesLoaded]);
   useEffect(()=>{if(!isAdminRole(data.user?.role))return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);setBrand(roleBrand(data.user?.role)??'ALL');},[data.user?.role,data.selectedMonth]);
@@ -519,10 +538,11 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
+    <WorkspaceHomeLinks directions={directions}/>
     {(data.user?.teamId||data.user?.departmentLead)&&<DispatchWarningsEntry
       scopeKey={`${data.user!.id}:${data.user!.role}`} personal={!data.user?.departmentLead}/>}
     {Object.keys(data.liveErrors).length>0&&<Alert type="warning" message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>void data.refreshLive()}>重试</Button>}/>}
-    <Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)&&(item.value!=='HOME_LEARNING'||canViewFeature(data.user,'LEARNING'))).map(item=>item.value)}/></Suspense>
+    <div className="workspace-home-anchor" id={hash==='#personal-goals'?'personal-goals':'personal-operations'}><Suspense fallback={<FeedbackState kind="loading" title="正在打开个人工作台" detail="首次打开会加载个人看板"/>}><PersonalBoards key={hash} initialView={hash==='#personal-goals'?'GOALS':'DIMENSIONS'} user={data.user!} month={data.selectedMonth} setMonth={data.setSelectedMonth} goals={data.goals} followUps={myFollowUps} updatedAt={data.lastUpdated} todayValid={todayValid} todayTarget={todayTarget} onReload={data.reload} homeModules={operatorHomeModuleOptions.filter(item=>canViewHomeModule(data.user,item.value)&&(item.value!=='HOME_LEARNING'||canViewFeature(data.user,'LEARNING'))).map(item=>item.value)}/></Suspense></div>
   </div>;
   if(compactRole==='MANAGER'){
     const teamOperators=data.members.filter((member)=>member.active&&member.teamId===data.user?.teamId&&member.role==='OPERATOR');
@@ -546,18 +566,19 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
     ];
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
       {compactWelcome}
+      <WorkspaceHomeLinks directions={directions}/>
       {loadingNotice}
       <div className="manager-priority-panels">
-      <ManagerTodayChecklist date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
-      <ManagerYesterdayLeadCompletion data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError}
+      <ManagerTodayChecklist anchorId="manager-checklist" date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
+      <ManagerYesterdayLeadCompletion anchorId="yesterday-dispatch" data={yesterdayLeadCompletion} loading={yesterdayLeadCompletionLoading} error={yesterdayLeadCompletionError}
         onRetry={()=>setYesterdayLeadCompletionRefresh(value=>value+1)}
         warningEntry={<DispatchWarningsEntry compact scopeKey={`${data.user!.id}:${data.user!.role}`} teamId={data.user!.teamId??undefined} department={data.user!.departmentLead}/>}/>
       </div>
-      <Suspense fallback={<Skeleton active paragraph={{rows:4}}/>}><ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} records={managerRecords} error={managerDashboardError} onRetry={()=>void data.refreshLive()} allowFollowUps={canViewFeature(data.user,'FOLLOW_UPS')} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary} monthlyByMember={data.monthlyMembers??Object.fromEntries((effectivenessTeam?.members??[]).map(member=>[member.memberId,member.values]))} monthlyMonth={data.selectedMonth}/></Suspense>
+      <div id="member-operations" className="workspace-home-anchor"><Suspense fallback={<Skeleton active paragraph={{rows:4}}/>}><ManagerCoreWorkspace view={managerBoardView} onView={setManagerBoardView} date={dashboardDate} onDateChange={setDashboardDate} dashboard={managerDashboard} records={managerRecords} error={managerDashboardError} onRetry={()=>void data.refreshLive()} allowFollowUps={canViewFeature(data.user,'FOLLOW_UPS')} onFollowUp={openFollowUp} onAlert={(row,alert)=>{setAlertAction({row,alert});alertActionForm.setFieldsValue({disposition:'SNOOZED',reason:'',snoozedUntil:dayjs().add(1,'day')});}} onOpenReports={(row)=>nav(row?`/daily-reports?date=${dashboardDate}&memberId=${row.memberId}`:'/daily-reports')} crmSummary={data.summary} monthlyByMember={data.monthlyMembers??Object.fromEntries((effectivenessTeam?.members??[]).map(member=>[member.memberId,member.values]))} monthlyMonth={data.selectedMonth}/></Suspense></div>
       {managerBoardView!=='MEMBERS'&&<div className="section-title compact-section-title"><div><ManagerBoardTabs labels="full" value={managerBoardView} onChange={setManagerBoardView}/><Typography.Text type="secondary">{`${monthStart.format('YYYY年M月')} · 时间进度 ${timeProgress}%`}</Typography.Text></div>{managerBoardView==='TEAM'?<DatePicker picker="month" allowClear={false} value={monthStart} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/>:null}</div>}
-      {managerBoardView==='MEMBERS'?null:<TeamGoalsBoard month={data.selectedMonth} teamId={data.user?.teamId??''} teamName={data.teams.find((team)=>team.id===data.user?.teamId)?.name??'本组'} summary={data.summary} goals={data.goals} members={data.members} effectiveness={data.effectiveness} loading={data.refreshing} editable={canViewFeature(data.user,'METRICS')} onSaved={data.reload}/>}
+      {managerBoardView==='MEMBERS'?null:<div id="team-goals" className="workspace-home-anchor"><TeamGoalsBoard month={data.selectedMonth} teamId={data.user?.teamId??''} teamName={data.teams.find((team)=>team.id===data.user?.teamId)?.name??'本组'} summary={data.summary} goals={data.goals} members={data.members} effectiveness={data.effectiveness} loading={data.refreshing} editable={canViewFeature(data.user,'METRICS')} onSaved={data.reload}/></div>}
       <Modal title={`${followUpOpen?.followUp?'更新':'建立'}管理工单 · ${followUpOpen?.row.name??''}`} open={!!followUpOpen} onCancel={()=>setFollowUpOpen(undefined)} onOk={()=>void saveFollowUp()} okText={followUpOpen?.followUp?'保存更新':'确认并开始跟进'} confirmLoading={followUpSaving||evidenceUploading} width={680}><Typography.Paragraph type="secondary">系统持续核验对应数据：目标达成自动变绿，超过预计完成时间仍未达成自动变红。</Typography.Paragraph><Form form={followUpForm} layout="vertical"><Row gutter={14}><Col xs={24} sm={12}><Form.Item label="跟进维度" name="dimension" rules={[{required:true}]}><Select disabled options={[{value:'ACCOUNT_COUNT',label:'账号数量'},{value:'PRIVATE_MESSAGES',label:'私信数量'},{value:'SPEECH_QUALITY',label:'话术效果'}]}/></Form.Item></Col><Col xs={24} sm={12}><Form.Item label="约定提升目标" name="targetValue" rules={[{required:true,message:'请填写高于当前值的目标'}]}><InputNumber min={0} precision={activeFollowUpDimension==='SPEECH_QUALITY'?2:0} style={{width:'100%'}} addonAfter={activeFollowUpDimension==='SPEECH_QUALITY'?'%':activeFollowUpDimension==='ACCOUNT_COUNT'?'个':'次'}/></Form.Item></Col></Row><Form.Item label="发现的问题" name="problemSummary" rules={[{required:true,message:'请确认本次异常问题'}]}><Input.TextArea rows={2} maxLength={200} showCount/></Form.Item><Form.Item label="约定动作" name="agreedAction" rules={[{required:true,message:'请写明组员接下来要做什么'}]}><Input.TextArea rows={2} maxLength={300} showCount placeholder="例如：今天新增1个抖音账号并完成主页资料"/></Form.Item><Form.Item label="组员承诺" name="memberCommitment" rules={[{required:true,message:'请记录双方确认的完成承诺'}]}><Input.TextArea rows={2} maxLength={200} showCount placeholder="例如：组员已确认明日18点前完成"/></Form.Item><Form.Item label="预计完成时间" name="dueAt" rules={[{required:true,message:'请选择完成时间'}]}><DatePicker showTime format="YYYY年M月D日 HH:mm" style={{width:'100%'}} disabledDate={(value)=>value.isBefore(dayjs(),'day')}/></Form.Item><Form.Item label="录音或截图证据（可选）" extra="支持图片、录音和 PDF，单个文件不超过12MB；仅本人、本组组长和超管可读取"><Space direction="vertical" style={{width:'100%'}}><input type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/mp4,audio/wav,application/pdf" disabled={evidenceUploading} onChange={event=>{const file=event.target.files?.[0];if(file)void uploadFollowUpEvidence(file);event.currentTarget.value='';}}/><Form.Item noStyle shouldUpdate={(previous,current)=>previous.evidenceUrl!==current.evidenceUrl}>{({getFieldValue})=><Space.Compact style={{width:'100%'}}><Form.Item name="evidenceUrl" noStyle><Input readOnly placeholder={evidenceUploading?'正在上传…':'尚未上传证明'}/></Form.Item>{getFieldValue('evidenceUrl')&&<Button onClick={()=>void downloadEvidence(getFieldValue('evidenceUrl'),'管理跟进证明')}>查看</Button>}</Space.Compact>}</Form.Item></Space></Form.Item></Form></Modal>
-      <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={()=>setReviewOpen(false)} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写今日问题'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写管理动作'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="重点跟进成员" name="followUpMemberIds"><BulkSelect allowClear options={teamOperators.map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日计划'}]}><Input.TextArea rows={2}/></Form.Item></Form></Modal>
+      <Modal title="提交今日管理复盘" open={reviewOpen} onCancel={closeReview} onOk={()=>void saveReview()} okText="提交并留痕" confirmLoading={reviewSaving} width={620}><Form form={reviewForm} layout="vertical"><Form.Item label="今日发现的问题" name="issueSummary" rules={[{required:true,message:'请填写今日问题'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="已采取的管理动作" name="actions" rules={[{required:true,message:'请填写管理动作'}]}><Input.TextArea rows={2}/></Form.Item><Form.Item label="重点跟进成员" name="followUpMemberIds"><BulkSelect allowClear options={teamOperators.map((member)=>({value:member.id,label:member.name}))}/></Form.Item><Form.Item label="明日计划" name="tomorrowPlan" rules={[{required:true,message:'请填写明日计划'}]}><Input.TextArea rows={2}/></Form.Item></Form></Modal>
       <Modal title={`处理异常 · ${alertAction?.row.name??''}`} open={!!alertAction} onCancel={()=>setAlertAction(undefined)} onOk={()=>void saveAlertAction()} okText="确认处理"><Typography.Paragraph><b>{alertAction?.alert.reason}</b></Typography.Paragraph><Typography.Paragraph type="secondary">暂缓适用于请假、账号限流等需稍后恢复的情况；忽略只对本次数据生效。</Typography.Paragraph><Form form={alertActionForm} layout="vertical"><Form.Item label="处理方式" name="disposition" rules={[{required:true}]}><Select options={[{value:'SNOOZED',label:'暂缓至指定日期'},{value:'IGNORED',label:'忽略本次异常'}]}/></Form.Item><Form.Item noStyle shouldUpdate>{({getFieldValue})=>getFieldValue('disposition')==='SNOOZED'?<Form.Item label="暂缓至" name="snoozedUntil" rules={[{required:true}]}><DatePicker disabledDate={value=>value.isBefore(dayjs(),'day')} style={{width:'100%'}}/></Form.Item>:null}</Form.Item><Form.Item label="原因" name="reason" rules={[{required:true,message:'请留下处理原因'}]}><Input.TextArea rows={3} maxLength={200} showCount/></Form.Item></Form></Modal>
     </div>;
   }
@@ -578,6 +599,7 @@ function Home({ data }: { data: ReturnType<typeof useWorkspace> }) {
         </div>
         <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
       </section>
+      <WorkspaceHomeLinks directions={directions}/>
       {isAdminRole(data.user?.role)&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
       <Row gutter={[18, 18]}>
         {data.user!.role !== "OPERATOR" && (
@@ -1629,7 +1651,9 @@ function LearningMapPage({data}:{data:ReturnType<typeof useWorkspace>}) {
  * 内容全部懒加载自 features/learning-library/，不再往这个文件里堆业务正文。
  */
 function LearningPage({data}:{data:ReturnType<typeof useWorkspace>}) {
-  return <Tabs defaultActiveKey="map" items={[
+  const [search,setSearch]=useSearchParams();
+  const tab=search.get('tab')==='library'?'library':'map';
+  return <Tabs activeKey={tab} onChange={key=>setSearch({tab:key},{replace:true})} items={[
     {key:'map',label:'学习地图',children:<LearningMapPage data={data}/>},
     {key:'library',label:'学习库',children:<Suspense fallback={<FeedbackState kind="loading" title="正在打开学习库" detail="首次打开会加载资料列表"/>}><LearningLibraryPage data={data}/></Suspense>},
   ]}/>;
@@ -1663,11 +1687,19 @@ function OperationsPage() {
   </Spin></div>;
 }
 type DataCenterResult={brand:BrandKey;startDate:string;endDate:string;teamId:string|null;userId:string|null;summary:Summary;rows:Array<{id:string;name:string;kind:'TEAM'|'MEMBER';memberCount:number;syncStatus:Summary['syncStatus'];warning?:string;syncedAt:string;total_customers?:number;valid_leads?:number;dispatch_customers?:number;new_customer_dispatch_customers?:number;first_dispatch_customers?:number;dispatch_organizations?:number;deal_customers?:number;deal_organizations?:number;gmv?:number;valid_rate?:number;dispatch_rate?:number}>};
-type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;funnelWarning?:string;goals:{gmv:number;firstDispatchCustomers:number};monthData:{gmv:number|null;firstDispatchCustomers:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;wechatPassRate?:number|null;arrivalCustomers?:number|null;arrivalRate?:number|null;arrivalDealRate?:number|null;gmv:number;dealCustomers:number}};
-type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null};summary?:Summary;monthData?:WeeklyReport['monthData']};
+type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;teamId:string|null;syncStatus:Summary['syncStatus'];syncedAt:string;cacheValidUntil?:string;cacheTtlSeconds?:number;warning?:string;funnelWarning?:string;goals:{gmv:number;firstDispatchCustomers:number};monthData:{gmv:number|null;firstDispatchCustomers:number|null;syncStatus:Summary['syncStatus'];warning?:string};week:{memberCount:number;joined:number;left:number;netGrowth:number;privateMessages:number;contentCount:number;workloadPerMember:number;totalCustomers:number;validLeads:number;validRate:number;customersPerMember:number;validPerMember:number;dispatchCustomers:number;dispatchPerMember:number;firstDispatchCustomers:number|null;dispatchRate:number|null;wechatPassRate?:number|null;arrivalCustomers?:number|null;arrivalRate?:number|null;arrivalDealRate?:number|null;gmv:number|null;dealCustomers:number}};
+type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null};summary?:Summary;monthData?:WeeklyReport['monthData'];periodGoals?:{gmv:number|null;firstDispatchCustomers:number|null}};
 type WeeklyMonth=Pick<WeeklyReport,'goals'|'monthData'>;
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
-export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
+type DataCenterView = 'WEEK'|'SALES'|'COMPARE';
+function dataCenterView(search:string):DataCenterView|undefined {
+  const view=new URLSearchParams(search).get('view');
+  if(view==='report')return 'WEEK';
+  if(view==='compare')return 'COMPARE';
+  if(view==='sales')return 'SALES';
+}
+
+export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useWorkspace>;requestedView?:DataCenterView}){
   const managerBrand=data.teams.find((team)=>team.id===data.user?.teamId)?.brand;const fixedBrand=data.user?.departmentBrand??roleBrand(data.user?.role);
   const departmentView=!!data.user?.departmentAdmin&&!data.user.departmentTeamId;
   const isOperator=data.user?.role==='OPERATOR'&&!departmentView;
@@ -1679,8 +1711,8 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   const initialUserId=isOperator?data.user?.id:data.members.some(member=>member.id===savedScope.userId&&member.active&&(!initialTeamId||member.teamId===initialTeamId)&&(initialBrand==='ALL'||data.teams.some(team=>team.id===member.teamId&&team.brand===initialBrand)))?savedScope.userId:undefined;
   const savedStart=dayjs(savedScope.start),savedEnd=dayjs(savedScope.end);const initialRange:[dayjs.Dayjs,dayjs.Dayjs]=savedScope.start&&savedScope.end&&savedStart.isValid()&&savedEnd.isValid()&&!savedStart.isAfter(savedEnd)?[savedStart,savedEnd]:defaultWeekRange();
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
-  const [centerView,setCenterView]=useState<'WEEK'|'SALES'|'COMPARE'>(import.meta.env.DEV&&new URLSearchParams(location.search).get('view')==='compare'?'COMPARE':savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':'WEEK');
-  const [salesVisited,setSalesVisited]=useState(savedScope.view==='SALES');
+  const [centerView,setCenterView]=useState<DataCenterView>(requestedView??(savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':'WEEK'));
+  const [salesVisited,setSalesVisited]=useState(centerView==='SALES');
   const [salesRefresh,setSalesRefresh]=useState(0);
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
   const [monthly,setMonthly]=useState<WeeklyMonth>();const [monthLoading,setMonthLoading]=useState(false);const [monthError,setMonthError]=useState('');const sectionReads=useRef(new SectionReads());
@@ -1761,17 +1793,21 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
   },[baseScope,userId]);
   useEffect(()=>()=>sectionReads.current.reset(),[]);
   const exportCsv=()=>{if(!result)return;const values=result.summary.values;const labels=['总客户','有效客户','本期首次派单','派单率','成交客户','成交金额'];const keys=['total_customers','valid_leads','first_dispatch_customers','dispatch_rate','deal_customers','gmv'];const lines=[labels,keys.map(key=>values[key]??'—')].map(row=>row.join(','));const blob=new Blob([`\uFEFF${lines.join('\n')}`],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`经营汇总-${range[0].format('YYYYMMDD')}-${range[1].format('YYYYMMDD')}.csv`;link.click();URL.revokeObjectURL(url);};
-  const values=result?.summary.values??{},crmReliable=result?.summary.syncStatus==='SUCCESS'&&!result.summary.warning,week=weekly?.week,weeklyReliable=weekly?.syncStatus==='SUCCESS'&&!weekly.warning,monthReliable=monthly?.monthData.syncStatus==='SUCCESS'&&!monthly.monthData.warning;
+  const values=result?.summary.values??{},crmReliable=result?.summary.syncStatus==='SUCCESS'&&!result.summary.warning,week=weekly?.week,weeklyReliable=weekly?.syncStatus==='SUCCESS'&&!weekly.warning,monthReliable=monthly?.monthData?.syncStatus==='SUCCESS'&&!monthly.monthData.warning;
   const progress=(actual:number,target:number)=>target?Math.round(actual/target*10_000)/100:null;
   const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):departmentView?'所辖部门':'当前范围';
-  const goals=monthly?.goals??weekly?.goals;const goalCards=[{label:'当月成交目标',target:goals?.gmv??0,monthValue:monthly?.monthData.gmv??null,weekValue:week?.gmv??null,unit:'元'},{label:'当月派单客资目标',target:goals?.firstDispatchCustomers??0,monthValue:monthly?.monthData.firstDispatchCustomers??null,weekValue:week?.firstDispatchCustomers??null,unit:'人'}];
+  const goals=monthly?.goals??weekly?.goals;
+  const goalCards=[
+    {label:'当月成交目标',target:goals?.gmv,monthValue:monthly?.monthData?.gmv,periodTarget:weekly?.periodGoals?.gmv,periodValue:week?.gmv,unit:'元'},
+    {label:'当月派单客资目标',target:goals?.firstDispatchCustomers,monthValue:monthly?.monthData?.firstDispatchCustomers,periodTarget:weekly?.periodGoals?.firstDispatchCustomers,periodValue:week?.firstDispatchCustomers,unit:'人'},
+  ];
   const projectReliable=!!weekly?.coreOutcomes&&weeklyReliable;
   const frontMetrics:[string,number|null|undefined,string][]=[['本期客户数',week?.totalCustomers,'人'],['获客率',week?(week.privateMessages?Math.round((week.totalCustomers/week.privateMessages)*10_000)/100:0):null,'%'],['有效客资',week?.validLeads,'人'],['有效率',week?.validRate,'%'],['本期首次派单',week?.firstDispatchCustomers,'人'],['派单率',week?.dispatchRate,'%'],['微信通过率',week?.wechatPassRate,'%']];
   const dispatchCustomerValue=weeklyReliable&&week?periodDispatchCustomerValue(week.gmv,week.dispatchCustomers):null;
   const backMetrics:[string,number|null|undefined,string][]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元'],['当月派单客户价值',dispatchCustomerValue,'元/人']];
   const renderMetrics=(metrics:[string,number|null|undefined,string][],className='',extra?:ReactNode)=> <Row gutter={[12,12]} className={`weekly-metric-row ${className}`}>{metrics.map(([name,value,unit])=><Col xs={12} md={6} xl={4} key={name}><div className={`weekly-metric ${name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值'?'dispatch-emphasis':''}`}><span>{name}</span><b className={(name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值')&&weeklyReliable&&value!=null?'dispatch-value':undefined}>{weeklyReliable&&value!=null?Number(value).toLocaleString():'—'}<small>{weeklyReliable&&value!=null?unit:''}</small></b></div></Col>)}{extra}</Row>;
 
-  const displayMonth=(value:number|null|undefined)=>monthReliable&&value!=null?Number(value).toLocaleString():'—';
+  const goalNumber=(value:number|null|undefined,unit:string)=>value==null?'—':`${value.toLocaleString('zh-CN',{maximumFractionDigits:2})}${unit}`;
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
     <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
@@ -1822,8 +1858,30 @@ export function DataCenterPage({data}:{data:ReturnType<typeof useWorkspace>}){
     <MemberComparison key={`${data.user?.id}:${data.user?.role}`} canCompareTeams={isAdminRole(data.user?.role)||!!data.user?.departmentLead} brand={brand} startDate={range[0].format('YYYY-MM-DD')} endDate={range[1].format('YYYY-MM-DD')} active={centerView==='COMPARE'}/>
     <div hidden={centerView!=='WEEK'}><Card className="panel weekly-report-card" title={`周报/月报 · ${range[0].format('M月D日')}—${range[1].format('M月D日')}`} extra={<Space><RefreshDataButton size="small" loading={weeklyLoading} onClick={()=>void readSection('week')}>刷新报表</RefreshDataButton><RefreshDataButton size="small" loading={monthLoading} onClick={()=>void readSection('month')}>刷新月度</RefreshDataButton></Space>}>
       <CrmDataStatus data={weekly ? {...weekly,source:'CRM_GATEWAY'} : undefined}/>
-      <Typography.Paragraph type="secondary">月目标按所选团队或个人展示。本期进度是所选期间数据占月目标的比例。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
-      <Row gutter={[14,14]}>{goalCards.map(item=><Col xs={24} md={12} key={item.label}><div className="weekly-goal-card"><b>{item.label}</b><div><span>月目标 <strong>{item.target?item.target.toLocaleString():'未设置'}{item.target?item.unit:''}</strong></span><span>月数据 <strong>{displayMonth(item.monthValue)}{monthReliable&&item.monthValue!=null?item.unit:''}</strong></span></div><div><Tag color={item.target&&monthReliable&&item.monthValue!=null?'purple':'default'}>月进度 {item.target&&monthReliable&&item.monthValue!=null?`${progress(item.monthValue,item.target)}%`:'—'}</Tag><Tag color={item.target&&weeklyReliable&&item.weekValue!=null?'blue':'default'}>本期进度 {item.target&&weeklyReliable&&item.weekValue!=null?`${progress(item.weekValue,item.target)}%`:'—'}</Tag></div></div></Col>)}</Row>
+      <Typography.Paragraph type="secondary">月进度按月累计计算。本期进度＝所选日期内的实际业绩 ÷ 按所选自然日折算的目标。跨月时分别按各月天数折算后相加。工作量来自日报，其余经营数据来自 CRM。</Typography.Paragraph>
+      <Row gutter={[14,14]}>{goalCards.map(item=>{
+        const monthActual=monthReliable?item.monthValue:null;
+        const periodActual=weeklyReliable?item.periodValue:null;
+        const monthProgress=item.target&&monthActual!=null?progress(monthActual,item.target):null;
+        const periodProgress=item.periodTarget&&periodActual!=null?progress(periodActual,item.periodTarget):null;
+        return <Col xs={24} md={12} key={item.label}>
+          <div className="weekly-goal-card">
+            <b>{item.label}</b>
+            <div className="weekly-goal-breakdown">
+              <section>
+                <span>月目标 <strong>{item.target?goalNumber(item.target,item.unit):goals?'未设置':'—'}</strong></span>
+                <span>月数据 <strong>{goalNumber(monthActual,item.unit)}</strong></span>
+                <Tag color={monthProgress!=null?'purple':'default'}>月进度 {monthProgress==null?'—':`${monthProgress}%`}</Tag>
+              </section>
+              <section>
+                <span>本期折算目标 <strong>{goalNumber(item.periodTarget,item.unit)}</strong></span>
+                <span>本期数据 <strong>{goalNumber(periodActual,item.unit)}</strong></span>
+                <Tag color={periodProgress!=null?'blue':'default'}>本期进度 {periodProgress==null?'—':`${periodProgress}%`}</Tag>
+              </section>
+            </div>
+          </div>
+        </Col>;
+      })}</Row>
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       {monthReliable&&monthly?.monthData.firstDispatchCustomers==null&&<Typography.Text type="warning">月度派单进度待确认</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本期新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="本期工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
@@ -1868,42 +1926,27 @@ export default function App() {
   const standalone=window.matchMedia('(display-mode: standalone)').matches;
   useEffect(()=>{const handler=(event:Event)=>{event.preventDefault();setInstallPrompt(event);};window.addEventListener('beforeinstallprompt',handler);return()=>window.removeEventListener('beforeinstallprompt',handler);},[]);
   const install=async()=>{if(installPrompt){await installPrompt.prompt();setInstallPrompt(undefined);}else setInstallHelp(true);};
-  const isAdmin = data.user?.role !== "OPERATOR"||!!data.user?.departmentAdmin;
-  const menu = useMemo(
-    () => data.user?.role==='MANAGER' ? [
-      { key: "/", icon: <DashboardOutlined />, label: "工作台" },
-      { key: "/daily-reports", icon: <MessageOutlined />, label: "每日核验" },
-      ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
-      ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: "学习中心" }]:[]),
-      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
-      ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: data.user.departmentAdmin?'团队管理':'团队成员' }]:[]),
-      ...(canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
-      ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
-      ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <BarChartOutlined />, label: "数据中心" }]:[]),
-    ] : [
-      { key: "/", icon: <DashboardOutlined />, label: "工作台首页" },
-      ...(canViewFeature(data.user,'APPS')?[{ key: "/apps", icon: <AppstoreOutlined />, label: "应用中心" }]:[]),
-      ...(canViewFeature(data.user,'LEARNING')?[{ key: "/learning", icon: <ReadOutlined />, label: isAdminRole(data.user?.role)?"学习中心":"学习地图" }]:[]),
-      ...(canViewFeature(data.user,'TASKS')?[{ key: "/tasks", icon: <CheckCircleOutlined />, label: "任务中心" }]:[]),
-      { key: "/daily-reports", icon: <MessageOutlined />, label: data.user?.role==='OPERATOR'?'每日数据填报':'数据核验' },
-      ...(canViewFeature(data.user,'DATA_CENTER')?[{ key: "/data-center", icon: <DashboardOutlined />, label: "数据中心" }]:[]),
-      ...(isAdmin
-        ? [
-            ...(canViewFeature(data.user,'TEAM')?[{ key: "/team", icon: <TeamOutlined />, label: "团队管理" }]:[]),
-            ...(data.user?.role!=='OPERATOR'&&canViewFeature(data.user,'FOLLOW_UPS')?[{ key: "/follow-ups", icon: <WarningOutlined />, label: "管理跟进" }]:[]),
-            ...(canViewFeature(data.user,'METRICS')?[{ key: "/metrics", icon: <BarChartOutlined />, label: "目标管理" }]:[]),
-          ]
-        : []),
-      ...(data.user?.role === "SUPER_ADMIN"
-        ? [{key:'/battle-steps',icon:<ThunderboltOutlined/>,label:'作战流程'},{ key: "/settings", icon: <SettingOutlined />, label: "应用管理" },{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]
-        : []),
-    ],
-    [isAdmin, data.user],
-  );
-  const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(key=>menu.some(item=>item.key===key));
-  const mobilePrimaryKeys=data.user?.role==='MANAGER'?['/','/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]:['/','/daily-reports','/tasks'];
-  const mobilePrimaryMenu=mobilePrimaryKeys.map(key=>menu.find(item=>item.key===key)).filter((item):item is NonNullable<typeof item>=>Boolean(item));
-  const mobileMoreMenu=menu.filter(item=>!mobilePrimaryKeys.includes(item.key));
+  const directions=useMemo(()=>data.user?workspaceDirections(data.user):[],[data.user]);
+  const homeItem={key:'/',icon:<DashboardOutlined/>,label:'工作台首页'};
+  const settingsMenu=data.user?.role==='SUPER_ADMIN'?
+    [{key:'/settings',icon:<SettingOutlined/>,label:'应用管理'},{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]:[];
+  const directionMenu=directions.map(group=>({key:group.path,icon:group.icon,label:group.label}));
+  const activeDirection=directions.find(group=>loc.pathname===group.path||
+    group.entries.some(entry=>{
+      const path=entry.path.split('?')[0];
+      return path.startsWith('/#')?path===loc.pathname+loc.hash:loc.pathname===path||loc.pathname.startsWith(path+'/');
+    }));
+  const selectedNavigation=activeDirection?.path??loc.pathname;
+  const reportView=dataCenterView(loc.search);
+  const executionEntries=directions.find(group=>group.path==='/workspace/execution')?.entries??[];
+  const primaryPaths=data.user?.role==='MANAGER'
+    ? ['/daily-reports',...['/team','/follow-ups','/tasks'].filter(path=>executionEntries.some(entry=>entry.path===path)).slice(0,1)]
+    : ['/daily-reports','/tasks'];
+  const mobilePrimaryMenu=[homeItem,...primaryPaths.flatMap(path=>{
+    const entry=executionEntries.find(entry=>entry.path===path);
+    return entry?[{key:path,icon:entry.icon,label:entry.label}]:[];
+  })];
+  const mobileMoreMenu=[...directionMenu,...settingsMenu];
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
   const openDailyBriefing=()=>window.dispatchEvent(new Event('zhenye:open-daily-briefing'));
   const briefingTeam=data.effectiveness?.teams.find(team=>team.teamId===data.user?.teamId)??data.effectiveness?.teams[0];
@@ -1972,25 +2015,15 @@ export default function App() {
           className="sidebar"
         >
           <button className="sidebar-collapse" type="button" aria-label={collapsed?'展开导航':'收起导航'} title={collapsed?'展开导航':'收起导航'} onClick={()=>setCollapsed(value=>!value)}>{collapsed?<MenuUnfoldOutlined/>:<><MenuFoldOutlined/><span>收起导航</span></>}</button>
-          <Menu
-            mode="inline"
-            selectedKeys={[loc.pathname]}
-            items={menu}
-            onClick={({ key }) => nav(key)}
-          />
-          {!collapsed&&data.user.role!=='MANAGER'&&<div className="sidebar-note">
-            <ThunderboltOutlined />
-            <span>
-              首个可运行版本
-              <br />
-              <small>CRM 真实数据</small>
-            </span>
-          </div>}
+          <Menu mode="inline" selectedKeys={[selectedNavigation]} items={[homeItem,...directionMenu]} onClick={({key})=>nav(key)}/>
+          {settingsMenu.length>0&&<Menu className="workspace-settings" mode="inline" selectedKeys={[loc.pathname]} items={settingsMenu} onClick={({key})=>nav(key)}/>}
         </Sider>
         <Content className="content">
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
-            <Route path="/" element={<Home data={data} />} />
+            <Route path="/" element={<Home data={data} directions={directions}/>} />
+            {directions.map(direction=><Route key={direction.path} path={direction.path} element={<WorkspaceDirectionPage direction={direction}/>}/>)}
+            <Route path="/workspace/goals/acquisition" element={data.user.role==='MANAGER'||data.user.role==='OPERATOR'?<AcquisitionDirectionPage user={data.user}/>:<Navigate to="/" replace/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />
@@ -2005,7 +2038,7 @@ export default function App() {
             <Route path="/metrics" element={canViewFeature(data.user,'METRICS')?<MetricPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/dispatch-warnings" element={data.user?<DispatchWarningsPage
               scopeKey={`${data.user.id}:${data.user.role}`} personal={data.user.role==='OPERATOR'&&!data.user.departmentLead}/>:<Navigate to="/" replace/>}/>
-            <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage data={data}/>:<Navigate to="/" replace/>}/>
+            <Route path="/data-center" element={canViewFeature(data.user,'DATA_CENTER')?<DataCenterPage key={reportView??'saved'} data={data} requestedView={reportView}/>:<Navigate to="/" replace/>}/>
             <Route
               path="/settings"
               element={
@@ -2023,8 +2056,8 @@ export default function App() {
           </Suspense>
         </Content>
       </Layout>
-      {(data.user.role==='MANAGER'||data.user.role==='OPERATOR'||isAdminRole(data.user.role))&&<Suspense fallback={null}><MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'}/></Suspense>}
-      {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{String(item.label).replace('工作台','')}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={mobileMoreMenu.some(item=>loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key))?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="全部功能" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[loc.pathname]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
+      {(data.user.role==='MANAGER'||data.user.role==='OPERATOR'||isAdminRole(data.user.role))&&<Suspense fallback={null}><MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'&&!loc.hash}/></Suspense>}
+      {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{item.key==='/'?'首页':item.label}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={!mobilePrimaryMenu.some(item=>item.key===loc.pathname)&&mobileMoreMenu.some(item=>item.key===selectedNavigation)?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="工作方向" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[selectedNavigation]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
     </Layout><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
   );
 }

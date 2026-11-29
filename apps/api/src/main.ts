@@ -30,7 +30,7 @@ import { belongsToDepartmentBrand, canViewDepartment, departmentAdminScope, depa
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
-import { acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
+import { acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
 import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets,
   type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from './dispatch-warnings';
@@ -1556,7 +1556,9 @@ export class ApiController {
     }),updatedAt:new Date().toISOString()};
   }
   @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string) {
-    const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
+    const actor=currentUser(id);
+    const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
+    if(!validDate(startDate)||!validDate(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     if(section!=='all'&&section!=='week'&&section!=='month')return {error:'INVALID_SECTION'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
     const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
@@ -1569,20 +1571,35 @@ export class ApiController {
     // The weekly summary must not wait for expensive project attribution. The
     // latter is loaded independently by /metrics/weekly-report/projects.
     const {week,monthData}=await readWeeklySections(this.crm,{startDate,endDate,...scope},{startDate:monthStart,endDate:monthEnd,...scope},section);
-    const deptOrTeam=department||teamId;
-    const teamGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const userGoal=(metric:string)=>store.goals.filter((goal)=>goal.month===month&&goal.scope==='USER'&&operators.some((member)=>member.id===goal.userId)&&goal.metricCode===metric).reduce((sum,goal)=>sum+goal.target,0);const brandGoal=(metric:string)=>brand==='ALL'||deptOrTeam?0:store.brandGoals.find((goal)=>goal.month===month&&goal.brand===brand&&goal.metricCode===metric)?.target??0;const target=(metric:string)=>userId?userGoal(metric):brandGoal(metric)||teamGoal(metric)||userGoal(metric);
-    const goals={gmv:target('gmv'),firstDispatchCustomers:target('first_dispatch_customers')};
+    const resolveGoals = (goalMonth: string, memberIds: Set<string>) => {
+      const target = (metric: string) => {
+        const forMetric = store.goals.filter(goal=>goal.month===goalMonth&&goal.metricCode===metric);
+        const individual = () => forMetric.reduce((sum,goal)=>goal.scope==='USER'&&memberIds.has(goal.userId??'')?sum+goal.target:sum,0);
+        if(userId)return individual();
+        const brandTarget=brand==='ALL'||department||teamId?0:store.brandGoals.find(goal=>goal.month===goalMonth&&goal.brand===brand&&goal.metricCode===metric)?.target??0;
+        const teamTarget=forMetric.reduce((sum,goal)=>goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')?sum+goal.target:sum,0);
+        return brandTarget||teamTarget||individual();
+      };
+      return {gmv:target('gmv'),firstDispatchCustomers:target('first_dispatch_customers')};
+    };
+    const memberIds = new Set(operators.map(member=>member.id));
+    const goals = resolveGoals(month, memberIds);
     const monthFacts=monthData??(includeSummary==='true'&&section==='week'&&startDate===monthStart&&endDate===monthEnd?week:undefined);
     const monthly=monthFacts?{gmv:reliableSummaryValue(monthFacts,'gmv'),firstDispatchCustomers:reliableSummaryValue(monthFacts,'first_dispatch_customers'),syncStatus:monthFacts.syncStatus,warning:monthFacts.warning,syncedAt:monthFacts.syncedAt}:undefined;
     if(section==='month')return {brand,startDate,endDate,month,teamId:teamId??null,goals,monthData:monthly};
     if(!week)return {error:'WEEKLY_SUMMARY_UNAVAILABLE'};
+    const periodGoals = prorateReportGoals(startDate,endDate,(goalMonth,start,end)=>
+      startDate.slice(0,7)===month
+        ? goals
+        : resolveGoals(goalMonth,new Set(operators.filter(member=>memberInPeriod(member,start,end)).map(member=>member.id))),
+    );
     const weekly=(metric:string)=>Number(week.values[metric]??0);
     const reports=store.dailyReports.filter((report)=>report.date>=startDate&&report.date<=endDate&&operators.some((member)=>member.id===report.userId));const privateMessages=reports.reduce((sum,report)=>sum+report.privateMessages,0),contentCount=reports.reduce((sum,report)=>sum+(report.accountDetails??[]).reduce((subtotal,account)=>subtotal+Number(account.contentCount??0),0),0),memberCount=operators.length,joined=operators.filter((member)=>{const date=beijingMemberDate(member.joinedAt);return !!date&&date>=startDate&&date<=endDate;}).length,left=operators.filter((member)=>{const date=beijingMemberDate(member.leftAt);return !!date&&date>=startDate&&date<=endDate;}).length;
     const totalCustomers=weekly('total_customers'),validLeads=weekly('valid_leads'),dispatchCustomers=weekly('dispatch_customers'),dealCustomers=weekly('deal_customers'),gmv=weekly('gmv');
     const projectSyncStatus=projectReadSkipped?'STALE':week.source==='CRM_MOCK'?'MOCK':unboundOperatorCount?'PARTIAL':'PENDING';
     const projectWarning=projectReadSkipped?'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。':unboundOperatorCount?`${unboundOperatorCount} 名组员尚未绑定 CRM 员工 ID，项目占比仅覆盖已绑定成员的实际派单。`:undefined;
     const coreOutcomes=week.metricSource==='OPEN_PLATFORM_QUERY'&&week.syncStatus==='SUCCESS'&&!week.warning?{dispatchDealRate:weeklyRate(weekly('dispatch_deal_customers'),dispatchCustomers),averageOrderValue:consistentAverageOrderValue(gmv,weekly('deal_orders'))}:undefined;
-    return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,coreOutcomes,monthData:monthly,...(includeSummary==='true'?{summary:week}:{}),week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv,dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
+    return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,periodGoals,coreOutcomes,monthData:monthly,...(includeSummary==='true'?{summary:week}:{}),week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv:reliableSummaryValue(week,'gmv'),dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
   }
   @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};

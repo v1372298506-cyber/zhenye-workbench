@@ -12,6 +12,39 @@ const numeric=(value:number|undefined|null)=>Number(value??0);
 
 export const weeklyRate=(numerator:number,denominator:number)=>denominator?Math.round(numerator/denominator*10_000)/100:0;
 
+type ReportGoals = {gmv:number; firstDispatchCustomers:number};
+
+export function prorateReportGoals(
+  startDate: string,
+  endDate: string,
+  monthlyGoals: (month: string, start: string, end: string) => ReportGoals,
+) {
+  const lastDay = Date.parse(endDate);
+  const dayMs = 86_400_000;
+  const total: {[K in keyof ReportGoals]: number | null} = {gmv:0, firstDispatchCustomers:0};
+  let cursor = Date.parse(startDate);
+  while (cursor <= lastDay) {
+    const day = new Date(cursor);
+    const month = day.toISOString().slice(0, 7);
+    day.setUTCDate(1);
+    const first = day.getTime();
+    day.setUTCMonth(day.getUTCMonth() + 1);
+    const next = day.getTime();
+    const end = Math.min(next - dayMs, lastDay);
+    const fraction = (end - cursor + dayMs) / (next - first);
+    const goals = monthlyGoals(month, new Date(cursor).toISOString().slice(0, 10), new Date(end).toISOString().slice(0, 10));
+    for (const metric of ['gmv', 'firstDispatchCustomers'] as const) {
+      const target = goals[metric];
+      const accumulated = total[metric];
+      total[metric] = accumulated !== null && Number.isFinite(target) && target > 0
+        ? accumulated + target * fraction
+        : null;
+    }
+    cursor = next;
+  }
+  return total;
+}
+
 export const weeklyCrmScope=(scoped:boolean|string|null|undefined,employeeIds:string[])=>scoped
   ? {crmEmployeeIds:[...new Set(employeeIds)],bindingRequired:true}
   : {crmEmployeeIds:[],bindingRequired:false};

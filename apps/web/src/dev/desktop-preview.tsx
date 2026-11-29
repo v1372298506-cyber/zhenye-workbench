@@ -235,6 +235,18 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/data-center')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),teamId:q.get('teamId'),userId:q.get('userId'),summary:{...summary(),values:{...values(),total_customers:150,valid_leads:140,dispatch_customers:116,first_dispatch_customers:91,dispatch_rate:60.67,deal_customers:9,gmv:145000}},rows:allowedMembers.map((member,i)=>({id:member.id,name:member.name,kind:'MEMBER',memberCount:1,syncStatus:'SUCCESS',syncedAt:now,...values(.065+i*.007),valid_rate:88.46,dispatch_rate:48.08}))};
     else if(path==='/metrics/weekly-report')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),month,teamId,syncStatus:'SUCCESS',syncedAt:now,goals:{gmv:950000,firstDispatchCustomers:1200},monthData:{gmv:596400,firstDispatchCustomers:828,syncStatus:'SUCCESS'},week:{memberCount:12,joined:1,left:0,netGrowth:1,privateMessages:6100,contentCount:120,workloadPerMember:518,totalCustomers:150,validLeads:140,validRate:93.33,customersPerMember:12.5,validPerMember:11.67,dispatchCustomers:116,dispatchPerMember:9.67,firstDispatchCustomers:91,dispatchRate:60.67,gmv:145000,dealCustomers:9},coreOutcomes:{dispatchDealRate:7.14,averageOrderValue:16111}};
+    else if(path==='/metrics/acquisition-direction'){
+      const groups=[
+        {name:'三大项',details:[{name:'面部轮廓整形',dispatchCustomers:28},{name:'吸脂整形',dispatchCustomers:16}]},
+        {name:'微整注射',details:[{name:'玻尿酸',dispatchCustomers:23},{name:'再生',dispatchCustomers:13}]},
+        {name:'其他',details:[{name:'眼部整形',dispatchCustomers:20}]},
+      ];
+      payload={asOf:yesterday,syncStatus:'SUCCESS',totalDispatchCustomers:100,newCustomerDispatchCustomers:76,
+        directions:groups.map(group=>{
+          const dispatchCustomers=group.details.reduce((sum,project)=>sum+project.dispatchCustomers,0);
+          return {...group,dispatchCustomers,share:dispatchCustomers,details:group.details.map(project=>({...project,share:project.dispatchCustomers}))};
+        })};
+    }
     else if(path==='/metrics/weekly-report/projects')payload={projectSyncStatus:'SUCCESS',projects:['眼部','鼻部','微整注射'].map((name,i)=>({id:`demo-p${i}`,name,dispatchCustomers:42,dealCustomers:3,dealOrders:3,gmv:48000,share:33.33})),dealOrders:9,dispatchDealRate:7.14,averageOrderValue:16111};
     else if(path==='/metrics/summary')payload=summary(m,role==='OPERATOR'?.11:1);
     else if(path==='/metrics/brand-summary'){const factor=q.get('brand')==='ALL'?2:1;payload={brand:q.get('brand'),startDate:q.get('startDate'),endDate:q.get('endDate'),month:summary((q.get('startDate')??currentDate).slice(0,7),factor),today:summary(month,.05*factor),goals:['valid_leads','dispatch_customers','gmv'].map((metricCode,i)=>({id:`demo-bg${i}`,month,brand:q.get('brand'),metricCode,target:[1200,800,950000][i]*factor})),completion:{}};}
@@ -274,6 +286,19 @@ export function installDesktopPreview(){
       if(path==='/metrics/data-center')result.summary.values={...values(.08),total_customers:12,valid_leads:11,first_dispatch_customers:7,dispatch_rate:58.33,deal_customers:1,gmv:12000};
       if(path==='/metrics/weekly-report'){result.goals={gmv:75000,firstDispatchCustomers:95};result.monthData={gmv:48000,firstDispatchCustomers:66,syncStatus:'SUCCESS'};result.week={...result.week,memberCount:1,joined:0,netGrowth:0,privateMessages:480,contentCount:10,workloadPerMember:490,totalCustomers:12,validLeads:11,customersPerMember:12,validPerMember:11,dispatchCustomers:8,dispatchPerMember:8,firstDispatchCustomers:7,dispatchRate:58.33,gmv:12000,dealCustomers:1};}
       if(path==='/metrics/sales-board'){if(result.projects)result.projects=[{id:'demo-personal-project',name:'示例项目',dispatchCustomers:8,share:100}];if(result.summary)result.summary={...result.summary,gmv:12000,deal_orders:1,deal_customers:1,average_order_value:12000};for(const section of ['current','previous'])if(result[section])result[section]={...result[section],gmv:section==='current'?12000:10000,deal_orders:1,deal_customers:1,average_order_value:12000,cycle_samples:1,cycle_buckets:[0,1,0],dispatch_projects:[{id:'demo-personal-project',name:'示例项目',dispatch_customers:8,share:100,deal_customers:1,deal_orders:1,gmv:12000,cycle_days:28,cycle_samples:1}],deal_projects:[{id:'demo-personal-project',name:'示例项目',dispatch_customers:8,share:100,deal_customers:1,deal_orders:1,gmv:12000,cycle_days:28,cycle_samples:1}]};}
+    }
+    if(path==='/metrics/weekly-report'){
+      const result=payload as any;
+      let start=dayjs(q.get('startDate'));
+      const end=dayjs(q.get('endDate'));
+      let fraction=0;
+      while(!start.isAfter(end,'day')&&start.isValid()&&end.isValid()){
+        const monthEnd=start.endOf('month');
+        const cutoff=end.isBefore(monthEnd,'day')?end:monthEnd;
+        fraction+=(cutoff.diff(start,'day')+1)/start.daysInMonth();
+        start=monthEnd.add(1,'day').startOf('day');
+      }
+      result.periodGoals={gmv:result.goals.gmv*fraction,firstDispatchCustomers:result.goals.firstDispatchCustomers*fraction};
     }
     if(path==='/metrics/weekly-report'&&q.get('includeSummary')==='true'&&q.get('section')==='week'){
       const result=payload as any;

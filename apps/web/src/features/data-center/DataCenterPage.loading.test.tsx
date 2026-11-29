@@ -20,7 +20,7 @@ vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const Date
 },Space:Box,Spin:Box,Skeleton:Box,Statistic:({title,value}:any)=><div>{title}:{value}</div>,Switch:Box,Tabs:Box,Tag:Box,Timeline:Box,Typography:{Title:Box,Paragraph:Box,Text:Box},message:{warning:vi.fn(),success:vi.fn(),error:vi.fn()}};});
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(yes=>{resolve=yes;});return {promise,resolve};};
 const flush=()=>act(async()=>{for(let n=0;n<12;n++)await Promise.resolve();});
-const week={syncStatus:'SUCCESS',goals:{gmv:10000,validLeads:100},week:{memberCount:2,joined:0,left:0,netGrowth:0,privateMessages:100,contentCount:2,workloadPerMember:51,totalCustomers:8,validLeads:7,validRate:87.5,customersPerMember:4,validPerMember:3.5,dispatchCustomers:4,dispatchPerMember:2,dispatchRate:50,gmv:4200,dealCustomers:1}};
+const week={syncStatus:'SUCCESS',goals:{gmv:10000,firstDispatchCustomers:100},periodGoals:{gmv:5000,firstDispatchCustomers:50},week:{memberCount:2,joined:0,left:0,netGrowth:0,privateMessages:100,contentCount:2,workloadPerMember:51,totalCustomers:8,validLeads:7,validRate:87.5,customersPerMember:4,validPerMember:3.5,dispatchCustomers:4,dispatchPerMember:2,dispatchRate:50,gmv:4200,dealCustomers:1}};
 const month={goals:week.goals,monthData:{gmv:8400,validLeads:14,syncStatus:'SUCCESS'}};
 const summary={summary:{syncStatus:'SUCCESS',source:'CRM_GATEWAY',values:{total_customers:8,valid_leads:7,dispatch_customers:4,gmv:4200}},rows:[]};
 const data={user:{id:'manager-a',role:'MANAGER',teamId:'team-a'},teams:[{id:'team-a',brand:'YEMEI'}],members:[{id:'member-a',role:'OPERATOR',active:true,teamId:'team-a',name:'甲',username:'a'}]} as any;
@@ -180,4 +180,38 @@ it('shows unavailable dispatch progress without hiding confirmed deal amounts',a
   expect(cards[1].textContent).toContain('月进度 —');
   expect(cards[1].textContent).toContain('本期进度 —');
   expect(cards[1].textContent).not.toContain('—人');
+});
+
+it('uses a prorated target and selected actual for period progress while retaining monthly progress',async()=>{
+  vi.mocked(api).mockImplementation(path=>{
+    const response=fallback(path);
+    const query=new URL(path,'http://localhost').searchParams;
+    if(query.get('section')!=='week')return Promise.resolve(response) as any;
+    const shortPeriod=query.get('startDate')==='2026-10-10';
+    return Promise.resolve({...response,periodGoals:shortPeriod?{gmv:2500,firstDispatchCustomers:25}:week.periodGoals,
+      week:{...week.week,gmv:shortPeriod?1750:4200,firstDispatchCustomers:shortPeriod?5:12}}) as any;
+  });
+  await render();
+  const cards=()=>[...container.querySelectorAll('.weekly-goal-card')].map(card=>card.textContent);
+  expect(cards()[0]).toContain('月进度 84%');
+  expect(cards()[0]).toContain('本期进度 84%');
+  expect(cards()[1]).toContain('本期进度 24%');
+  await act(async()=>state.rangeChange([dayjs('2026-10-10'),dayjs('2026-10-17')]));
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  expect(cards()[0]).toContain('月进度 84%');
+  expect(cards()[0]).toContain('本期折算目标 2,500元');
+  expect(cards()[0]).toContain('本期数据 1,750元');
+  expect(cards()[0]).toContain('本期进度 70%');
+  expect(cards()[1]).toContain('本期进度 20%');
+});
+
+it('opens a specific review shortcut instead of the previously saved tab',async()=>{
+  sessionStorage.setItem('workbench:data-center:manager-a:MANAGER',JSON.stringify({view:'COMPARE'}));
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);
+  await act(async()=>root.render(<DataCenterPage data={data} requestedView="SALES"/>));
+  await act(async()=>vi.advanceTimersByTime(220));
+  await flush();
+  expect(container.querySelector('[data-testid="sales"]')?.parentElement?.hasAttribute('hidden')).toBe(false);
+  expect(vi.mocked(api).mock.calls.every(([path])=>!path.includes('/member-comparison')&&!path.includes('/weekly-report'))).toBe(true);
 });
