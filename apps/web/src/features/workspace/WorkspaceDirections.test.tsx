@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {workspaceDirections} from './WorkspaceDirections';
+import {activeWorkspaceEntry,workspaceDirections} from './WorkspaceDirections';
 import type {User} from '../../types';
 
 const user=(role:User['role'],permissions:string[]=[],extra:Partial<User>={}):User=>({
@@ -8,12 +8,14 @@ const user=(role:User['role'],permissions:string[]=[],extra:Partial<User>={}):Us
   employmentStatus:'IN_SERVICE',leftAt:null,managerAssignedAt:null,...extra,
 });
 
-it('orders the four directions and opens the three data center views directly',()=>{
+it('orders the four directions and retains the original menu destinations as children',()=>{
   const directions=workspaceDirections(user('MANAGER'));
   expect(directions.map(group=>group.label)).toEqual(['目标与方向','监督与执行','复盘与总结','学习与创新']);
-  expect(directions[2].entries.map(entry=>entry.path)).toEqual([
-    '/data-center?view=report','/data-center?view=compare','/data-center?view=sales','/#management-review',
-  ]);
+  const entries=directions.flatMap(group=>group.entries);
+  for(const path of ['/daily-reports','/apps','/learning','/tasks','/team','/follow-ups','/metrics','/data-center']){
+    expect(entries.filter(entry=>entry.path===path)).toHaveLength(1);
+  }
+  expect(directions[2].entries[0]).toMatchObject({path:'/data-center',label:'数据中心'});
 });
 
 it('keeps personal views for members and respects disabled modules',()=>{
@@ -24,7 +26,7 @@ it('keeps personal views for members and respects disabled modules',()=>{
   expect(paths).not.toContain('/metrics');
   expect(paths).not.toContain('/#personal-operations');
   expect(paths).not.toContain('/team');
-  expect(paths).not.toContain('/learning?tab=map');
+  expect(paths).not.toContain('/learning');
 });
 
 it('uses existing department access and limits workflow setup to the global administrator',()=>{
@@ -34,5 +36,20 @@ it('uses existing department access and limits workflow setup to the global admi
   expect(departmentPaths).toContain('/team');
   expect(departmentPaths).toContain('/metrics');
   expect(departmentPaths).not.toContain('/battle-steps');
-  expect(globalPaths).toContain('/battle-steps');
+  for(const settings of ['/battle-steps','/settings','/operations']){
+    expect(globalPaths).toContain(settings);
+    expect(departmentPaths).not.toContain(settings);
+  }
+});
+
+it('highlights the original submenu destination for tabs and embedded apps',()=>{
+  const directions=workspaceDirections(user('MANAGER'));
+  expect(activeWorkspaceEntry(directions,{pathname:'/data-center',search:'?view=sales',hash:''}))
+    .toEqual({groupKey:'review',entryKey:'/data-center'});
+  expect(activeWorkspaceEntry(directions,{pathname:'/learning',search:'?tab=library',hash:''}))
+    .toEqual({groupKey:'learning',entryKey:'/learning?tab=library'});
+  expect(activeWorkspaceEntry(directions,{pathname:'/apps/example',search:'',hash:''}))
+    .toEqual({groupKey:'execution',entryKey:'/apps'});
+  expect(activeWorkspaceEntry(directions,{pathname:'/',search:'',hash:''}))
+    .toEqual({groupKey:undefined,entryKey:'/'});
 });

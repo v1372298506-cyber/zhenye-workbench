@@ -1,4 +1,4 @@
-import {WorkspaceDirectionPage, WorkspaceHomeLinks, workspaceDirections, type WorkspaceDirection} from './features/workspace/WorkspaceDirections';
+import {WorkspaceHomeLinks, activeWorkspaceEntry, workspaceDirections, type WorkspaceDirection} from './features/workspace/WorkspaceDirections';
 import {AcquisitionDirectionPage} from './features/workspace/AcquisitionDirectionPage';
 import {RefreshDataButton} from './shared/components/RefreshDataButton';
 import {MemberComparison} from './features/data-center/MemberComparison';
@@ -51,8 +51,6 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   PictureOutlined,
-  SettingOutlined,
-  SafetyCertificateOutlined,
   TeamOutlined,
   ThunderboltOutlined,
   UserOutlined,
@@ -382,9 +380,9 @@ function ScratchAmount({amount,onComplete}:{amount:number;onComplete:()=>void}) 
   return <div className={`scratch-amount ${done?'done':''}`}><div className="scratch-prize"><small>本笔成交</small><b><span>¥</span>{amount.toLocaleString()}</b><em>恭喜成交，继续创造好结果</em></div><canvas ref={canvasRef} onPointerDown={(event)=>{drawing.current=true;event.currentTarget.setPointerCapture(event.pointerId);scratch(event);}} onPointerMove={scratch} onPointerUp={()=>drawing.current=false} onPointerCancel={()=>drawing.current=false}/>{!done&&<button onClick={()=>{setDone(true);onComplete();}}>无法刮动？点击揭晓</button>}</div>;
 }
 
-function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions:WorkspaceDirection[]}) {
+function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorkspace>;directions:WorkspaceDirection[];onOpenDirection:(key:string)=>void}) {
   const nav = useNavigate();
-  const {hash, key:locationKey} = useLocation();
+  const {hash, key:locationKey, state:homeState} = useLocation();
   const [dealSurprise,setDealSurprise]=useState<{delta:number;snapshot:number;deals:RecentDeal[];kind:'CURRENT'|'NEW'}|null>(null);
   const [dealRevealed,setDealRevealed]=useState(false);
   const [dealOpen,setDealOpen]=useState(false);
@@ -482,11 +480,11 @@ function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions
   },[data.user?.role,hash,locationKey]);
   useEffect(()=>{
     if(data.user?.role!=='MANAGER')return;
-    if(hash==='#management-review'||(!hash&&!todayReview)){
+    if(hash==='#management-review'||(!hash&&!todayReview&&!homeState?.dismissReview)){
       reviewForm.setFieldsValue(todayReview??{issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});
       setReviewOpen(true);
     }
-  },[data.user?.id,data.user?.role,hash,locationKey,todayReview?.id,reviewForm]);
+  },[data.user?.id,data.user?.role,hash,locationKey,homeState?.dismissReview,todayReview?.id,reviewForm]);
   useEffect(()=>{
     if(!hash||hash==='#management-review')return;
     const frame=requestAnimationFrame(()=>document.getElementById(hash.slice(1))?.scrollIntoView({block:'start'}));
@@ -494,7 +492,7 @@ function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions
   },[hash,locationKey,managerBoardView]);
   const closeReview=()=>{
     setReviewOpen(false);
-    if(hash==='#management-review')nav('/workspace/review',{replace:true});
+    if(hash==='#management-review')nav('/',{replace:true,state:{dismissReview:true}});
   };
   const saveReview=async()=>{const values=await reviewForm.validateFields();setReviewSaving(true);try{await api('/management-reviews',{method:'POST',body:JSON.stringify({date:dayjs().format('YYYY-MM-DD'),...values})});message.success('今日管理复盘已提交并留痕');closeReview();await data.refreshLive();}catch{message.error('复盘保存失败，内容已保留，可稍后重试');}finally{setReviewSaving(false);}};
   useEffect(()=>{if(!isAdminRole(data.user?.role)||!data.referencesLoaded)return;setAdminTeams([]);let active=true;const controller=new AbortController();void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`,{signal:controller.signal}).then((result)=>{if(active){setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);}}).catch(()=>{if(active)message.warning('团队对比暂时无法读取，品牌主看板不受影响。');});return()=>{active=false;controller.abort();};},[data.user?.role,data.user?.id,data.selectedMonth,data.lastUpdated,data.referencesLoaded]);
@@ -538,7 +536,7 @@ function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions
   const compactWelcome=<section className="welcome compact-welcome"><div><Typography.Text className="eyebrow">{roleLabel[data.user!.role]}</Typography.Text><Typography.Title level={1}>{greeting}，{data.user!.name}</Typography.Title><Typography.Paragraph>{data.user?.role==='MANAGER'?'先处理异常，再盯进度，最后完成复盘。':'只看今天最重要的目标和下一步行动。'}</Typography.Paragraph></div><div className="hero-actions"><div className="date-card"><ClockCircleOutlined/> {dayjs().format('M月D日 · dddd')}</div><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton></div></section>;
   if(compactRole==='OPERATOR')return <div className="page home-page compact-home">
     {compactWelcome}
-    <WorkspaceHomeLinks directions={directions}/>
+    <WorkspaceHomeLinks directions={directions} onOpen={onOpenDirection}/>
     {(data.user?.teamId||data.user?.departmentLead)&&<DispatchWarningsEntry
       scopeKey={`${data.user!.id}:${data.user!.role}`} personal={!data.user?.departmentLead}/>}
     {Object.keys(data.liveErrors).length>0&&<Alert type="warning" message="部分模块暂时无法读取" description={Object.values(data.liveErrors).join(' ')} action={<Button onClick={()=>void data.refreshLive()}>重试</Button>}/>}
@@ -566,7 +564,7 @@ function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions
     ];
     return <div className={`page home-page compact-home manager-focus-home board-${managerBoardView.toLowerCase()}`}>
       {compactWelcome}
-      <WorkspaceHomeLinks directions={directions}/>
+      <WorkspaceHomeLinks directions={directions} onOpen={onOpenDirection}/>
       {loadingNotice}
       <div className="manager-priority-panels">
       <ManagerTodayChecklist anchorId="manager-checklist" date={managerChecklistDashboard||managerChecklistRecords?dayjs((managerChecklistDashboard??managerChecklistRecords)!.date).format('M月D日'):'昨日'} items={checklistItems.filter(item=>(item.key!=='goals'||canViewFeature(data.user,'METRICS'))&&(item.key!=='followups'||canViewFeature(data.user,'FOLLOW_UPS'))&&(item.key!=='approvals'||canViewFeature(data.user,'TASKS')))} loading={!reportsReady}/>
@@ -599,7 +597,7 @@ function Home({data,directions}:{data:ReturnType<typeof useWorkspace>;directions
         </div>
         <div className="hero-actions"><div className="date-card"><ClockCircleOutlined /> {dayjs().format("M月D日 · dddd")}</div><DatePicker className="hero-month" picker="month" allowClear={false} value={dayjs(data.selectedMonth)} format="YYYY年M月" onChange={(value)=>value&&data.setSelectedMonth(value.format('YYYY-MM'))}/><RefreshDataButton className="hero-refresh" loading={data.refreshing} onClick={()=>void data.refreshLive()}>刷新数据</RefreshDataButton><Typography.Text>CRM更新于 {data.summary?.syncedAt?dayjs(data.summary.syncedAt).format('HH:mm:ss'):'--'}</Typography.Text></div>
       </section>
-      <WorkspaceHomeLinks directions={directions}/>
+      <WorkspaceHomeLinks directions={directions} onOpen={onOpenDirection}/>
       {isAdminRole(data.user?.role)&&<DispatchWarningsEntry scopeKey={`${data.user!.id}:${data.user!.role}`}/>}
       <Row gutter={[18, 18]}>
         {data.user!.role !== "OPERATOR" && (
@@ -1927,26 +1925,32 @@ export default function App() {
   useEffect(()=>{const handler=(event:Event)=>{event.preventDefault();setInstallPrompt(event);};window.addEventListener('beforeinstallprompt',handler);return()=>window.removeEventListener('beforeinstallprompt',handler);},[]);
   const install=async()=>{if(installPrompt){await installPrompt.prompt();setInstallPrompt(undefined);}else setInstallHelp(true);};
   const directions=useMemo(()=>data.user?workspaceDirections(data.user):[],[data.user]);
-  const homeItem={key:'/',icon:<DashboardOutlined/>,label:'工作台首页'};
-  const settingsMenu=data.user?.role==='SUPER_ADMIN'?
-    [{key:'/settings',icon:<SettingOutlined/>,label:'应用管理'},{key:'/operations',icon:<SafetyCertificateOutlined/>,label:'运行保障'}]:[];
-  const directionMenu=directions.map(group=>({key:group.path,icon:group.icon,label:group.label}));
-  const activeDirection=directions.find(group=>loc.pathname===group.path||
-    group.entries.some(entry=>{
-      const path=entry.path.split('?')[0];
-      return path.startsWith('/#')?path===loc.pathname+loc.hash:loc.pathname===path||loc.pathname.startsWith(path+'/');
-    }));
-  const selectedNavigation=activeDirection?.path??loc.pathname;
+  const homeItem={key:'/',icon:<DashboardOutlined/>,label:data.user?.role==='MANAGER'?'工作台':'工作台首页'};
+  const directionMenu=directions.map(group=>({
+    key:group.key,icon:group.icon,label:group.label,
+    children:group.entries.map(entry=>({key:entry.path,icon:entry.icon,label:entry.label})),
+  }));
+  const activeNavigation=activeWorkspaceEntry(directions,loc);
+  const [openNavigation,setOpenNavigation]=useState<string>();
+  useEffect(()=>setOpenNavigation(activeNavigation.groupKey),[activeNavigation.groupKey,loc.key]);
+  const openKeys=openNavigation?[openNavigation]:[];
+  const changeOpenNavigation=(keys:string[])=>setOpenNavigation(keys[keys.length-1]);
+  const openDirection=(key:string)=>{
+    setOpenNavigation(key);
+    if(mobile)setMobileMenuOpen(true);
+    else setCollapsed(false);
+  };
+  const selectedKeys=activeNavigation.entryKey?[activeNavigation.entryKey]:[];
   const reportView=dataCenterView(loc.search);
-  const executionEntries=directions.find(group=>group.path==='/workspace/execution')?.entries??[];
+  const availableEntries=directions.flatMap(group=>group.entries);
+  const managerMobileFocus=['/team','/follow-ups','/tasks','/metrics','/data-center','/apps','/learning'].find(path=>availableEntries.some(entry=>entry.path===path));
   const primaryPaths=data.user?.role==='MANAGER'
-    ? ['/daily-reports',...['/team','/follow-ups','/tasks'].filter(path=>executionEntries.some(entry=>entry.path===path)).slice(0,1)]
+    ? ['/daily-reports',...(managerMobileFocus?[managerMobileFocus]:[])]
     : ['/daily-reports','/tasks'];
   const mobilePrimaryMenu=[homeItem,...primaryPaths.flatMap(path=>{
-    const entry=executionEntries.find(entry=>entry.path===path);
+    const entry=availableEntries.find(entry=>entry.path===path);
     return entry?[{key:path,icon:entry.icon,label:entry.label}]:[];
   })];
-  const mobileMoreMenu=[...directionMenu,...settingsMenu];
   const mobileBadgeCount=(key:string)=>{if(key==='/daily-reports')return data.user?.role==='OPERATOR'?(data.dailyReports.some(report=>report.userId===data.user?.id&&report.date===dayjs().format('YYYY-MM-DD'))?0:1):data.dailyReports.filter(report=>report.status!=='APPROVED').length;if(key==='/tasks')return data.tasks.filter(task=>task.assigneeId===data.user?.id&&task.status!=='DONE').length;if(key==='/follow-ups')return data.tasks.filter(task=>task.status==='SUBMITTED').length;return 0;};
   const openDailyBriefing=()=>window.dispatchEvent(new Event('zhenye:open-daily-briefing'));
   const briefingTeam=data.effectiveness?.teams.find(team=>team.teamId===data.user?.teamId)??data.effectiveness?.teams[0];
@@ -2015,14 +2019,15 @@ export default function App() {
           className="sidebar"
         >
           <button className="sidebar-collapse" type="button" aria-label={collapsed?'展开导航':'收起导航'} title={collapsed?'展开导航':'收起导航'} onClick={()=>setCollapsed(value=>!value)}>{collapsed?<MenuUnfoldOutlined/>:<><MenuFoldOutlined/><span>收起导航</span></>}</button>
-          <Menu mode="inline" selectedKeys={[selectedNavigation]} items={[homeItem,...directionMenu]} onClick={({key})=>nav(key)}/>
-          {settingsMenu.length>0&&<Menu className="workspace-settings" mode="inline" selectedKeys={[loc.pathname]} items={settingsMenu} onClick={({key})=>nav(key)}/>}
+          <Menu className="workspace-navigation" mode="inline" inlineIndent={18}
+            selectedKeys={selectedKeys} items={[homeItem,...directionMenu]}
+            {...(!collapsed?{openKeys,onOpenChange:changeOpenNavigation}:{})}
+            onClick={({key})=>nav(key)}/>
         </Sider>
         <Content className="content">
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
-            <Route path="/" element={<Home data={data} directions={directions}/>} />
-            {directions.map(direction=><Route key={direction.path} path={direction.path} element={<WorkspaceDirectionPage direction={direction}/>}/>)}
+            <Route path="/" element={<Home data={data} directions={directions} onOpenDirection={openDirection}/>} />
             <Route path="/workspace/goals/acquisition" element={data.user.role==='MANAGER'||data.user.role==='OPERATOR'?<AcquisitionDirectionPage user={data.user}/>:<Navigate to="/" replace/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
@@ -2057,7 +2062,7 @@ export default function App() {
         </Content>
       </Layout>
       {(data.user.role==='MANAGER'||data.user.role==='OPERATOR'||isAdminRole(data.user.role))&&<Suspense fallback={null}><MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'&&!loc.hash}/></Suspense>}
-      {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{item.key==='/'?'首页':item.label}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{mobileMoreMenu.length>0&&<button type="button" className={!mobilePrimaryMenu.some(item=>item.key===loc.pathname)&&mobileMoreMenu.some(item=>item.key===selectedNavigation)?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="工作方向" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu mode="inline" selectedKeys={[selectedNavigation]} items={mobileMoreMenu} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
+      {mobile&&<><nav className="mobile-nav" aria-label="手机导航">{mobilePrimaryMenu.map((item)=>{const badge=mobileBadgeCount(item.key);return <button key={item.key} className={loc.pathname===item.key||item.key!=='/'&&loc.pathname.startsWith(item.key)?'active':''} onClick={()=>nav(item.key)}>{item.icon}<span>{item.key==='/'?'首页':item.label}</span>{badge>0&&<i className="mobile-nav-badge">{badge>9?'9+':badge}</i>}</button>})}{directionMenu.length>0&&<button type="button" className={!mobilePrimaryMenu.some(item=>item.key===activeNavigation.entryKey)&&Boolean(activeNavigation.groupKey)?'active':''} onClick={()=>setMobileMenuOpen(true)}><AppstoreOutlined/><span>更多</span></button>}</nav><Drawer className="mobile-menu-drawer" title="工作方向" placement="bottom" height="auto" open={mobileMenuOpen} onClose={()=>setMobileMenuOpen(false)}>{<Menu className="workspace-navigation" mode="inline" inlineIndent={18} selectedKeys={selectedKeys} items={directionMenu} openKeys={openKeys} onOpenChange={changeOpenNavigation} onClick={({key})=>{setMobileMenuOpen(false);nav(key);}}/>}</Drawer></>}
     </Layout><Modal title="安装全站运营工作台" open={installHelp} footer={<Button type="primary" onClick={()=>setInstallHelp(false)}>知道了</Button>} onCancel={()=>setInstallHelp(false)}><Typography.Paragraph>{window.isSecureContext?'苹果手机请在 Safari 中点击“分享”，选择“添加到主屏幕”；安卓手机请使用浏览器菜单中的“安装应用”或“添加到主屏幕”。':'当前使用的是服务器 IP 和 HTTP，浏览器会限制直接安装。手机端页面已经可以正常使用；配置域名和 HTTPS 后即可正式安装到桌面。'}</Typography.Paragraph></Modal></>
   );
 }

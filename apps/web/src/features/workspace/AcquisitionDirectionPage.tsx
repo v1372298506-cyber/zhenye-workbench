@@ -36,7 +36,7 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
   const hasDispatch = ready && result.directions.some(group=>group.dispatchCustomers>0);
   return <main className="page">
     <Space direction="vertical" size={12} style={{marginBottom:18}}>
-      <Link to="/workspace/goals">返回目标与方向</Link>
+      <Link to="/">返回工作台</Link>
       <Typography.Title level={2} style={{margin:0}}>本月获客方向</Typography.Title>
       <Space wrap>
         <Typography.Text type="secondary">{team?'本组':'个人'}派单项目{ready?` · 截至 ${result.asOf}`:''}</Typography.Text>
