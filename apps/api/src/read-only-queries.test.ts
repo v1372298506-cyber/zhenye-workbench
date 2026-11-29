@@ -521,7 +521,7 @@ describe('member comparison batches and organization access',()=>{
   const result=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','performance','','team') as any;
   const scope={brand:'ZHENYAN',startDate:'2026-10-20',endDate:'2026-10-26',bindingRequired:true,crmEmployeeIds:['123','654']};
   expect((api as any).crm.facts.mock.calls[0][1]).toEqual([scope,{...scope,crmEmployeeIds:['222']}]);
-  expect(result.rows[0]).toMatchObject({id:'team',firstDispatchCustomers:3,dispatchRate:150,periodDispatchValue:30});
+  expect(result.rows[0]).toMatchObject({id:'team',firstDispatchCustomers:3,dispatchRate:150,actualDispatchCustomers:1});
   const projects=await api.memberComparison('head','ZHENYAN','2026-10-20','2026-10-26','projects','','team','team,team-2') as any;
   expect(ranking).toHaveBeenCalledExactlyOnceWith([scope,{...scope,crmEmployeeIds:['222']}]);
   expect(projects.values[0]).toMatchObject({teamId:'team',status:'SUCCESS',projects:[{name:'再生',dispatchCustomers:20,share:100}]});
@@ -561,7 +561,7 @@ describe('member comparison batches and organization access',()=>{
  it('keeps unbound data unknown, does not cap rates, and reuses the weekly order denominator',async()=>{
   const result=await setup().memberComparison('manager','ZHENYAN','2026-10-20','2026-10-26') as any;
   expect(result.rows.find((row:any)=>row.id==='manager')).toMatchObject({totalCustomers:null,firstDispatchCustomers:null,warning:'待绑定 CRM 员工 ID'});
-  expect(result.rows.find((row:any)=>row.id==='operator')).toMatchObject({firstDispatchCustomers:3,dispatchRate:150,acquisitionRate:10,averageOrderValue:15,periodDispatchValue:30,arrivalRate:200,arrivalDealRate:50});
+  expect(result.rows.find((row:any)=>row.id==='operator')).toMatchObject({firstDispatchCustomers:3,dispatchRate:150,acquisitionRate:10,averageOrderValue:15,actualDispatchCustomers:1,arrivalRate:200,arrivalDealRate:50});
  });
  it('rejects cross-brand and invalid dates before reading, and validates all history member IDs',async()=>{
   const api=setup();expect(await api.memberComparison('brand-admin','YEMEI','2026-10-20','2026-10-26')).toEqual({error:'OUTSIDE_SCOPE'});

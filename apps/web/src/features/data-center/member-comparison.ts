@@ -9,6 +9,7 @@ export type ComparisonRow = {
   warning?: string;
   memberCount?: number;
   coverageNote?: string;
+  actualDispatchCustomers?: number | null;
   [key: string]: string | number | null | undefined;
 };
 
@@ -42,7 +43,7 @@ export const comparisonColumns: ComparisonColumn[] = [
   {key:'otherMonthFiledGmv', label:'非当月建档成交金额', unit:'元', hint:'所选日期内，客户建档与成交主单归入不同自然月的有效成交金额。'},
   {key:'dealCustomers', label:'成交人数', unit:'人'},
   {key:'averageOrderValue', label:'客单价', unit:'元'},
-  {key:'periodDispatchValue', label:'当月派单客户价值', unit:'元/人', emphasis:true, hint:'跟随页面所选日期：同期成交金额 ÷ 实际派单去重客户。'},
+  {key:'periodDispatchValue', label:'当月派单客户价值', unit:'元/人', emphasis:true, hint:'所选期间的当月建档成交金额 ÷ 同期实际派单去重人数。'},
   {key:'historyValue', label:'历史派单客户价值', unit:'元/人', emphasis:true, hint:'从工作台记录的入职日起，截止所选月份上月末。'},
 ];
 

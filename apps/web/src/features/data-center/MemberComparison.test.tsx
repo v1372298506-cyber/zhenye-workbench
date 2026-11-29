@@ -6,7 +6,7 @@ import {MemberComparison} from './MemberComparison';
 import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn()}));
 vi.mock('antd',()=>({Alert:({message,action}:any)=><div>{message}{action}</div>,Select:({value,options,onChange}:any)=><select multiple aria-label="选择对比团队" value={value} onChange={event=>onChange(Array.from(event.currentTarget.selectedOptions,option=>option.value))}>{options.map((item:any)=><option key={item.value} value={item.value}>{item.label}</option>)}</select>,Button:({children,onClick,disabled,loading}:any)=><button onClick={onClick} disabled={disabled||loading}>{children}</button>}));
-const data={teams:[{id:'t1',name:'甲组',departmentId:'d1',departmentName:'一部'},{id:'t2',name:'乙组',departmentId:'d2',departmentName:'二部'}],updatedAt:'2026-11-25T10:00:00Z',rows:Array.from({length:13},(_,i)=>({id:'m'+i,name:'成员'+i,username:'member'+i,role:'OPERATOR',teamId:i<10?'t1':'t2',syncStatus:'SUCCESS',firstDispatchCustomers:20-i,totalCustomers:30-i,gmv:1000+i,periodDispatchValue:100+i}))};
+const data={teams:[{id:'t1',name:'甲组',departmentId:'d1',departmentName:'一部'},{id:'t2',name:'乙组',departmentId:'d2',departmentName:'二部'}],updatedAt:'2026-11-25T10:00:00Z',rows:Array.from({length:13},(_,i)=>({id:'m'+i,name:'成员'+i,username:'member'+i,role:'OPERATOR',teamId:i<10?'t1':'t2',syncStatus:'SUCCESS',firstDispatchCustomers:20-i,actualDispatchCustomers:24,totalCustomers:30-i,gmv:1000+i}))};
 let root:Root,container:HTMLDivElement;
 const detailQuery = (path:string) => new URL(path,'http://localhost').searchParams;
 const memberIds = (path:string) => detailQuery(path).get('memberIds')!.split(',');
@@ -150,6 +150,7 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
 it.each([
  ['historyValue','history','成员12'],
  ['sameMonthFiledGmv','deal-breakdown','成员12'],
+ ['periodDispatchValue','deal-breakdown','成员12'],
 ])('sorts %s across the whole filter before paginating',async(key,section,highest)=>{
  await render();
  await loadDetails();
@@ -178,4 +179,33 @@ it('keeps amount breakdown pending when the separately read total differs',async
  await loadDetails();
  expect(container.querySelector('tbody tr')?.textContent).toContain('金额已变动，请刷新对比');
  expect(container.querySelector('tbody tr')?.textContent).toContain('1,000');
+ const valueCell=[...container.querySelectorAll('tbody tr:first-child td')].find(cell=>cell.textContent?.startsWith('当月派单客户价值'));
+ expect(valueCell?.querySelector('strong')?.textContent).toBe('—');
+});
+
+it('shows zero period value for a team with only earlier-filed deals and keeps the actual dispatch denominator',async()=>{
+ vi.mocked(api).mockImplementation(path=>{
+  const query=detailQuery(path);
+  if(query.get('groupBy')!=='team')return Promise.resolve(fixture(path)) as any;
+  if(query.get('section')==='deal-breakdown')return Promise.resolve({values:[
+   {teamId:'t1',sameMonthFiledGmv:0,otherMonthFiledGmv:122531},
+   {teamId:'t2',sameMonthFiledGmv:0,otherMonthFiledGmv:0},
+  ]}) as any;
+  if(query.has('section'))return Promise.resolve({values:[]}) as any;
+  return Promise.resolve({...data,rows:[
+   {id:'t1',teamId:'t1',name:'流量挡不组',gmv:122531,firstDispatchCustomers:90,actualDispatchCustomers:117,periodDispatchValue:1047.27},
+   {id:'t2',teamId:'t2',name:'无实际派单组',gmv:0,firstDispatchCustomers:0,actualDispatchCustomers:0},
+  ]}) as any;
+ });
+ await render(true,'2026-11-01',true);
+ await click('按团队');
+ await loadDetails();
+ await loadDetails();
+ const valueCell=(name:string)=>[...container.querySelectorAll('tbody tr')].find(row=>row.textContent?.includes(name))
+   ?.querySelectorAll('td');
+ const value=(name:string)=>[...(valueCell(name)??[])].find(cell=>cell.textContent?.startsWith('当月派单客户价值'));
+ expect(value('流量挡不组')?.querySelector('strong')?.textContent).toBe('0');
+ expect(value('流量挡不组')?.getAttribute('title')).toBe('当月建档成交 0 元 ÷ 实际派单 117 人');
+ expect(value('无实际派单组')?.querySelector('strong')?.textContent).toBe('—');
+ expect(container.textContent).not.toContain('1,047.27');
 });

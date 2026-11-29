@@ -6,6 +6,7 @@ import {api} from '../../api';
 import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
 import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
 import {DispatchCityTable,dispatchCityTopFiveTitle,displayCityShare,topDispatchCities,type DispatchCityReport} from './WeeklyDispatchCities';
+import {periodDispatchCustomerValue} from './weekly-metrics';
 import './member-comparison.css';
 
 type History = {
@@ -50,7 +51,9 @@ type DealBreakdown = {
   otherMonthFiledGmv: number | null;
 };
 
-const isDealBreakdownKey = (key:string): key is 'sameMonthFiledGmv' | 'otherMonthFiledGmv' => key === 'sameMonthFiledGmv' || key === 'otherMonthFiledGmv';
+type DealBreakdownKey = 'sameMonthFiledGmv' | 'otherMonthFiledGmv' | 'periodDispatchValue';
+const isDealBreakdownKey = (key:string): key is DealBreakdownKey =>
+  key === 'sameMonthFiledGmv' || key === 'otherMonthFiledGmv' || key === 'periodDispatchValue';
 const validAmount = (value:unknown) => {
   if (typeof value !== 'number' || value < 0) return false;
   const cents = Math.round(value * 100);
@@ -61,6 +64,12 @@ const validDealBreakdown = ({sameMonthFiledGmv,otherMonthFiledGmv}:DealBreakdown
 const agreesWithTotal = (row:ComparisonRow, value?:DealBreakdown) => {
   if (!value || value.sameMonthFiledGmv === null || value.otherMonthFiledGmv === null || typeof row.gmv !== 'number') return true;
   return Math.round(row.gmv * 100) === Math.round(value.sameMonthFiledGmv * 100) + Math.round(value.otherMonthFiledGmv * 100);
+};
+const dealMetricValue = (row:ComparisonRow, value:DealBreakdown|undefined, key:DealBreakdownKey):number|null => {
+  if (!value || !agreesWithTotal(row,value)) return null;
+  return key === 'periodDispatchValue'
+    ? periodDispatchCustomerValue(value.sameMonthFiledGmv,row.actualDispatchCustomers)
+    : value[key];
 };
 const rowIds = (rows:ComparisonRow[]) => rows.map(row => row.id).sort().join(',');
 const emptyRows: ComparisonData['rows'] = [];
@@ -157,7 +166,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const detailsReady = !sortByDetail || filtered.every(row => Object.hasOwn(sortDetails.values ?? {},row.id));
   const sorted = sortByDetail && detailsReady ? compareMemberRows(filtered.map(row => {
     const breakdown = allBreakdown.values?.[row.id];
-    const value = breakdownSortKey ? (agreesWithTotal(row,breakdown) ? breakdown?.[breakdownSortKey] : null)
+    const value = breakdownSortKey ? dealMetricValue(row,breakdown,breakdownSortKey)
       : allHistory.values?.[row.id]?.dispatchCustomerValue;
     return {...row,[sort.key]:value};
   }),sort.key,sort.descending) : preliminary;
@@ -253,7 +262,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
         <Button size="small" aria-label={sort.descending ? '切换到升序' : '切换到降序'} onClick={() => changeSort(sort.key)}>{sort.descending ? '降序 ↓' : '升序 ↑'}</Button>
       </div>
     </div>
-    <div className="comparison-caption">{startDate} 至 {endDate} · 历史价值截至 {cutoff} · 建档成交金额按建档与成交是否同一自然月拆分 · 「—」表示暂无数据{byTeam && ' · 历史价值按可计算成员取平均'}</div>
+    <div className="comparison-caption">{startDate} 至 {endDate} · 当月派单价值＝当月建档成交金额 ÷ 实际派单去重人数 · 历史价值截至 {cutoff} · 「—」表示暂无数据{byTeam && ' · 历史价值按可计算成员取平均'}</div>
     {error && <Alert type="error" message={error} showIcon/>}
     {incompleteRows > 0 && <Alert type="warning" showIcon
       message={`${incompleteRows} ${byTeam ? '个团队' : '位成员'}的经营数据待确认`}
@@ -314,9 +323,12 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
             const historical = column.key === 'historyValue';
             const dealKey = isDealBreakdownKey(column.key) ? column.key : null;
             const value = historical ? historicalValue?.dispatchCustomerValue
-              : dealKey ? (totalChanged ? null : dealBreakdown?.[dealKey]) : row[column.key];
+              : dealKey ? dealMetricValue(row,dealBreakdown,dealKey) : row[column.key];
             const waiting = historical ? !historicalValue && historyRead.loading : !!dealKey && !dealBreakdown && breakdownRead.loading;
-            const hint = historical && historicalValue ? (historicalValue.warning ?? `${historicalValue.startDate} 至 ${historicalValue.endDate}`) : column.hint;
+            const valueHint = dealKey === 'periodDispatchValue' && value != null
+              ? `当月建档成交 ${displayComparisonValue(dealBreakdown?.sameMonthFiledGmv)} 元 ÷ 实际派单 ${displayComparisonValue(row.actualDispatchCustomers)} 人`
+              : column.hint;
+            const hint = historical && historicalValue ? (historicalValue.warning ?? `${historicalValue.startDate} 至 ${historicalValue.endDate}`) : valueHint;
             return <td key={column.key} role="cell" className={column.emphasis ? 'comparison-dispatch' : undefined}
               title={hint ?? (value == null ? row.warning ?? '该项数据待确认' : undefined)}>
               <span className="comparison-cell-label">{column.label}</span>
