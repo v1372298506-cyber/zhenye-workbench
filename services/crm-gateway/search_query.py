@@ -552,8 +552,6 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
-        if operation == DEAL_FILING_PROFILE and any(not scope["crm_employee_ids"] for scope in scopes):
-            raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
         if operation == 'dispatch_goal':
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics_enabled:

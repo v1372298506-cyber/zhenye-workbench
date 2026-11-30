@@ -6,6 +6,7 @@ const dataModules:Record<string,string>={
   '/metrics/weekly-report':'周报／月报',
   '/metrics/weekly-report/projects':'派单项目',
   '/metrics/weekly-report/cycle':'平均成交周期',
+  '/metrics/weekly-report/deal-breakdown':'当月建档成交金额',
   '/metrics/sales-board':'成交分析',
   '/metrics/member-comparison':'成员对比',
   '/metrics/member-progress':'目标进度',

@@ -1614,6 +1614,21 @@ export class ApiController {
     return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,periodGoals,coreOutcomes,monthData:monthly,...(includeSummary==='true'?{summary:week}:{}),week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv:reliableSummaryValue(week,'gmv'),dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
   }
   @Get('metrics/weekly-report/cycle') async weeklyReportCycle(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
+    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId);
+    if('error' in selection)return selection;
+    if(selection.hasUnbound)return {syncStatus:'UNBOUND',days:null,samples:null};
+    const [cycle]=await withCrmPriority('reference',()=>this.crm.dispatchCycleSummaries([selection.scope]));
+    return cycle?{syncStatus:'SUCCESS',...cycle}:{syncStatus:'UNAVAILABLE',days:null,samples:null};
+  }
+  @Get('metrics/weekly-report/deal-breakdown') async weeklyReportDealBreakdown(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
+    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId);
+    if('error' in selection)return selection;
+    if(selection.hasUnbound)return {syncStatus:'UNBOUND',sameMonthFiledGmv:null};
+    const [amount]=await withCrmPriority('reference',()=>this.crm.dealFilingBreakdowns([selection.scope]));
+    const sameMonthFiledGmv=amount?.sameMonthFiledGmv??null;
+    return {syncStatus:sameMonthFiledGmv===null?'UNAVAILABLE':'SUCCESS',sameMonthFiledGmv};
+  }
+  private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
     const actor=currentUser(id);
     const requested=requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI'?requestedBrand:'ALL';
@@ -1629,11 +1644,8 @@ export class ApiController {
       &&memberInPeriod(member,startDate,endDate)&&(!userId||member.id===userId)):[];
     if(userId&&!members.length)return {error:'OUTSIDE_SCOPE'};
     const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-    if(bindingRequired&&(!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId))){
-      return {syncStatus:'UNBOUND',days:null,samples:null};
-    }
-    const [cycle]=await withCrmPriority('reference',()=>this.crm.dispatchCycleSummaries([{startDate,endDate,brand,crmEmployeeIds,bindingRequired}]));
-    return cycle?{syncStatus:'SUCCESS',...cycle}:{syncStatus:'UNAVAILABLE',days:null,samples:null};
+    return {scope:{startDate,endDate,brand,crmEmployeeIds,bindingRequired},
+      hasUnbound:bindingRequired&&(!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId))};
   }
   @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};

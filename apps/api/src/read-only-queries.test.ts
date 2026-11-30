@@ -180,6 +180,21 @@ describe('data center scoped weekly and sales views',()=>{
   expect(await api.weeklyReportCycle('operator','ALL','2026-10-20','2026-10-30')).toEqual({error:'INVALID_DATE_RANGE'});
   expect(read).toHaveBeenCalledTimes(1);
  });
+ it('reads same-month filed deal amounts for the exact selected interval and allowed scope',async()=>{
+  const api=controller(),read=vi.fn().mockResolvedValue([{sameMonthFiledGmv:0,otherMonthFiledGmv:998}]);
+  (api as any).crm.dealFilingBreakdowns=read;
+  const start='2026-09-29',end='2026-10-26';
+  expect(await api.weeklyReportDealBreakdown('manager','ALL',start,end,undefined,'operator'))
+    .toEqual({syncStatus:'SUCCESS',sameMonthFiledGmv:0});
+  expect(read).toHaveBeenLastCalledWith([{startDate:start,endDate:end,brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true}]);
+  expect(await api.weeklyReportDealBreakdown('manager','ALL',start,end,undefined,'other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  read.mockResolvedValue([{sameMonthFiledGmv:null,otherMonthFiledGmv:null}]);
+  expect(await api.weeklyReportDealBreakdown('admin','ALL',start,end)).toEqual({syncStatus:'UNAVAILABLE',sameMonthFiledGmv:null});
+  expect(read).toHaveBeenLastCalledWith([{startDate:start,endDate:end,brand:'ALL',crmEmployeeIds:[],bindingRequired:false}]);
+  state.store.members[2].crmEmployeeId=null;
+  expect(await api.weeklyReportDealBreakdown('operator','ALL',start,end)).toEqual({syncStatus:'UNBOUND',sameMonthFiledGmv:null});
+  expect(read).toHaveBeenCalledTimes(2);
+ });
  it('shares the weekly CRM summary with the matching monthly range and omits other month data',async()=>{
   const api=controller();const read=vi.fn(async()=>structuredClone(summary));
   (api as any).crm.summary=read;

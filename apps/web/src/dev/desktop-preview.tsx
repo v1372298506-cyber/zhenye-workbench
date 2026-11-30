@@ -281,6 +281,8 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
       ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};
+    else if(path==='/metrics/weekly-report/deal-breakdown')payload=scenario==='crm-error'
+      ?{syncStatus:'UNAVAILABLE',sameMonthFiledGmv:null}:{syncStatus:'SUCCESS',sameMonthFiledGmv:q.get('userId')?4500:62700};
     else if(path==='/metrics/weekly-report/projects')payload={projectSyncStatus:'SUCCESS',projects:['眼部','鼻部','微整注射'].map((name,i)=>({id:`demo-p${i}`,name,dispatchCustomers:42,dealCustomers:3,dealOrders:3,gmv:48000,share:33.33})),dealOrders:9,dispatchDealRate:7.14,averageOrderValue:16111};
     else if(path==='/metrics/summary')payload=summary(m,role==='OPERATOR'?.11:1);
     else if(path==='/metrics/brand-summary'){const factor=q.get('brand')==='ALL'?2:1;payload={brand:q.get('brand'),startDate:q.get('startDate'),endDate:q.get('endDate'),month:summary((q.get('startDate')??currentDate).slice(0,7),factor),today:summary(month,.05*factor),goals:['valid_leads','dispatch_customers','gmv'].map((metricCode,i)=>({id:`demo-bg${i}`,month,brand:q.get('brand'),metricCode,target:[1200,800,950000][i]*factor})),completion:{}};}

@@ -114,6 +114,16 @@ class SearchQueryTest(unittest.TestCase):
         self.assertEqual(set(deal_reads[0]["channel_id"]), {"10", "20"})
         self.assertFalse(any(path.endswith(("/dispatches/search", "/customers/search")) for _, path, _ in provider.calls))
 
+    def test_deal_filing_breakdown_accepts_brand_and_all_brand_aggregates(self):
+        provider=Provider()
+        template=provider.datasets["deals"][0]
+        provider.datasets["deals"].append({**template,"deal_id":309,"customer_id":104,"amount":12})
+        query=self.query(provider)
+        scopes=[query.scope("2026-10-13","2026-10-13",brand,[]) for brand in ("ZHENYAN","YEMEI","ALL")]
+        values=[item["rows"][0] for item in query.projected_summaries(scopes,DEAL_FILING_PROFILE)]
+        self.assertEqual([row["same_month_filed_deal_amount"] for row in values],[0,12,12])
+        self.assertEqual([row["other_month_filed_deal_amount"] for row in values],[0.30,0,0.30])
+
     def test_deal_filing_breakdown_does_not_classify_unknown_filing_dates(self):
         provider = Provider()
         provider.datasets["customers"][2]["create_time"] = None

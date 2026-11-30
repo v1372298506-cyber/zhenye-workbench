@@ -10,6 +10,7 @@ vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(p
 vi.mock('./WeeklyDispatchTopFive',()=>({WeeklyDispatchTopFive:(props:any)=><div data-testid="weekly-top-five" data-query={props.query} data-active={String(props.active)}>派单项目 TOP5</div>}));
 vi.mock('./WeeklyDispatchCities',()=>({WeeklyDispatchCities:(props:any)=><div data-testid="weekly-cities" data-query={props.query} data-active={String(props.active)}>派单地区</div>}));
 vi.mock('./WeeklyAverageDealCycle',()=>({WeeklyAverageDealCycle:(props:any)=><div data-testid="weekly-cycle" data-query={props.query} data-active={String(props.active)}>平均成交周期</div>}));
+vi.mock('./WeeklyFiledDealAmount',()=>({weeklyFiledDealLabel:'当月建档成交金额',WeeklyFiledDealAmount:(props:any)=><div data-testid="weekly-filed-deal" data-query={props.query} data-active={String(props.active)}>当月建档成交金额</div>}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
 vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:Box,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
@@ -140,6 +141,10 @@ it('places city coverage directly after the top-five row and passes the same rep
   expect(cycle.getAttribute('data-query')).toBe(top.getAttribute('data-query'));
   expect(cycle.closest('.weekly-metric-group')?.querySelector('h3')?.textContent).toBe('后端数据');
   expect(cities.getAttribute('data-active')).toBe('true');
+  const filed=container.querySelector('[data-testid="weekly-filed-deal"]')!;
+  expect(filed.getAttribute('data-query')).toBe(top.getAttribute('data-query'));
+  expect(filed.closest('.weekly-metric-group')?.querySelector('h3')?.textContent).toBe('后端数据');
+  expect(filed.parentElement?.previousElementSibling?.querySelector('.weekly-metric span')?.textContent).toBe('成交金额');
 });
 
 it('computes the overall dispatch customer value from the same selected-period summary without another request',async()=>{
