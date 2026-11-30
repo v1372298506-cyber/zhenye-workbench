@@ -42,6 +42,21 @@ it('reduces CRM project rows to ranked acquisition directions',()=>{
   expect(result[2].details.map(item=>item.name)).toEqual(['眼部整形','鼻部整形']);
 });
 
+it('retains actual child projects and calculates their share within the clicked parent',()=>{
+  const result=acquisitionDirections([
+    {name:'鼻综合',dispatch_customers:6},{name:'耳软骨隆鼻',dispatch_customers:2},
+    {name:'玻尿酸',dispatch_customers:3},{name:'肉毒素',dispatch_customers:1},
+    {name:'再生/胶原',dispatch_customers:4},{name:'眼部整形',dispatch_customers:4},
+  ]);
+  expect(result.find(group=>group.name==='其他')?.details[0]).toMatchObject({
+    name:'鼻部整形',dispatchCustomers:8,share:40,
+    children:[{name:'鼻综合',dispatchCustomers:6,share:75},{name:'耳软骨隆鼻',dispatchCustomers:2,share:25}],
+  });
+  const injection=result.find(group=>group.name==='微整注射')?.details ?? [];
+  expect(injection.find(item=>item.name==='微整注射')?.children).toMatchObject([{name:'玻尿酸',share:75},{name:'肉毒素',share:25}]);
+  expect(injection.find(item=>item.name==='再生/胶原')?.children).toBeUndefined();
+});
+
 describe('prorateReportGoals',()=>{
   it('counts inclusive days in one month and rounds only at presentation',()=>{
     const goals=prorateReportGoals('2026-11-04','2026-11-10',()=>({gmv:300_000,firstDispatchCustomers:61}));

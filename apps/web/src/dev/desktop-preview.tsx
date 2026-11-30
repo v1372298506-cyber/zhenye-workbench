@@ -250,7 +250,10 @@ export function installDesktopPreview(){
     else if(path==='/metrics/acquisition-direction'&&q.get('section')!=='dispatch-city'){
       const groups=[
         {name:'三大项',details:[{name:'面部轮廓整形',dispatchCustomers:28},{name:'吸脂整形',dispatchCustomers:16}]},
-        {name:'微整注射',details:[{name:'玻尿酸',dispatchCustomers:23},{name:'再生',dispatchCustomers:13}]},
+        {name:'微整注射',details:[{name:'微整注射',dispatchCustomers:23,children:[
+          {id:'hyaluronic',name:'玻尿酸',dispatchCustomers:18,share:78.26},
+          {id:'botulinum',name:'肉毒素',dispatchCustomers:5,share:21.74},
+        ]},{name:'再生/胶原',dispatchCustomers:13}]},
         {name:'其他',details:[{name:'眼部整形',dispatchCustomers:20}]},
       ];
       payload={asOf:yesterday,syncStatus:'SUCCESS',totalDispatchCustomers:100,newCustomerDispatchCustomers:76,

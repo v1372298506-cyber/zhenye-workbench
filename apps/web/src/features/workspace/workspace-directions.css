@@ -66,3 +66,18 @@
 }
 .sidebar .workspace-version b { color: #53409b; font-variant-numeric: tabular-nums; }
 .sidebar.ant-layout-sider-collapsed .workspace-version { justify-content: center; margin-inline: 8px; }
+
+.acquisition-project, .acquisition-project-line { width: 100%; min-width: 0; }
+.acquisition-project-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.acquisition-project-line > :first-child { overflow-wrap: anywhere; }
+.acquisition-project-line > :last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.acquisition-project > summary { cursor: pointer; list-style: none; color: var(--wb-dispatch, #6645d4); }
+.acquisition-project > summary::-webkit-details-marker { display: none; }
+.acquisition-project > summary:hover { text-decoration: underline; }
+.acquisition-project > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 3px; }
+.acquisition-project > summary .anticon { font-size: .78em; }
+.acquisition-project[open] > summary .anticon { transform: rotate(90deg); }
+.acquisition-project-children { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--wb-surface-subtle, #f7f5fc); }
+.acquisition-project-children p { margin: 0 0 4px; color: var(--wb-text-secondary, #676075); font-size: 12px; }
+.acquisition-project-children ul { margin: 0; padding: 0; }
+.acquisition-project-children li { padding-block: 3px; font-size: 13px; }

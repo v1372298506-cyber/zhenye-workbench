@@ -1,17 +1,42 @@
 import {useEffect, useState} from 'react';
 import {Alert, Card, Col, Empty, List, Row, Skeleton, Space, Typography} from 'antd';
+import {RightOutlined} from '@ant-design/icons';
 import {Link} from 'react-router-dom';
 import {api} from '../../api';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import type {User} from '../../types';
 import {DispatchCitiesTopFive} from '../data-center/WeeklyDispatchCities';
 
-type DirectionItem = {name:string; dispatchCustomers:number; share:number};
+import './workspace-directions.css';
+
+type ProjectShare = {name:string; dispatchCustomers:number; share:number};
+type DirectionItem = ProjectShare & {children?: Array<ProjectShare & {id:string}>};
 type DirectionResult = {
   asOf: string;
   syncStatus: 'SUCCESS' | 'STALE';
   directions: (DirectionItem & {details: DirectionItem[]})[];
 };
+
+const dispatchShare = (item:ProjectShare) => `${item.dispatchCustomers.toLocaleString()} 人 · ${item.share}%`;
+
+function DirectionProject({item}: {item: DirectionItem}) {
+  if (!item.children?.length) return <div className="acquisition-project-line">
+    <span>{item.name}</span><span>{dispatchShare(item)}</span>
+  </div>;
+  return <details className="acquisition-project">
+    <summary className="acquisition-project-line">
+      <span><RightOutlined aria-hidden="true"/> {item.name}</span><span>{dispatchShare(item)}</span>
+    </summary>
+    <div className="acquisition-project-children">
+      <p>子项目 · 占本父类派单人数</p>
+      <ul aria-label={`${item.name}子项目`}>
+        {item.children.map(child=><li className="acquisition-project-line" key={child.id}>
+          <span>{child.name}</span><strong>{dispatchShare(child)}</strong>
+        </li>)}
+      </ul>
+    </div>
+  </details>;
+}
 
 export function AcquisitionDirectionPage({user}: {user: User}) {
   const month = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date()).slice(0,7);
@@ -49,7 +74,7 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
       <Row gutter={[16,16]}>{result.directions.map(group=><Col xs={24} lg={8} key={group.name}>
         <Card title={group.name} extra={<strong>{group.dispatchCustomers.toLocaleString()} 人 · {group.share}%</strong>}>
           <List size="small" dataSource={group.details} locale={{emptyText:'暂无派单项目'}}
-            renderItem={item=><List.Item><span>{item.name}</span><span>{item.dispatchCustomers.toLocaleString()} 人 · {item.share}%</span></List.Item>}/>
+            renderItem={item=><List.Item key={item.name}><DirectionProject item={item}/></List.Item>}/>
         </Card>
       </Col>)}</Row>}
     <DispatchCitiesTopFive active requestPath={`${requestPath}&section=dispatch-city`} refreshKey={JSON.stringify([user.id,user.teamId])}/>
