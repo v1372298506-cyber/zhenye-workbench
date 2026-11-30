@@ -3,6 +3,7 @@ import {Alert, Card, Col, Empty, List, Row, Segmented, Select, Skeleton, Space, 
 import {RightOutlined} from '@ant-design/icons';
 import {Link} from 'react-router-dom';
 import {api} from '../../api';
+import {roleBrand} from '../../app/access';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import type {User} from '../../types';
 import {DispatchCitiesTopFive} from '../data-center/WeeklyDispatchCities';
@@ -69,16 +70,18 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
   const [managedTeams,setManagedTeams]=useState<ManagedTeam[]>();
   const [teamListError,setTeamListError]=useState(false);
   const globalAdmin=user.role==='SUPER_ADMIN';
-  const departmentHead=!!user.departmentAdmin;
+  const fixedBrand=roleBrand(user.role);
+  const selectedBrand=globalAdmin?brand:fixedBrand;
+  const departmentHead=!selectedBrand&&!!user.departmentAdmin;
   const team = user.role === 'MANAGER';
   const query = new URLSearchParams({month});
-  if(globalAdmin){query.set('scope','BRAND');query.set('brand',brand);}
+  if(selectedBrand){query.set('scope','BRAND');query.set('brand',selectedBrand);}
   else if(departmentHead){
     query.set('scope','DEPARTMENT');
     if(teamId)query.set('teamId',teamId);
   }else if (team) query.set('scope','TEAM');
   const requestPath = `/metrics/acquisition-direction?${query}`;
-  const scopeLabel=globalAdmin?brandNames[brand]:departmentHead
+  const scopeLabel=selectedBrand?brandNames[selectedBrand]:departmentHead
     ? managedTeams?.find(item=>item.id===teamId)?.name??'所辖部门'
     : team?'本组':'个人';
 

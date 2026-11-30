@@ -103,6 +103,24 @@ describe('acquisition direction city coverage', () => {
     await api.acquisitionDirection('manager',period,undefined,'DEPARTMENT','dispatch-cycle');
     expect(read).toHaveBeenLastCalledWith(expect.objectContaining({brand:'ZHENYAN',crmEmployeeIds:['123','222']}));
   });
+  it.each([['ZHENYAN_ADMIN','ZHENYAN','YEMEI'],['YEMEI_ADMIN','YEMEI','ZHENYAN']] as const)(
+    'keeps all three acquisition sections within the brand for %s',async(role,brand,otherBrand)=>{
+      state.store.members.push({id:'brand-admin',role,active:true,teamId:null});
+      const api=controller();
+      const dispatchDistribution=vi.fn().mockResolvedValue({dispatch_projects:[],dispatch_customers:0,new_customer_dispatch_customers:0});
+      const dispatchCities=vi.fn().mockResolvedValue({total_dispatch_customers:0,cities:[]});
+      const dispatchProjectCycles=vi.fn().mockResolvedValue([]);
+      Object.assign((api as any).crm,{dispatchDistribution,dispatchCities,dispatchProjectCycles});
+      const expected={brand,crmEmployeeIds:[],bindingRequired:false,startDate:'2026-10-01',endDate:'2026-10-26'};
+      for(const [section,read] of [[undefined,dispatchDistribution],['dispatch-city',dispatchCities],['dispatch-cycle',dispatchProjectCycles]] as const){
+        const report=(requestedBrand?:string)=>api.acquisitionDirection('brand-admin','2026-10',undefined,'BRAND',section,requestedBrand);
+        expect(await report(brand)).toMatchObject({syncStatus:'SUCCESS'});
+        expect(await report()).toMatchObject({syncStatus:'SUCCESS'});
+        expect(await report(otherBrand)).toEqual({error:'OUTSIDE_SCOPE'});
+        expect(read.mock.calls).toEqual([[expected],[expected]]);
+      }
+    },
+  );
   it('queries cities and projects for the same team or personal CRM scope', async () => {
     state.store.teams[0].brand = 'YEMEI';
     Object.assign(state.store.members[1], {crmEmployeeId:'234', employmentStatus:'IN_SERVICE'});

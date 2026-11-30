@@ -117,7 +117,7 @@ import { api, downloadEvidence, uploadEvidence } from "./api";
 import { logout } from "./auth";
 import {NotificationCenter} from './features/notifications/NotificationCenter';
 import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
-import { canViewFeature, canViewHomeModule, hasOnlyRetiredFeature, isRetiredFeature, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
+import { canViewFeature, canViewHomeModule, hasOnlyRetiredFeature, isRetiredFeature, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions, roleBrand } from './app/access';
 export { canViewFeature, canViewHomeModule, managerFeatureOptions, managerHomeModuleOptions, operatorFeatureOptions, operatorHomeModuleOptions } from './app/access';
 import type {
   Goal,
@@ -193,7 +193,6 @@ const leaveRecordTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',
   year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const isBrandAdminRole=(role:Role|undefined)=>role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
-const roleBrand=(role:Role|undefined):BrandKey|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
 const iconMap: Record<string, React.ReactNode> = {
   PictureOutlined: <PictureOutlined />,
   MessageOutlined: <MessageOutlined />,
@@ -2081,7 +2080,7 @@ export default function App() {
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} directions={directions} onOpenDirection={openDirection}/>} />
-            <Route path="/workspace/goals/acquisition" element={['MANAGER','OPERATOR','SUPER_ADMIN'].includes(data.user.role)?<AcquisitionDirectionPage key={data.user.id} user={data.user}/>:<Navigate to="/" replace/>}/>
+            <Route path="/workspace/goals/acquisition" element={<AcquisitionDirectionPage key={data.user.id} user={data.user}/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />

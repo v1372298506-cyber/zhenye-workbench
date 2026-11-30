@@ -15,6 +15,7 @@ export const hasOnlyRetiredFeature=(permissions:string[]=[])=>{
   return features.length>0&&features.every(isRetiredFeature);
 };
 const defaultHomeModulesByRole:Partial<Record<Role,string[]>>={MANAGER:managerHomeModuleOptions.map(item=>item.value),OPERATOR:operatorHomeModuleOptions.map(item=>item.value)};
+export const roleBrand=(role:Role|undefined):'ZHENYAN'|'YEMEI'|undefined=>role==='ZHENYAN_ADMIN'?'ZHENYAN':role==='YEMEI_ADMIN'?'YEMEI':undefined;
 const isAdminRole=(role:Role|undefined)=>role==='SUPER_ADMIN'||role==='ZHENYAN_ADMIN'||role==='YEMEI_ADMIN';
 const departmentFeatures=new Set(['TEAM','METRICS','DATA_CENTER','TASKS','FOLLOW_UPS','LEARNING']);
 

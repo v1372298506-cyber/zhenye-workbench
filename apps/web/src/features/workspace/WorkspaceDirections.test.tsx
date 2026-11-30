@@ -38,6 +38,16 @@ it('keeps approval scopes and a four-entry execution group for the global admini
     .toEqual(['/follow-ups','/tasks','/apps','/team']);
 });
 
+it.each(['SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'] as const)(
+  'shows acquisition direction in the goals group for %s without a team',role=>{
+    const groups=workspaceDirections(user(role,[],{teamId:null}));
+    expect(groups.find(group=>group.key==='goals')?.entries.map(entry=>entry.label))
+      .toEqual(['目标管理','本月获客方向']);
+    expect(activeWorkspaceEntry(groups,{pathname:'/workspace/goals/acquisition',search:'',hash:''}))
+      .toEqual({groupKey:'goals',entryKey:'/workspace/goals/acquisition'});
+  },
+);
+
 it('highlights the original submenu destination for tabs and embedded apps',()=>{
   const directions=workspaceDirections(user('MANAGER'));
   expect(activeWorkspaceEntry(directions,{pathname:'/data-center',search:'?view=sales',hash:''}))

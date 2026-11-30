@@ -20,7 +20,7 @@ export function workspaceDirections(user: User): WorkspaceDirection[] {
       entries: entries([
         managesTeam && feature('METRICS') && {path:'/metrics', label:'目标管理', icon:<AimOutlined/>},
         operator && canViewHomeModule(user, 'HOME_PERSONAL_GOALS') && {path:'/#personal-goals', label:'我的目标与进度', icon:<BarChartOutlined/>},
-        (manager || operator || user.role==='SUPER_ADMIN') && {path:'/workspace/goals/acquisition', label:'本月获客方向', icon:<CompassOutlined/>},
+        {path:'/workspace/goals/acquisition', label:'本月获客方向', icon:<CompassOutlined/>},
       ]),
     },
     {

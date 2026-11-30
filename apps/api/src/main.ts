@@ -1710,10 +1710,12 @@ export class ApiController {
     let scopeBrand:GatewayScope['brand'];
     let memberId:string;
     if(scope==='BRAND'){
-      if(!isGlobalAdmin(actor))return {error:'FORBIDDEN'};
+      const fixedBrand=adminBrand(actor);
+      if(!isGlobalAdmin(actor)&&!fixedBrand)return {error:'FORBIDDEN'};
       if(brand!=='ALL'&&brand!=='ZHENYAN'&&brand!=='YEMEI')return {error:'INVALID_BRAND'};
-      scopeBrand=brand;
-      memberId=`BRAND:${brand}`;
+      if(fixedBrand&&brand!=='ALL'&&brand!==fixedBrand)return {error:'OUTSIDE_SCOPE'};
+      scopeBrand=fixedBrand??brand;
+      memberId=`BRAND:${scopeBrand}`;
     }else if(scope==='DEPARTMENT'||scope==='TEAM'){
       let teamIds:ReadonlySet<string>;
       if(scope==='DEPARTMENT'){
