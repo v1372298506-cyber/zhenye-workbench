@@ -142,6 +142,23 @@ class AddonsTest(unittest.TestCase):
             ])
         self.assertEqual(dispatch_cycle_summary([]),{'cycle_days':None,'cycle_samples':0})
         self.assertEqual(dispatch_cycle_summary([{'cycle_days':None,'cycle_samples':2}]),{'cycle_days':None,'cycle_samples':None})
+    def test_batch_cycle_reads_only_unverified_scope_individually(self):
+        provider=AnalyticsProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        body=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},CYCLE,dimension='dispatch_project')
+        full=provider.response({**body,'metrics':['total_customers'],'dimensions':[]})
+        full['rows']=[];full['paging']={'next_page_token':None,'row_count':0}
+        short={key:full['meta'][key] for key in ('basis_group','consistency','watermark_status','data_complete_through')}
+        batch={'meta':{'contract_version':'analytics-query-v1'},'results':[
+            {**full,'key':'0','status':'ok','effective_period':full['meta']['effective_period'],'meta':short},
+            {**full,'key':'1','status':'ok','effective_period':full['meta']['effective_period'],'meta':{**full['meta'],'resolved_channel_count':'2'}},
+        ]}
+        with patch.object(reader.statistics,'_request',side_effect=[batch,full]) as send:
+            results=dispatch_counts_batch(reader.analytics,[(body,1),(body,1)],time.monotonic()+10,
+                                          cycle_only=True,include_cycle_projects=True)
+        self.assertEqual([call.args[0] for call in send.call_args_list],['/analytics/query/batch','/analytics/query'])
+        self.assertEqual(results[0]['rows'][0]['cycle_projects'],[])
+        self.assertEqual(results[1]['error']['detail'],'OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED')
+
     def test_project_cycle_uses_linked_order_basis_and_reconciliation(self):
         p=AnalyticsProvider();r=SearchQueries(p,analytics_enabled=True)
         b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},DISPATCH,dimension='dispatch_project')

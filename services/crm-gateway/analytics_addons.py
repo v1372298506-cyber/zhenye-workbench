@@ -140,6 +140,12 @@ def dispatch_counts_batch(analytics, plans, deadline, *, cycle_only=False, inclu
 
     def parse(response, body, count, batch=False):
         meta=response.get('meta')
+        if cycle_only and batch and (meta is None or isinstance(meta,dict) and (
+                'resolved_channel_count' not in meta
+                or body['filters'].get('employee_ids') and analytics.employee_filters and 'employee_scope' not in meta)):
+            # The provider's abbreviated cycle batch metadata can omit scope evidence.
+            # Read that scope individually with the same deadline and full validation.
+            return {'needs_single_query':True}
         if not batch or meta is not None or body['filters'].get('employee_ids'):
             analytics._meta(meta,body,count,batch=batch,effective=response.get('effective_period'))
         rows,paging=response.get('rows'),response.get('paging')
@@ -171,7 +177,7 @@ def dispatch_counts_batch(analytics, plans, deadline, *, cycle_only=False, inclu
     for index in range(0,len(plans),chunk_size):
         results.extend(analytics._plans(plans[index:index+chunk_size],deadline,parse))
     for index, row in enumerate(results):
-        if not row.get('needs_pages'):
+        if not (row.get('needs_pages') or row.get('needs_single_query')):
             continue
         results[index]=read_all(*plans[index])
     return results
