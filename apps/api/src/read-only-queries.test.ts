@@ -81,6 +81,57 @@ describe('production GET write separation',()=>{
  });
 });
 
+describe('acquisition direction city coverage', () => {
+  it('queries cities and projects for the same team or personal CRM scope', async () => {
+    state.store.teams[0].brand = 'YEMEI';
+    Object.assign(state.store.members[1], {crmEmployeeId:'234', employmentStatus:'IN_SERVICE'});
+    state.store.members.push({...state.store.members[2], id:'another-operator', teamId:'other-team', crmEmployeeId:'789'});
+    const api = controller();
+    const dispatchDistribution = vi.fn().mockResolvedValue({dispatch_projects:[], new_customer_dispatch_customers:0});
+    const dispatchCities = vi.fn().mockResolvedValue({
+      total_dispatch_customers:3,
+      cities:[
+        {city_code:'110000', city_name:'北京市', unresolved:false, dispatch_customers:3},
+        {city_code:'510100', city_name:'成都市', unresolved:false, dispatch_customers:1},
+      ],
+    });
+    Object.assign((api as any).crm, {dispatchDistribution, dispatchCities});
+
+    for (const [actor, scope, ids] of [['manager','TEAM',['234','123']], ['operator',undefined,['123']]] as const) {
+      const cities = await api.acquisitionDirection(actor,'2026-10',undefined,scope,'dispatch-city');
+      expect(cities).toMatchObject({
+        section:'dispatch-city', asOf:'2026-10-26', syncStatus:'SUCCESS', totalDispatchCustomers:3, coverageCount:4,
+        cities:[{cityName:'北京市', share:75}, {cityName:'成都市', share:25}],
+      });
+      const expected = {startDate:'2026-10-01', endDate:'2026-10-26', brand:'YEMEI', bindingRequired:true, crmEmployeeIds:ids};
+      expect(dispatchCities).toHaveBeenLastCalledWith(expected);
+      await api.acquisitionDirection(actor,'2026-10',undefined,scope);
+      expect(dispatchDistribution).toHaveBeenLastCalledWith(expected);
+    }
+    expect(dispatchCities).toHaveBeenCalledTimes(2);
+    expect(dispatchDistribution).toHaveBeenCalledTimes(2);
+    expect(await api.acquisitionDirection('operator','2026-10','another-operator',undefined,'dispatch-city')).toEqual({error:'FORBIDDEN'});
+    expect(await api.acquisitionDirection('operator','2026-10',undefined,'TEAM','dispatch-city')).toEqual({error:'FORBIDDEN'});
+    expect(dispatchCities).toHaveBeenCalledTimes(2);
+  });
+
+  it('distinguishes a month without elapsed days from unbound members and CRM errors', async () => {
+    const api = controller();
+    const dispatchCities = vi.fn().mockRejectedValue(Error('upstream unavailable'));
+    Object.assign((api as any).crm, {dispatchCities});
+    vi.setSystemTime(new Date('2026-11-01T10:00:00+08:00'));
+    expect(await api.acquisitionDirection('operator','2026-11',undefined,undefined,'dispatch-city'))
+      .toMatchObject({syncStatus:'SUCCESS', cities:[], coverageCount:0});
+    expect(dispatchCities).not.toHaveBeenCalled();
+    expect(await api.acquisitionDirection('operator','2026-10',undefined,undefined,'dispatch-city'))
+      .toEqual({error:'CRM_QUERY_FAILED'});
+    state.store.members[2].crmEmployeeId = null;
+    expect(await api.acquisitionDirection('operator','2026-10',undefined,undefined,'dispatch-city'))
+      .toEqual({error:'CRM_BINDING_REQUIRED'});
+    expect(dispatchCities).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('data center scoped weekly and sales views',()=>{
  beforeEach(()=>{
   vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://example.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');

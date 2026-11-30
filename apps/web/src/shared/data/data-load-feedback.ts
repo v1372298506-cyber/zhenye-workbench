@@ -54,6 +54,7 @@ export function dataLoadLabel(path:string,method:string){
   const section=new URLSearchParams(query).get('section')??'';
   if(route==='/metrics/weekly-report'&&section==='month')return '月度报表';
   if(route==='/metrics/sales-board'&&salesSections[section])return salesSections[section];
+  if(route==='/metrics/acquisition-direction'&&section==='dispatch-city')return salesSections[section];
   if(route==='/metrics/member-comparison'&&comparisonSections[section])return comparisonSections[section];
   return dataModules[route];
 }
@@ -70,10 +71,9 @@ export function dataLoadProblem(payload:unknown,path:string):'partial'|'failed'|
   if(statuses.includes('PARTIAL')||data.funnelWarning||summary.funnelWarning)return 'partial';
   if(rowStatuses.some(bad))return rowStatuses.some(status=>status==='SUCCESS'||status==='LOADED')?'partial':'failed';
   const [route,query]=path.split('?');
-  if(route==='/metrics/sales-board'){
-    const section=new URLSearchParams(query).get('section');
-    if(section==='dispatch-city'&&!Array.isArray(data.cities)||section==='dispatch-top'&&!Array.isArray(data.projects))return 'failed';
-  }
+  const section=new URLSearchParams(query).get('section');
+  if((route==='/metrics/sales-board'||route==='/metrics/acquisition-direction')&&section==='dispatch-city'&&!Array.isArray(data.cities))return 'failed';
+  if(route==='/metrics/sales-board'&&section==='dispatch-top'&&!Array.isArray(data.projects))return 'failed';
   const week=record(data.week);
   if(route==='/metrics/weekly-report'&&data.week&&
     ['firstDispatchCustomers','wechatPassRate','arrivalCustomers'].some(metric=>week[metric]===null))return 'partial';

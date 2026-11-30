@@ -29,7 +29,7 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv'])&&!body.funnelWarning:fields(body.monthData,['gmv','firstDispatchCustomers'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
  '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),
- '/metrics/acquisition-direction':body=>record(body)&&Array.isArray(body.directions),
+ '/metrics/acquisition-direction':body=>record(body)&&(body.section==='dispatch-city'?cityCoverage(body):Array.isArray(body.directions)),
  '/metrics/effectiveness':body=>record(body)&&Array.isArray(body.teams),
  '/metrics/recent-deals':body=>record(body)&&Array.isArray(body.deals)&&typeof body.syncStatus==='string',
  '/metrics/today':body=>record(body)&&summary(body.personal)&&(body.team===undefined||summary(body.team)),

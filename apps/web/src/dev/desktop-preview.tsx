@@ -247,7 +247,7 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/data-center')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),teamId:q.get('teamId'),userId:q.get('userId'),summary:{...summary(),values:{...values(),total_customers:150,valid_leads:140,dispatch_customers:116,first_dispatch_customers:91,dispatch_rate:60.67,deal_customers:9,gmv:145000}},rows:allowedMembers.map((member,i)=>({id:member.id,name:member.name,kind:'MEMBER',memberCount:1,syncStatus:'SUCCESS',syncedAt:now,...values(.065+i*.007),valid_rate:88.46,dispatch_rate:48.08}))};
     else if(path==='/metrics/weekly-report')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),month,teamId,syncStatus:'SUCCESS',syncedAt:now,goals:{gmv:950000,firstDispatchCustomers:1200},monthData:{gmv:596400,firstDispatchCustomers:828,syncStatus:'SUCCESS'},week:{memberCount:12,joined:1,left:0,netGrowth:1,privateMessages:6100,contentCount:120,workloadPerMember:518,totalCustomers:150,validLeads:140,validRate:93.33,customersPerMember:12.5,validPerMember:11.67,dispatchCustomers:116,dispatchPerMember:9.67,firstDispatchCustomers:91,dispatchRate:60.67,gmv:145000,dealCustomers:9},coreOutcomes:{dispatchDealRate:7.14,averageOrderValue:16111}};
-    else if(path==='/metrics/acquisition-direction'){
+    else if(path==='/metrics/acquisition-direction'&&q.get('section')!=='dispatch-city'){
       const groups=[
         {name:'三大项',details:[{name:'面部轮廓整形',dispatchCustomers:28},{name:'吸脂整形',dispatchCustomers:16}]},
         {name:'微整注射',details:[{name:'玻尿酸',dispatchCustomers:23},{name:'再生',dispatchCustomers:13}]},
@@ -281,16 +281,18 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/personal-dashboard')payload={date:d,accountCount:7,privateMessages:scenario==='missing'?null:120,totalCustomers:scenario==='crm-error'?null:5,validLeads:scenario==='crm-error'?null:4,conversionRate:scenario==='missing'||scenario==='crm-error'?null:4.17,reportUpdatedAt:scenario==='missing'?null:now,reportStatus:scenario==='missing'?null:'PENDING',syncStatus:scenario==='crm-error'?'STALE':'SUCCESS',syncedAt:now,warning:scenario==='crm-error'?'演示：CRM 数据待确认':null};
     else if(path==='/metrics/personal-benchmarks')payload={benchmark:{memberCount:12,accountAverage:6.5,privateMessageAverage:108,customerAverage:4.8,conversionRate:4.4},syncStatus:'SUCCESS',warning:null};
-    else if(scenario==='crm-error'&&path==='/metrics/sales-board'&&['dispatch-city','dispatch-top'].includes(q.get('section')??'')){
+    else if(scenario==='crm-error'&&((path==='/metrics/sales-board'&&['dispatch-city','dispatch-top'].includes(q.get('section')??''))
+        ||(path==='/metrics/acquisition-direction'&&q.get('section')==='dispatch-city'))){
       return new Response(JSON.stringify({error:'CRM_QUERY_FAILED'}),{status:503,headers:{'Content-Type':'application/json'}});
     }
-    else if(path==='/metrics/sales-board'&&q.get('section')==='dispatch-city'){
-      const personal=q.has('userId');
-      const counts=personal?[8,4,3,1]:[46,38,11,5];
+    else if((path==='/metrics/sales-board'||path==='/metrics/acquisition-direction')&&q.get('section')==='dispatch-city'){
+      const acquisition=path==='/metrics/acquisition-direction';
+      const personal=acquisition?q.get('scope')!=='TEAM':q.has('userId');
+      const counts=personal?[8,4,3,2,1,1,1]:[46,38,11,8,5,4,3];
       const coverageCount=counts.reduce((sum,count)=>sum+count,0);
-      payload={syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,
-        cities:['北京市','成都市','香港','城市待确认'].map((cityName,index)=>({
-          cityName,cityCode:['110000','510100','810000',null][index],unresolved:index===3,
+      payload={section:'dispatch-city',asOf:acquisition?yesterday:undefined,syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,
+        cities:['北京市','成都市','香港','上海市','广州市','深圳市','城市待确认'].map((cityName,index)=>({
+          cityName,cityCode:['110000','510100','810000','310000','440100','440300',null][index],unresolved:index===6,
           dispatchCustomers:counts[index],share:counts[index]/coverageCount*100,
         }))};
     }

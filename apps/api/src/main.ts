@@ -1648,25 +1648,44 @@ export class ApiController {
     const result=await this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
     return {...result,syncStatus:result.warning?'STALE':'SUCCESS',dispatch_projects:groupDeepDiveDispatchProjects(result.dispatch_projects)};
   }
-  @Get('metrics/acquisition-direction') async acquisitionDirection(@Headers('x-demo-user') id:string|undefined,@Query('month') month=shanghaiMonth(),@Query('memberId') requestedMemberId?:string,@Query('scope') scope?:string) {
+  @Get('metrics/acquisition-direction') async acquisitionDirection(@Headers('x-demo-user') id:string|undefined,@Query('month') month=shanghaiMonth(),@Query('memberId') requestedMemberId?:string,@Query('scope') scope?:string,@Query('section') section?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
+    const today=shanghaiDate(),startDate=`${month}-01`;
+    const periodEnd=month===today.slice(0,7)?shiftDate(today,-1):shiftDate(shiftMonth(month,1)+'-01',-1);
+    const cities=section==='dispatch-city';
     if(scope==='TEAM'){
       if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
-      const today=shanghaiDate(),asOf=shiftDate(today,-1),periodEnd=month===today.slice(0,7)?asOf:shiftDate(shiftMonth(month,1)+'-01',-1),cacheKey=`TEAM:${actor.teamId}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
+      const cacheKey=`TEAM:${actor.teamId}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!cities&&!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
       const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{if(!directCrmQueries())this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
-      const team=store.teams.find(item=>item.id===actor.teamId),members=store.members.filter(member=>member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,`${month}-01`,periodEnd)),crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+      const members=store.members.filter(member=>member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,periodEnd));
+      const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+      const crmScope={startDate,endDate:periodEnd,brand:brandForTeam(store.teams,actor.teamId),crmEmployeeIds,bindingRequired:true};
+      if(cities)return this.acquisitionCities(crmScope,members.some(member=>!member.crmEmployeeId));
       if(!crmEmployeeIds.length)return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:'团队尚未绑定 CRM 员工ID',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});
-      try{const result=await this.crm.dispatchDistribution({startDate:`${month}-01`,endDate:periodEnd,brand:team?.brand??'ZHENYAN',crmEmployeeIds,bindingRequired:true});const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
+      try{const result=await this.crm.dispatchDistribution(crmScope);const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
       catch(error){return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:`团队获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`,newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});}
     }
-    const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,`${month}-01`,monthEnd(month)));
+    const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,startDate,monthEnd(month)));
     if(!member||actor.role==='OPERATOR'&&member.id!==actor.id||actor.role==='MANAGER'&&member.teamId!==actor.teamId||isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'FORBIDDEN'};
-    const today=shanghaiDate(),asOf=shiftDate(today,-1),periodEnd=month===today.slice(0,7)?asOf:shiftDate(shiftMonth(month,1)+'-01',-1),cacheKey=`${member.id}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
+    const cacheKey=`${member.id}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!cities&&!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
     const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{if(!directCrmQueries())this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
-    const team=store.teams.find(item=>item.id===member.teamId),brand=team?.brand??'ZHENYAN';
+    const crmScope={startDate,endDate:periodEnd,brand:brandForMember(store.teams,member),crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true};
+    if(cities)return this.acquisitionCities(crmScope,false);
     if(!member.crmEmployeeId)return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'STALE',warning:'尚未绑定 CRM 员工ID',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});
-    try{const result=await this.crm.dispatchDistribution({startDate:`${month}-01`,endDate:periodEnd,brand,crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true});const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
+    try{const result=await this.crm.dispatchDistribution(crmScope);const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
     catch(error){return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'STALE',warning:`获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`,newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});}
+  }
+  private async acquisitionCities(scope: GatewayScope & {startDate: string; endDate: string}, partial: boolean) {
+    const section = 'dispatch-city';
+    if (scope.endDate < scope.startDate) {
+      return {section, ...dispatchCityCoverage({cities:[], total_dispatch_customers:0}, false)};
+    }
+    if (!scope.crmEmployeeIds?.length) return {error:'CRM_BINDING_REQUIRED'};
+    try {
+      return {section, asOf:scope.endDate, ...dispatchCityCoverage(await this.crm.dispatchCities(scope), partial)};
+    } catch {
+      return {error:'CRM_QUERY_FAILED'};
+    }
   }
   @Get('metrics/effectiveness') async effectiveness(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('date') date=shanghaiDate()) {
     return this.calculateEffectiveness(id,month,date,false);

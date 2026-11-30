@@ -12,6 +12,7 @@ export type DispatchCityRow = {
     share: number | null;
 };
 export type DispatchCityReport = {
+  asOf?: string;
   cities: DispatchCityRow[];
   totalDispatchCustomers: number | null;
   coverageCount: number;
@@ -41,10 +42,18 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
   active: boolean;
   refreshKey?: string;
 }) {
+  return <DispatchCitiesTopFive requestPath={`/metrics/sales-board?section=dispatch-city&${query}`} active={active} refreshKey={refreshKey}/>;
+}
+
+export function DispatchCitiesTopFive({requestPath, active, refreshKey}: {
+  requestPath: string;
+  active: boolean;
+  refreshKey?: string;
+}) {
   const [revision, setRevision] = useState(0);
   const [settled, setSettled] = useState<{key: string; report?: DispatchCityReport; error?: string}>();
   const completed = useRef<{key: string; report: DispatchCityReport} | undefined>(undefined);
-  const key = JSON.stringify([query, refreshKey, revision]);
+  const key = JSON.stringify([requestPath, refreshKey, revision]);
   const current = settled?.key === key ? settled : undefined;
 
   useEffect(() => {
@@ -55,7 +64,7 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
     }
     setSettled(undefined);
     const controller = new AbortController();
-    api<DispatchCityReport>(`/metrics/sales-board?section=dispatch-city&${query}`, {signal: controller.signal})
+    api<DispatchCityReport>(requestPath, {signal: controller.signal})
       .then(report => {
         if (controller.signal.aborted) return;
         if (!['SUCCESS', 'PARTIAL'].includes(report.syncStatus) || !Array.isArray(report.cities)) throw Error('unavailable');
@@ -68,7 +77,7 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
           ? '当前范围还没有绑定 CRM 员工 ID。' : '派单地区暂时无法读取，请重试。'});
       });
     return () => controller.abort();
-  }, [active, key, query]);
+  }, [active, key, requestPath]);
 
   const report = current?.report;
   const busy = active && !current;
@@ -77,7 +86,7 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
     <div className="weekly-top-five-heading">
       <div>
         <h4>{dispatchCityTopFiveTitle}</h4>
-        <span>按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
+        <span>{report?.asOf && `截至 ${report.asOf} · `}按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
       </div>
       <RefreshDataButton size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</RefreshDataButton>
     </div>

@@ -4,6 +4,7 @@ import {Link} from 'react-router-dom';
 import {api} from '../../api';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import type {User} from '../../types';
+import {DispatchCitiesTopFive} from '../data-center/WeeklyDispatchCities';
 
 type DirectionItem = {name:string; dispatchCustomers:number; share:number};
 type DirectionResult = {
@@ -18,19 +19,20 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
   const team = user.role === 'MANAGER';
+  const query = new URLSearchParams({month});
+  if (team) query.set('scope','TEAM');
+  const requestPath = `/metrics/acquisition-direction?${query}`;
 
   useEffect(()=>{
     const request = new AbortController();
     setLoading(true);
     setResult(undefined);
-    const query = new URLSearchParams({month});
-    if (team) query.set('scope','TEAM');
-    void api<DirectionResult>(`/metrics/acquisition-direction?${query}`, {signal:request.signal})
+    void api<DirectionResult>(requestPath, {signal:request.signal})
       .then(value=>{if (!request.signal.aborted) setResult(value);})
       .catch(()=>{})
       .finally(()=>{if (!request.signal.aborted) setLoading(false);});
     return ()=>request.abort();
-  },[month, retry, team, user.id, user.teamId]);
+  },[requestPath, retry, user.id, user.teamId]);
 
   const ready = result?.syncStatus === 'SUCCESS';
   const hasDispatch = ready && result.directions.some(group=>group.dispatchCustomers>0);
@@ -39,7 +41,7 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
       <Link to="/">返回工作台</Link>
       <Typography.Title level={2} style={{margin:0}}>本月获客方向</Typography.Title>
       <Space wrap>
-        <Typography.Text type="secondary">{team?'本组':'个人'}派单项目{ready?` · 截至 ${result.asOf}`:''}</Typography.Text>
+        <Typography.Text type="secondary">{team?'本组':'个人'}派单数据{ready?` · 截至 ${result.asOf}`:''}</Typography.Text>
         <RefreshDataButton loading={loading} onClick={()=>setRetry(value=>value+1)}>刷新方向</RefreshDataButton>
       </Space>
     </Space>
@@ -50,5 +52,6 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
             renderItem={item=><List.Item><span>{item.name}</span><span>{item.dispatchCustomers.toLocaleString()} 人 · {item.share}%</span></List.Item>}/>
         </Card>
       </Col>)}</Row>}
+    <DispatchCitiesTopFive active requestPath={`${requestPath}&section=dispatch-city`} refreshKey={JSON.stringify([user.id,user.teamId])}/>
   </main>;
 }
