@@ -12,8 +12,6 @@ import os
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -937,13 +935,12 @@ class SearchQueries(DirectQueries):
         def read_plans(requests, reader):
             if operation != 'comparison' or len(requests) <= 8:
                 return reader(requests)
-            # Large independent team batches can hit the provider deadline
-            # before the last team runs. The shared statistics admission still
-            # owns both slots, and each chunk keeps its own failures.
-            chunks = [requests[index:index+8] for index in range(0,len(requests),8)]
-            with ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-comparison') as pool:
-                pending = [pool.submit(copy_context().run,reader,chunk) for chunk in chunks]
-                return [result for batch in pending for result in batch.result()]
+            # The provider admits only one heavy team batch at a time.
+            # Keep each batch under the provider deadline and preserve order.
+            results = []
+            for offset in range(0,len(requests),8):
+                results.extend(reader(requests[offset:offset+8]))
+            return results
         groupable=(bool(plans) and all(set(body['metrics'])<=self.analytics.employee_group_metrics for body,_ in plans)) if addon else self.analytics.employee_groups
         if not groupable or operation == "dispatch_distribution":
             return read_plans(plans,read), 0
