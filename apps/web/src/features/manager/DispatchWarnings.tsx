@@ -3,10 +3,12 @@ import {useEffect,useState} from 'react';
 import {Alert,Button,Card,Empty,Flex,Select,Space,Table,Tag,Typography} from 'antd';
 import {useNavigate,useSearchParams} from 'react-router-dom';
 import {api} from '../../api';
+import type {NewcomerInfo} from '../../newcomer';
 
 type Kind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 type WarningRow={memberId:string;name:string;teamId:string;teamName:string;brand:'ZHENYAN'|'YEMEI';
   kinds:Kind[];missedDays:number|null;yesterday:number|null;target:number;sevenDayCount:number|null;onLeave?:boolean;
+  tenure?:NewcomerInfo|null;
   monthlyDispatchGoal?:{actual:number;target:number}};
 type WarningReport={date:string;startDate:string;rows:WarningRow[];pendingMembers:number;pendingTeams:number;
   teams:Array<{id:string;name:string;brand:'ZHENYAN'|'YEMEI'}>};
@@ -98,12 +100,18 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
       {data&&(data.pendingTeams>0||data.pendingMembers>0)&&<Alert type="warning" showIcon style={{marginBottom:12}}
         message={personal?'你的派单数据待确认':[`${data.pendingTeams} 个小组待核对`,`${data.pendingMembers} 位成员数据待确认`]
           .filter((_,index)=>index===0?data.pendingTeams>0:data.pendingMembers>0).join('，')}/>}
-      <Table rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:620}}
+      <Table rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:760}}
         pagination={{pageSize:10,hideOnSinglePage:true,showSizeChanger:false}}
         locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={emptyText}/>}}
         columns={[
           {title:'成员 / 小组',render:(_,row)=><div><b>{row.name}</b><br/><Typography.Text type="secondary">{row.teamName}</Typography.Text></div>},
+          {title:'入职天数',width:145,render:(_,row)=>row.tenure
+            ? <Space size={6} wrap>
+              <b>{row.tenure.dayNumber} 天</b>
+              {row.tenure.isNewcomer?<Tag color="purple" title={row.tenure.label}>新人</Tag>:<Typography.Text type="secondary">已过新人期</Typography.Text>}
+            </Space>
+            : <Typography.Text type="secondary">入职日期待确认</Typography.Text>},
           {title:'昨日派单 / 目标',align:'right',render:(_,row)=>row.onLeave?
             <Space size={6}>{row.yesterday??'—'}<Tag>昨日排休</Tag></Space>:`${row.yesterday??'—'} / ${row.target}`},
           {title:'连续未完成',align:'right',render:(_,row)=>row.onLeave||row.missedDays===null?'—':`${row.missedDays} 天`},

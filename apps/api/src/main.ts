@@ -2007,15 +2007,17 @@ export class ApiController {
       return team&&member&&member.teamId===team.id?[{team,member,row,checkedAt:day.checkedAt.toISOString()}]:[];
     }));
     const vacations=await this.dispatchVacations([...new Set(eligibleRows.map(({member})=>member.id))],sourceDate);
-    const dates=dispatchCheckDates(sourceDate),rollingStart=shiftDate(sourceDate,-6);
+    const dates=dispatchCheckDates(sourceDate),rollingStart=shiftDate(sourceDate,-6),today=shanghaiDate();
     const targets=includeMonth?monthlyDispatchTargets(store.goals,sourceDate):undefined;
     const visible=eligibleRows.map(({team,member,row,checkedAt})=>{
       const {history,rollingEligible,monthCount,...warning}=dispatchWarningWithSchedule({
         ...row,rollingEligible:row.rollingEligible??memberInPeriod(member,rollingStart,rollingStart),
       },dates,date=>vacations.some(item=>item.memberId===member.id&&item.startDate<=date&&item.endDate>=date));
       const monthTarget=targets?.get(member.id);
+      const joinedDate=Number.isFinite(Date.parse(member.joinedAt))?beijingMemberDate(member.joinedAt):null;
+      const tenure=joinedDate&&joinedDate<=today?newcomerStatus(member.joinedAt,today):null;
       return {...warning,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand??'ZHENYAN',
-        kinds:dispatchWarningsFor(warning),checkedAt,...(monthCount!=null&&monthTarget&&monthCount>=monthTarget
+        kinds:dispatchWarningsFor(warning),checkedAt,tenure,...(monthCount!=null&&monthTarget&&monthCount>=monthTarget
           ?{monthlyDispatchGoal:{actual:monthCount,target:monthTarget}}:{})};
     });
     const pending=visible.filter(row=>row.pending).length;

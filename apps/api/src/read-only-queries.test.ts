@@ -364,6 +364,7 @@ describe('dispatch warning reports and inbox',()=>{
   await api.refreshDispatchWarnings();
   const previouslyVisible=(await api.dispatchWarnings('manager') as any).rows;
   expect(previouslyVisible.map((row:any)=>row.memberId)).toEqual(expect.arrayContaining(['operator','two-days','edge-seven']));
+  expect(previouslyVisible.find((row:any)=>row.memberId==='edge-seven').tenure).toMatchObject({dayNumber:8,isNewcomer:true});
   const getMember=(id:string)=>state.store.members.find((member:any)=>member.id===id);
   Object.assign(getMember('operator'),{employmentStatus:'LEFT',active:false,leftAt:'2026-10-27T00:00:00+08:00'});
   Object.assign(getMember('two-days'),{employmentStatus:undefined,active:false});
@@ -388,6 +389,7 @@ describe('dispatch warning reports and inbox',()=>{
   const personal=await api.dispatchWarnings('operator') as any;
   expect(personal).toMatchObject({teams:[],pendingMembers:0,pendingTeams:0});
   expect(personal.rows.map((row:any)=>row.memberId)).toEqual(['operator']);
+  expect(personal.rows[0].tenure).toMatchObject({dayNumber:300,isNewcomer:false});
   expect(await api.dispatchWarnings('operator','team')).toEqual(personal);
   expect(await api.dispatchWarnings('operator','team-2')).toEqual({error:'OUTSIDE_SCOPE'});
   expect(await api.dispatchWarnings('operator','outside')).toEqual({error:'OUTSIDE_SCOPE'});

@@ -1,6 +1,7 @@
 import {createPointsPreview} from './points-preview';
 /** Development-only, in-memory fixtures. No server, CRM request or persistent business data. */
 import dayjs from 'dayjs';
+import {newcomerInfo} from '../newcomer';
 import './visual-skins.css';
 import type {Role,User,Team,Department,ManagerDashboard,Summary,Goal,DailyReport,Task,FollowUpCenter,LeaveRequest} from '../types';
 export const previewRoles:Role[]=['OPERATOR','MANAGER','SUPER_ADMIN','ZHENYAN_ADMIN','YEMEI_ADMIN'];
@@ -161,6 +162,7 @@ export function installDesktopPreview(){
         .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
           kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
           yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index,
+          tenure:newcomerInfo(index===0?dayjs(currentDate).subtract(11,'day').format('YYYY-MM-DD'):member.joinedAt,currentDate),
           ...(index===0?{monthlyDispatchGoal:{actual:46,target:45}}:{}),...(index===2?{onLeave:true}:{})})));
       payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
         rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
