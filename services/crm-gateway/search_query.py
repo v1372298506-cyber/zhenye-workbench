@@ -12,6 +12,8 @@ import os
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -570,13 +572,13 @@ class SearchQueries(DirectQueries):
             _logger.info(json.dumps({"event": "crm_gateway_analytics_compatibility", "requestId": query_request_id.get(),
                 "reason": "v23_capability_or_permission_missing", "operation": operation}))
             budget_seconds = max(0, deadline - time.monotonic())
-        if operation == 'dispatch_city':
+        if operation in {'dispatch_city', 'dispatch_city_coverage'}:
             deadline = time.monotonic() + (self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics_enabled:
                 self.analytics.available(deadline)
                 if ('dispatch_city' in self.analytics.supported_dimensions
                         and 'dispatched_customers' in self.analytics.supported_metrics):
-                    return self._analytics_dispatch_cities(scopes, deadline)
+                    return self._analytics_dispatch_cities(scopes, deadline, include_total=operation=='dispatch_city')
             return [{'error': {'status': 503, 'detail': 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE'}} for _ in scopes]
         if operation in {'sales_analysis','dispatch_project_counts'} and self.analytics_enabled:
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
@@ -857,7 +859,7 @@ class SearchQueries(DirectQueries):
             raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_EMPLOYEE_UNLINKED')
         return self._analytics_channel_filter(metrics, channels), len(channels), employees if self.analytics.employee_filters else ()
 
-    def _analytics_dispatch_cities(self, scopes, deadline):
+    def _analytics_dispatch_cities(self, scopes, deadline, *, include_total):
         from app import Metrics
         source = SearchSource(self, scopes, max(0, deadline-time.monotonic()), include_details=False)
         metrics = Metrics(source)
@@ -875,7 +877,7 @@ class SearchQueries(DirectQueries):
                 positions.append(index)
             except OpenPlatformError as error:
                 results[index] = {'error': {'status': error.status, 'detail': error.detail}}
-        for index, result in zip(positions, analytics_addons.dispatch_city_batches(self.analytics, plans, deadline)):
+        for index, result in zip(positions, analytics_addons.dispatch_city_batches(self.analytics, plans, deadline, include_total=include_total)):
             results[index] = result
         return results
 
@@ -932,9 +934,19 @@ class SearchQueries(DirectQueries):
         queries. Failed grouped reads never trigger a second full read.
         """
         read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline)) if addon else (lambda requests:self.analytics.facts(requests,deadline))
+        def read_plans(requests, reader):
+            if operation != 'comparison' or len(requests) <= 8:
+                return reader(requests)
+            # Large independent team batches can hit the provider deadline
+            # before the last team runs. The shared statistics admission still
+            # owns both slots, and each chunk keeps its own failures.
+            chunks = [requests[index:index+8] for index in range(0,len(requests),8)]
+            with ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-comparison') as pool:
+                pending = [pool.submit(copy_context().run,reader,chunk) for chunk in chunks]
+                return [result for batch in pending for result in batch.result()]
         groupable=(bool(plans) and all(set(body['metrics'])<=self.analytics.employee_group_metrics for body,_ in plans)) if addon else self.analytics.employee_groups
         if not groupable or operation == "dispatch_distribution":
-            return read(plans), 0
+            return read_plans(plans,read), 0
         by_plan = {}
         for index, planned, channels, _ in owners:
             by_plan.setdefault(planned, []).append((scopes[index], channels))
@@ -970,7 +982,7 @@ class SearchQueries(DirectQueries):
         # Native member rows and independent team totals share the same bounded
         # batch transport, never a sum and never an extra sequential round trip.
         mixed=native_plans + [plans[i] for i in remaining]
-        responses = read(mixed) if addon else self.analytics.mixed_facts(mixed, deadline)
+        responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(requests,deadline))
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
             for planned, person, _ in chunk:
                 values[planned] = response if "error" in response else response["employees"][person]
@@ -1172,8 +1184,8 @@ class SearchQueries(DirectQueries):
             raise OpenPlatformError(result['error']['status'], result['error']['detail'])
         return result['rows'][0]
 
-    def dispatch_city_batches(self, scopes):
-        return self._operation('dispatch_city', scopes)
+    def dispatch_city_batches(self, scopes, *, include_total=True):
+        return self._operation('dispatch_city' if include_total else 'dispatch_city_coverage', scopes)
 
     def dispatch_project_counts(self, start, end, brand, employee_ids):
         result=self.dispatch_project_count_batches([self.scope(start,end,brand,employee_ids)])[0]

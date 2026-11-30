@@ -476,7 +476,7 @@ export class CrmGatewayClient {
     const key=`dispatch-cities-batch:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
     try {
       return await this.cached(key,0,async()=>{
-        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities-batch`,{
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-cities-batch?include_total=false`,{
           method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(scopes.map(dispatchCityScope)),
           signal:AbortSignal.timeout(gatewayReadTimeout()),
         });

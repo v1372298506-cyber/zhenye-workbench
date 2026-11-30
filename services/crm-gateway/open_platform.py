@@ -385,8 +385,10 @@ class OpenPlatformClient:
             last_error = OpenPlatformError(status, detail)
             if status == 429:
                 metadata = {str(key).lower(): value for key, value in metadata.items()}
+                busy = statistics and metadata.get('x-ratelimit-dimension') == 'stats_admission'
                 try:
-                    busy = statistics and not any(metadata.get(key) for key in ('x-ratelimit-dimension', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset')) and json.loads(response_body).get('detail') == '统计查询繁忙（排队已满/等待超时）'
+                    if statistics and not busy and not any(metadata.get(key) for key in ('x-ratelimit-dimension', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset')):
+                        busy = json.loads(response_body).get('detail') == '统计查询繁忙（排队已满/等待超时）'
                 except (ValueError, AttributeError, UnicodeDecodeError):
                     busy = False
                 # Metadata only, not a CRM data cache. Do not block a request

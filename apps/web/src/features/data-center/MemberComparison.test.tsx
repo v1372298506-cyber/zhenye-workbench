@@ -81,6 +81,34 @@ it.each(['history','projects','cities'])('loads only the current member page for
  expect(detailCalls(section)).toHaveLength(2);
 });
 
+it('loads city and project rankings first without sending four detail calls into the gateway at once',async()=>{
+ const responses=new Map<string,()=>void>();
+ vi.mocked(api).mockImplementation(path=>{
+  const section=detailQuery(path).get('section');
+  if(!section)return Promise.resolve(fixture(path)) as any;
+  return new Promise(resolve=>responses.set(section,()=>resolve(fixture(path)))) as any;
+ });
+ await render();
+ await loadDetails();
+ expect([...responses.keys()]).toEqual(['cities','projects']);
+ expect(container.querySelector('tbody tr')?.textContent).toContain('1,000');
+ await act(async()=>responses.get('cities')!());
+ expect([...responses.keys()]).toEqual(['cities','projects','deal-breakdown']);
+ await act(async()=>responses.get('projects')!());
+ expect([...responses.keys()]).toEqual(['cities','projects','deal-breakdown','history']);
+});
+
+it('keeps the previous rows visible when refreshing the same date range fails',async()=>{
+ await render();
+ await loadDetails();
+ vi.mocked(api).mockRejectedValueOnce(new Error('offline'));
+ await click('刷新对比');
+ expect(container.querySelector('tbody tr')?.textContent).toContain('1,000');
+ await loadDetails();
+ expect(container.textContent).toContain('表格仍显示上次读取的结果');
+ expect(container.querySelector('tbody tr')?.textContent).toContain('1,000');
+});
+
 it('filters departments locally and requests details only for the current members',async()=>{
  await render();
  const select=container.querySelector('select[aria-label="对比部门"]') as HTMLSelectElement;

@@ -3,6 +3,44 @@ import {api} from '../../api';
 
 export const comparisonPageSize = 10;
 
+// The gateway reserves two lanes for these detail reads. Work in that order
+// and discard queued requests when the user changes scope or leaves the tab.
+export function createComparisonDetailQueue() {
+  const waiting: Array<() => void> = [];
+  let running = 0;
+  return function enqueue<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve,reject) => {
+      const cancel = () => {
+        const index = waiting.indexOf(start);
+        if (index >= 0) waiting.splice(index,1);
+        reject(signal.reason);
+      };
+      const start = () => {
+        signal.removeEventListener('abort',cancel);
+        if (signal.aborted) {
+          reject(signal.reason);
+          waiting.shift()?.();
+          return;
+        }
+        running++;
+        void Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return read();
+        }).then(resolve,reject).finally(() => {
+          running--;
+          waiting.shift()?.();
+        });
+      };
+      if (signal.aborted) reject(signal.reason);
+      else if (running < 2) start();
+      else {
+        waiting.push(start);
+        signal.addEventListener('abort',cancel,{once:true});
+      }
+    });
+  };
+}
+
 type ComparisonCache<T> = RefObject<{scope:string; values:Record<string,T>} | undefined>;
 export const useComparisonCache = <T,>(): ComparisonCache<T> => useRef(undefined);
 
@@ -14,6 +52,7 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
   refresh: number,
   groupBy: 'member' | 'team',
   isValid: (value:T) => boolean,
+  enqueue: ReturnType<typeof createComparisonDetailQueue>,
   shared?: ComparisonCache<T>,
 ) {
   const scope = JSON.stringify([section,query,refresh,groupBy]);
@@ -42,7 +81,8 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
         for (let offset = 0; offset < missing.length; offset += comparisonPageSize) {
           const batch = missing.slice(offset,offset + comparisonPageSize);
           params.set(groupBy === 'team' ? 'teamIds' : 'memberIds',batch.join(','));
-          const data = await api<{values:T[]}>(`/metrics/member-comparison?${params}`,{signal:controller.signal});
+          const path = `/metrics/member-comparison?${params}`;
+          const data = await enqueue(() => api<{values:T[]}>(path,{signal:controller.signal}),controller.signal);
           if (controller.signal.aborted) return;
           if (!Array.isArray(data.values) || data.values.length !== batch.length
             || data.values.some(value => !value || !isValid(value))) throw Error('invalid comparison details');
@@ -63,7 +103,7 @@ export function useComparisonDetails<T extends {memberId?:string;teamId?:string}
       window.clearTimeout(timer);
       controller.abort();
     };
-  },[active,cache,section,scope,query,ids,request,groupBy,isValid]);
+  },[active,cache,section,scope,query,ids,request,groupBy,isValid,enqueue]);
 
   return {
     values:cache.current?.scope === scope ? cache.current.values : undefined,

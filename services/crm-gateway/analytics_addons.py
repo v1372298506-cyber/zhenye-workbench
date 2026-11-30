@@ -208,7 +208,7 @@ def projects(analytics, body, count, deadline, counts_only=False):
         tokens.add(token);body={**requested,'page_token':token}
 
 
-def dispatch_city_batches(analytics, plans, deadline):
+def dispatch_city_batches(analytics, plans, deadline, *, include_total=True):
     def parse(response, body, count, batch=False):
         meta = response.get("meta")
         if batch and meta is None and body["filters"].get("employee_ids"):
@@ -246,9 +246,12 @@ def dispatch_city_batches(analytics, plans, deadline):
                            "dispatch_customers": scalar(metrics.get("dispatched_customers"))})
         return {"cities": cities}
 
-    queries = []
-    for total, channel_count in plans:
-        queries.extend([({**total, "dimensions": ["dispatch_city"]}, channel_count), (total, channel_count)])
+    queries = [({**total, "dimensions": ["dispatch_city"]}, channel_count) for total, channel_count in plans]
+    if not include_total:
+        return [result if "error" in result else {
+            "rows": [{**result, "total_dispatch_customers": None}],
+        } for result in analytics._plans(queries, deadline, parse)]
+    queries = [query for pair in zip(queries, plans) for query in pair]
     results = analytics._plans(queries, deadline, parse)
     # City rows can succeed when the independent C03 result cannot be confirmed.
     return [cities if "error" in cities else {

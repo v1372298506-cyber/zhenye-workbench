@@ -4,7 +4,7 @@ import {Alert,Button,Modal,Select} from 'antd';
 import dayjs from 'dayjs';
 import {api} from '../../api';
 import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
-import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
+import {comparisonPageSize as pageSize,createComparisonDetailQueue,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
 import {DispatchCityTable,dispatchCityTopFiveTitle,displayCityShare,topDispatchCities,type DispatchCityReport} from './WeeklyDispatchCities';
 import {periodDispatchCustomerValue} from './weekly-metrics';
 import './member-comparison.css';
@@ -84,7 +84,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const entityName = byTeam ? '团队' : '成员';
   const baseQuery = new URLSearchParams({brand,startDate,endDate}).toString();
   const scope = byTeam ? `${baseQuery}&groupBy=team` : baseQuery;
-  const [loaded,setLoaded] = useState<{scope:string; data:ComparisonData}>();
+  const [loaded,setLoaded] = useState<{scope:string; revision:number; data:ComparisonData}>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [revision,setRevision] = useState(0);
@@ -96,6 +96,9 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const [sort,setSort] = useState({key:'firstDispatchCustomers',descending:true});
   const [cityDetails,setCityDetails] = useState<{scope:string; memberId:string}>();
   const current = loaded?.scope === scope ? loaded.data : undefined;
+  const settled = loaded?.scope === scope && loaded.revision === revision;
+  const detailRevision = loaded?.scope === scope ? loaded.revision : revision;
+  const enqueue = useMemo(createComparisonDetailQueue,[]);
   const rows = current?.rows ?? emptyRows;
   const teams = current?.teams ?? emptyTeams;
 
@@ -109,7 +112,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
 
   useEffect(() => {
     if (!active) return;
-    if (current) {
+    if (settled) {
       setBusy(false);
       return;
     }
@@ -123,9 +126,13 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
         if (!Array.isArray(data.rows) || !Array.isArray(data.teams) || new Set(data.rows.map(row => row.id)).size !== data.rows.length) {
           throw Error('invalid comparison response');
         }
-        setLoaded({scope,data});
+        if (current && data.rows.length && data.rows.every(row => row.syncStatus === 'STALE')) {
+          setError('本次刷新暂未取得经营数据，表格仍显示上次读取的结果。');
+          return;
+        }
+        setLoaded({scope,revision,data});
       } catch {
-        if (!controller.signal.aborted) setError(`${entityName}数据暂时无法读取，请重试。`);
+        if (!controller.signal.aborted) setError(current ? '本次刷新失败，表格仍显示上次读取的结果。' : `${entityName}数据暂时无法读取，请重试。`);
       } finally {
         if (!controller.signal.aborted) setBusy(false);
       }
@@ -134,7 +141,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active,scope,revision,current,entityName]);
+  }, [active,scope,revision,current,settled,entityName]);
 
   const teamById = useMemo(() => new Map(teams.map(item => [item.id,item])), [teams]);
   const departments = [...new Map(teams.map(item => [item.departmentId ?? 'unassigned',item.departmentName])).entries()];
@@ -160,8 +167,8 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const allIds = sortByDetail ? rowIds(filtered) : '';
   const historyCache=useComparisonCache<History>();
   const breakdownCache=useComparisonCache<DealBreakdown>();
-  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,revision,groupBy,validHistory,historyCache);
-  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,revision,groupBy,validDealBreakdown,breakdownCache);
+  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,detailRevision,groupBy,validHistory,enqueue,historyCache);
+  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,detailRevision,groupBy,validDealBreakdown,enqueue,breakdownCache);
   const sortDetails = sortHistory ? allHistory : allBreakdown;
   const detailsReady = !sortByDetail || filtered.every(row => Object.hasOwn(sortDetails.values ?? {},row.id));
   const sorted = sortByDetail && detailsReady ? compareMemberRows(filtered.map(row => {
@@ -172,11 +179,11 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   }),sort.key,sort.descending) : preliminary;
   const visible = sorted.slice(offset,offset + pageSize);
   const ids = detailsReady ? rowIds(visible) : defaultPageIds;
-  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory,historyCache);
-  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown,breakdownCache);
-  const projects = useComparisonDetails('projects',scope,ids,active,revision,groupBy,validProjects);
-  const cities = useComparisonDetails('cities',scope,ids,active,revision,groupBy,validCities);
-  const incompleteRows = filtered.filter(row => row.syncStatus === 'STALE' && row.warning).length;
+  const cities = useComparisonDetails('cities',scope,ids,active,detailRevision,groupBy,validCities,enqueue);
+  const projects = useComparisonDetails('projects',scope,ids,active,detailRevision,groupBy,validProjects,enqueue);
+  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,detailRevision,groupBy,validDealBreakdown,enqueue,breakdownCache);
+  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,detailRevision,groupBy,validHistory,enqueue,historyCache);
+  const incompleteRows = filtered.filter(row => row.warning).length;
   const historyRead = sortHistory ? allHistory : history;
   const breakdownRead = sortBreakdown ? allBreakdown : breakdown;
   const historyValues = historyRead.values;
@@ -206,7 +213,6 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     setPage(1);
   };
   const refresh = () => {
-    setLoaded(undefined);
     setRevision(value => value + 1);
   };
   const cutoff = dayjs(`${endDate.slice(0,7)}-01`).subtract(1,'day').format('YYYY/MM/DD');

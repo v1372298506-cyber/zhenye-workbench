@@ -1388,7 +1388,7 @@ export class ApiController {
     return targets.map(target=>{
       const raw=byTarget.get(target);
       if(raw){
-        try{return {...target,cityReport:dispatchCityCoverage(raw,!!target.partial),status:'LOADED' as const};}
+        try{return {...target,cityReport:dispatchCityCoverage(raw,!!target.partial,false),status:'LOADED' as const};}
         catch{/* A malformed city result affects only this row. */}
       }
       return {...target,cityReport:null,status:target.scope.crmEmployeeIds?.length?'UNAVAILABLE' as const:'UNBOUND' as const};
@@ -1476,7 +1476,7 @@ export class ApiController {
     const rows = targets.map(({team,members,scope}) => {
       const summary = summaryByTeam.get(team.id);
       const unboundOperators = members.filter(member => member.role === 'OPERATOR' && !member.crmEmployeeId).length;
-      const warning = !scope.crmEmployeeIds.length ? '团队暂无已绑定的 CRM 员工 ID' : summary?.warning;
+      const warning = !scope.crmEmployeeIds.length ? '团队暂无已绑定的 CRM 员工 ID' : summary?.warning ?? summary?.funnelWarning;
       return {
         id:team.id,teamId:team.id,name:team.name,memberCount:members.length,syncStatus:summary?.syncStatus ?? 'STALE',warning,
         ...(unboundOperators && !warning ? {coverageNote:`${unboundOperators} 名组员待绑定 CRM`} : {}),
@@ -1553,7 +1553,7 @@ export class ApiController {
     for(const report of store.dailyReports)if(report.date>=startDate&&report.date<=endDate)messages.set(report.userId,(messages.get(report.userId)??0)+report.privateMessages);
     return {section,startDate,endDate,teams:this.comparisonTeamDirectory(teams),rows:members.map(member=>{
       const summary=byId.get(member.id),team=teams.find(team=>team.id===member.teamId);
-      return {id:member.id,name:member.name,username:member.username,role:member.role,teamId:team!.id,joinedAt:beijingMemberDate(member.joinedAt),syncStatus:summary?.syncStatus??'STALE',warning:!member.crmEmployeeId?'待绑定 CRM 员工 ID':summary?.warning,...comparisonMetrics(summary,messages.get(member.id)??0)};
+      return {id:member.id,name:member.name,username:member.username,role:member.role,teamId:team!.id,joinedAt:beijingMemberDate(member.joinedAt),syncStatus:summary?.syncStatus??'STALE',warning:!member.crmEmployeeId?'待绑定 CRM 员工 ID':summary?.warning??summary?.funnelWarning,...comparisonMetrics(summary,messages.get(member.id)??0)};
     }),updatedAt:new Date().toISOString()};
   }
   @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string) {

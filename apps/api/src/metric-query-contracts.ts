@@ -5,7 +5,8 @@ const core=['total_customers','valid_leads','dispatch_customers','gmv'];
 const summary=(value:unknown)=>record(value)&&fields(value.values,core);
 const array=(value:unknown,predicate:(value:any)=>boolean)=>Array.isArray(value)&&value.every(predicate);
 const projects=(value:unknown)=>array(value,row=>record(row)&&typeof row.name==='string'&&fields(row,['dispatchCustomers','share'])&&row.share<=100);
-const cityCoverage=(body:any)=>body.syncStatus==='SUCCESS'&&fields(body,['totalDispatchCustomers','coverageCount'])
+const cityCoverage=(body:any,coverageOnly=false)=>body.syncStatus==='SUCCESS'&&fields(body,['coverageCount'])
+  &&(coverageOnly&&body.totalDispatchCustomers===null||fields(body,['totalDispatchCustomers']))
   &&array(body.cities,row=>record(row)&&typeof row.cityName==='string'&&fields(row,['dispatchCustomers'])
     &&(body.coverageCount===0?row.share===null:fields(row,['share'])&&row.share<=100));
 const history=(value:unknown)=>record(value)&&'dispatchCustomerValue' in value&&(value.dispatchCustomerValue===null||fields(value,['dispatchCustomerValue']));
@@ -22,7 +23,7 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary)&&!body.summary.funnelWarning:Array.isArray(body.rows)),
  '/metrics/member-comparison':body=>record(body)&&(body.section==='history'?array(body.values,history)
    :body.section==='cities'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'
-     &&(row.status==='LOADED'?record(row.cityReport)&&cityCoverage(row.cityReport):row.status==='UNBOUND'&&row.cityReport===null))
+     &&(row.status==='LOADED'?record(row.cityReport)&&cityCoverage(row.cityReport,true):row.status==='UNBOUND'&&row.cityReport===null))
    :body.section==='deal-breakdown'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'
      &&fields(row,['sameMonthFiledGmv','otherMonthFiledGmv']))
    :body.section==='projects'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'&&(row.status==='SUCCESS'?projects(row.projects):['UNBOUND','UNAVAILABLE'].includes(row.status)&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),

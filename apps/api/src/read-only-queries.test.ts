@@ -569,7 +569,10 @@ describe('member comparison batches and organization access',()=>{
  });
  it('batches city coverage only for member and team rows the actor may see',async()=>{
   const api=setup();
-  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({cities:[],total_dispatch_customers:0})));
+  const read=vi.fn(async(scopes:any[])=>scopes.map(()=>({
+    cities:[{city_code:'110000',city_name:'北京市',unresolved:false,dispatch_customers:2}],
+    total_dispatch_customers:null,
+  })));
   (api as any).crm.dispatchCitiesBatch=read;
   const city=(actor:string,group:string,ids:string)=>api.memberComparison(
     actor,'ALL','2026-10-20','2026-10-26','cities',group==='member'?ids:'',group,group==='team'?ids:'');
@@ -578,8 +581,8 @@ describe('member comparison batches and organization access',()=>{
   expect(await city('brand-admin','team','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
   expect(read).not.toHaveBeenCalled();
   expect(await city('head','team','team,team-2')).toMatchObject({values:[
-    {teamId:'team',status:'LOADED',cityReport:{syncStatus:'PARTIAL'}},
-    {teamId:'team-2',status:'LOADED',cityReport:{syncStatus:'SUCCESS'}},
+    {teamId:'team',status:'LOADED',cityReport:{syncStatus:'PARTIAL',cities:[{share:null}]}},
+    {teamId:'team-2',status:'LOADED',cityReport:{syncStatus:'SUCCESS',totalDispatchCustomers:null,cities:[{share:100}]}},
   ]});
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls[0][0].map(scope=>scope.crmEmployeeIds)).toEqual([['123'],['222']]);

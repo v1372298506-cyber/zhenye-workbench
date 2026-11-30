@@ -916,7 +916,7 @@ def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Heade
 
 
 @app.post('/v1/dispatch-cities-batch')
-def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[str] = Header(default=None)):
+def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[str] = Header(default=None), include_total: bool = True):
     authorize(authorization)
     if not 1 <= len(items) <= 10 or any(not item.crm_employee_ids for item in items):
         raise HTTPException(400, 'invalid batch scope')
@@ -926,7 +926,7 @@ def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[st
             raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
         scopes = [reader.scope(*query_range(item.model_dump(exclude_none=True)), item.brand, item.crm_employee_ids)
                   for item in items]
-        return {'results': reader.dispatch_city_batches(scopes)}
+        return {'results': reader.dispatch_city_batches(scopes, include_total=include_total)}
     except Exception as error:
         raise to_http(error)
 
