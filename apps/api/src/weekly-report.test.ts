@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,prorateReportGoals,reliableSummaryValue,weeklyCrmScope,weeklyProjectCategory,weeklyRate} from './weekly-report';
+import {acquisitionDirectionCycles,acquisitionDirections,consistentAverageOrderValue,groupDeepDiveDispatchProjects,groupWeeklyDispatchProjects,prorateReportGoals,reliableSummaryValue,weeklyCrmScope,weeklyProjectCategory,weeklyRate} from './weekly-report';
 
 it('calculates weekly customer price from matching deep-dive GMV and order count',()=>{
   expect(consistentAverageOrderValue(120000,3)).toBe(40000);
@@ -42,7 +42,7 @@ it('reduces CRM project rows to ranked acquisition directions',()=>{
   expect(result[2].details.map(item=>item.name)).toEqual(['眼部整形','鼻部整形']);
 });
 
-it('retains actual child projects and calculates their share within the clicked parent',()=>{
+it('uses all dispatch customers as the denominator for expanded project shares',()=>{
   const result=acquisitionDirections([
     {name:'鼻综合',dispatch_customers:6},{name:'耳软骨隆鼻',dispatch_customers:2},
     {name:'玻尿酸',dispatch_customers:3},{name:'肉毒素',dispatch_customers:1},
@@ -50,11 +50,25 @@ it('retains actual child projects and calculates their share within the clicked 
   ]);
   expect(result.find(group=>group.name==='其他')?.details[0]).toMatchObject({
     name:'鼻部整形',dispatchCustomers:8,share:40,
-    children:[{name:'鼻综合',dispatchCustomers:6,share:75},{name:'耳软骨隆鼻',dispatchCustomers:2,share:25}],
+    children:[{name:'鼻综合',dispatchCustomers:6,share:30},{name:'耳软骨隆鼻',dispatchCustomers:2,share:10}],
   });
   const injection=result.find(group=>group.name==='微整注射')?.details ?? [];
-  expect(injection.find(item=>item.name==='微整注射')?.children).toMatchObject([{name:'玻尿酸',share:75},{name:'肉毒素',share:25}]);
+  expect(injection.find(item=>item.name==='微整注射')?.children).toMatchObject([{name:'玻尿酸',share:15},{name:'肉毒素',share:5}]);
   expect(injection.find(item=>item.name==='再生/胶原')?.children).toBeUndefined();
+});
+
+it('weights parent cycles by valid orders and keeps other parent results when a project is unknown',()=>{
+  const result=acquisitionDirectionCycles([
+    {name:'鼻综合',days:2,samples:3},{name:'耳软骨隆鼻',days:6,samples:1},
+    {name:'双眼皮修复',days:0,samples:2},{name:'眼袋',days:null,samples:null},
+    {name:'再生',days:null,samples:0},{name:'玻尿酸',days:0,samples:2},
+  ]);
+  expect(result.find(group=>group.name==='其他')).toMatchObject({days:null,samples:null,details:[
+    {name:'鼻部整形',days:3,samples:4},{name:'眼部整形',days:null,samples:null},
+  ]});
+  expect(result.find(group=>group.name==='微整注射')).toMatchObject({days:0,samples:2,details:[
+    {name:'再生/胶原',days:null,samples:0},{name:'微整注射',days:0,samples:2},
+  ]});
 });
 
 describe('prorateReportGoals',()=>{

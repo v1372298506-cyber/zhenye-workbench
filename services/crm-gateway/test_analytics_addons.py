@@ -134,6 +134,12 @@ class AddonsTest(unittest.TestCase):
             result=dispatch_counts_batch(reader.analytics,[(body,1)],time.monotonic()+10,cycle_only=True)
             self.assertEqual(result[0]['rows'][0],{'cycle_days':3,'cycle_samples':4,'metric_source':'OPEN_PLATFORM_QUERY'})
             self.assertEqual(send.call_args.args[1]['metrics'],CYCLE)
+            with_projects=dispatch_counts_batch(reader.analytics,[(body,1)],time.monotonic()+10,
+                                              cycle_only=True,include_cycle_projects=True)
+            self.assertEqual(with_projects[0]['rows'][0]['cycle_projects'],[
+                {'name':'20','cycle_days':2,'cycle_samples':3},
+                {'name':'21','cycle_days':6,'cycle_samples':1},
+            ])
         self.assertEqual(dispatch_cycle_summary([]),{'cycle_days':None,'cycle_samples':0})
         self.assertEqual(dispatch_cycle_summary([{'cycle_days':None,'cycle_samples':2}]),{'cycle_days':None,'cycle_samples':None})
     def test_project_cycle_uses_linked_order_basis_and_reconciliation(self):

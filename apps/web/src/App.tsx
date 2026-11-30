@@ -2077,7 +2077,7 @@ export default function App() {
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} directions={directions} onOpenDirection={openDirection}/>} />
-            <Route path="/workspace/goals/acquisition" element={data.user.role==='MANAGER'||data.user.role==='OPERATOR'?<AcquisitionDirectionPage user={data.user}/>:<Navigate to="/" replace/>}/>
+            <Route path="/workspace/goals/acquisition" element={['MANAGER','OPERATOR','SUPER_ADMIN'].includes(data.user.role)?<AcquisitionDirectionPage key={data.user.id} user={data.user}/>:<Navigate to="/" replace/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />

@@ -7,6 +7,7 @@ import {crmPriority} from './crm-priority';
 const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
+ state.store.departments=[];
  Object.assign(state.store,{members:[{id:'admin',role:'SUPER_ADMIN',active:true},{id:'manager',role:'MANAGER',active:true,teamId:'team',joinedAt:'2026-01-01T00:00:00+08:00'},{id:'operator',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'team',crmEmployeeId:'123',joinedAt:'2026-01-01T00:00:00+08:00',joinedAtSource:'CRM'}],teams:[{id:'team',brand:'ZHENYAN',name:'Team'}],dailyReports:[{id:'report',userId:'operator',date:'2026-10-26',privateMessages:20,updatedAt:'2026-10-27T08:00:00+08:00',accountDetails:[{account:'fixture',platform:'抖音',status:'NORMAL'}]}],dailyGoals:[],goals:[],tasks:[],learningModules:[],learningProgress:[]});
  const followUp={id:'follow',teamId:'team',memberId:'operator',dimension:'ACCOUNT_COUNT',baselineValue:0,targetValue:1,status:'YELLOW',submissionStatus:'PENDING',dueAt:new Date('2026-10-25T18:00:00+08:00')};
  Object.assign(state.store,{operatingAccounts:vi.fn(async()=>[{id:'account',userId:'operator',platform:'抖音',status:'NORMAL'}]),saveOperatingAccounts:vi.fn(),memberVacations:vi.fn(async()=>[]),managementAlertRules:vi.fn(async()=>[{dimension:'ACCOUNT_COUNT',scopeType:'TEAM',scopeId:'team',benchmarkType:'FIXED',fixedValue:2,yellowRatio:.9,redRatio:.4,minimumSample:0,enabled:true,version:1}]),managementFollowUps:vi.fn(async()=>structuredClone([followUp])),managementAlertStates:vi.fn(async()=>[]),updateManagementFollowUp:vi.fn(async()=>({})),upsertManagementAlertState:vi.fn(async(value:any)=>value),upsertManagementAlertEvent:vi.fn(async()=>({})),effectivenessHistory:vi.fn(async()=>[]),upsertEffectivenessSnapshots:vi.fn(async()=>({})),save:vi.fn(async()=>({}))});
@@ -82,6 +83,26 @@ describe('production GET write separation',()=>{
 });
 
 describe('acquisition direction city coverage', () => {
+  it('allows global brand aggregates and the department head’s own teams only',async()=>{
+    state.store.teams[0].departmentId='dept';
+    state.store.teams.push({id:'team-2',brand:'ZHENYAN',departmentId:'dept'},{id:'outside',brand:'YEMEI',departmentId:'outside-dept'});
+    state.store.departments=[{id:'dept',brand:'ZHENYAN',headMemberId:'manager'}];
+    state.store.members.push({...state.store.members[2],id:'teammate',teamId:'team-2',crmEmployeeId:'222'});
+    const api=controller();
+    const read=vi.fn().mockResolvedValue([{name:'隆鼻',days:3,samples:2}]);
+    Object.assign((api as any).crm,{dispatchProjectCycles:read});
+    const period='2026-10';
+    expect(await api.acquisitionDirection('operator',period,undefined,'BRAND','dispatch-cycle','ALL')).toEqual({error:'FORBIDDEN'});
+    expect(await api.acquisitionDirection('manager',period,undefined,'DEPARTMENT','dispatch-cycle',undefined,'outside')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await api.acquisitionDirection('admin',period,undefined,'BRAND','dispatch-cycle','YEMEI')).toMatchObject({
+      syncStatus:'SUCCESS',directions:[{name:'其他',days:3,samples:2,details:[{name:'鼻部整形',days:3,samples:2}]}],
+    });
+    expect(read).toHaveBeenLastCalledWith({brand:'YEMEI',crmEmployeeIds:[],bindingRequired:false,startDate:'2026-10-01',endDate:'2026-10-26'});
+    await api.acquisitionDirection('manager',period,undefined,'DEPARTMENT','dispatch-cycle',undefined,'team-2');
+    expect(read).toHaveBeenLastCalledWith({brand:'ZHENYAN',crmEmployeeIds:['222'],bindingRequired:true,startDate:'2026-10-01',endDate:'2026-10-26'});
+    await api.acquisitionDirection('manager',period,undefined,'DEPARTMENT','dispatch-cycle');
+    expect(read).toHaveBeenLastCalledWith(expect.objectContaining({brand:'ZHENYAN',crmEmployeeIds:['123','222']}));
+  });
   it('queries cities and projects for the same team or personal CRM scope', async () => {
     state.store.teams[0].brand = 'YEMEI';
     Object.assign(state.store.members[1], {crmEmployeeId:'234', employmentStatus:'IN_SERVICE'});

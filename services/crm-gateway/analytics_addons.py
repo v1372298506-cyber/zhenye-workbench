@@ -121,9 +121,11 @@ def dispatch_cycle_summary(rows):
     return {'cycle_days':round(weighted / samples, 2) if samples else None, 'cycle_samples':samples}
 
 
-def dispatch_counts_batch(analytics, plans, deadline, *, cycle_only=False):
+def dispatch_counts_batch(analytics, plans, deadline, *, cycle_only=False, include_cycle_projects=False):
     def result(rows):
         values = dispatch_cycle_summary(rows) if cycle_only else {'dispatch_projects':rows}
+        if cycle_only and include_cycle_projects:
+            values['cycle_projects'] = [{key:row[key] for key in ('name','cycle_days','cycle_samples')} for row in rows]
         return {'rows':[{**values,'metric_source':'OPEN_PLATFORM_QUERY'}]}
 
     def read_all(body, count):

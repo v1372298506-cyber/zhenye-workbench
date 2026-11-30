@@ -127,7 +127,7 @@ export function acquisitionDirections(projects:DispatchProject[]):AcquisitionDir
     const details = parents.map(parent=>{
       const children = parent.children?.filter(child=>child.dispatchCustomers>0).map(child=>({
         id:child.id, name:child.name, dispatchCustomers:child.dispatchCustomers,
-        share:weeklyRate(child.dispatchCustomers,parent.dispatchCustomers),
+        share:weeklyRate(child.dispatchCustomers,total),
       }));
       return {name:parent.name,dispatchCustomers:parent.dispatchCustomers,share:weeklyRate(parent.dispatchCustomers,total),
         ...(children?.length?{children}:{})};
@@ -136,4 +136,28 @@ export function acquisitionDirections(projects:DispatchProject[]):AcquisitionDir
   };
   const major=grouped.filter(row=>row.name==='三大项'),injection=grouped.filter(row=>row.name==='微整注射'),other=grouped.filter(row=>row.name!=='三大项'&&row.name!=='微整注射');
   return [direction('三大项',major),direction('微整注射',injection),direction('其他',other)].sort((a,b)=>b.dispatchCustomers-a.dispatchCustomers||a.name.localeCompare(b.name,'zh-CN'));
+}
+
+/** Use the same project taxonomy as the count-only acquisition report. */
+export function acquisitionDirectionCycles(projects:{name:string;days:number|null;samples:number|null}[]) {
+  const buckets=new Map<AcquisitionDirection['name'],Map<string,typeof projects>>();
+  const summarize=(rows:typeof projects)=>{
+    if(rows.some(row=>row.samples===null||row.samples>0&&row.days===null))return {days:null,samples:null};
+    const samples=rows.reduce((sum,row)=>sum+(row.samples??0),0);
+    const weighted=rows.reduce((sum,row)=>sum+(row.days??0)*(row.samples??0),0);
+    return {days:samples?Math.round(weighted/samples*100)/100:null,samples};
+  };
+  for(const project of projects){
+    const category=weeklyProjectCategory(project.name),parent=parentFor(category);
+    const direction=parent==='三大项'||parent==='微整注射'?parent:'其他';
+    const items=buckets.get(direction)??new Map<string,typeof projects>();
+    const rows=items.get(category)??[];
+    rows.push(project);
+    items.set(category,rows);
+    buckets.set(direction,items);
+  }
+  return Array.from(buckets,([name,items])=>({
+    name,...summarize(Array.from(items.values()).flat()),
+    details:Array.from(items,([name,rows])=>({name,...summarize(rows)})),
+  }));
 }

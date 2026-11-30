@@ -932,7 +932,7 @@ def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[st
 
 
 @app.post('/v1/dispatch-project-counts-batch')
-def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Optional[str]=Header(default=None), cycle_only: bool=False):
+def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Optional[str]=Header(default=None), cycle_only: bool=False, include_cycle_projects: bool=False):
     authorize(authorization)
     if not 1 <= len(items) <= 10:
         raise HTTPException(400, "invalid batch size")
@@ -946,7 +946,8 @@ def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Opt
             if not item.crm_employee_ids and not cycle_only:
                 raise OpenPlatformError(400,'OPEN_PLATFORM_QUERY_INVALID_SCOPE')
             scopes.append(reader.scope(start,end,item.brand,item.crm_employee_ids))
-        return {'results':reader.dispatch_project_count_batches(scopes,cycle_only=cycle_only)}
+        return {'results':reader.dispatch_project_count_batches(scopes,cycle_only=cycle_only,
+                                                               include_cycle_projects=cycle_only and include_cycle_projects)}
     except Exception as error:
         raise to_http(error)
 

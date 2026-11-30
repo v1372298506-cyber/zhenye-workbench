@@ -110,6 +110,10 @@ export function installDesktopPreview(){
       }
     }
     else if(path==='/departments')payload=departments.filter(item=>role==='SUPER_ADMIN'||allowedTeams.some(team=>team.departmentId===item.id)||item.brand===role.replace('_ADMIN',''));
+    else if(path==='/departments/managed-teams')payload=teams.flatMap(team=>{
+      const department=managedDepartments.find(item=>item.id===team.departmentId&&item.brand===team.brand);
+      return department?[{id:team.id,name:team.name,departmentName:department.name}]:[];
+    });
     else if(role==='SUPER_ADMIN'&&((method==='POST'&&path==='/admin/departments')||(method==='PATCH'&&path.startsWith('/admin/departments/')))){
       const existing=departments.find(item=>item.id===path.split('/')[3]);
       const department:Department={id:existing?.id??crypto.randomUUID(),brand:existing?.brand??submitted.brand,name:submitted.name,headMemberId:submitted.headMemberId??null};
@@ -253,12 +257,19 @@ export function installDesktopPreview(){
     }
     else if(path==='/metrics/data-center')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),teamId:q.get('teamId'),userId:q.get('userId'),summary:{...summary(),values:{...values(),total_customers:150,valid_leads:140,dispatch_customers:116,first_dispatch_customers:91,dispatch_rate:60.67,deal_customers:9,gmv:145000}},rows:allowedMembers.map((member,i)=>({id:member.id,name:member.name,kind:'MEMBER',memberCount:1,syncStatus:'SUCCESS',syncedAt:now,...values(.065+i*.007),valid_rate:88.46,dispatch_rate:48.08}))};
     else if(path==='/metrics/weekly-report')payload={brand:q.get('brand')??'ZHENYAN',startDate:q.get('startDate'),endDate:q.get('endDate'),month,teamId,syncStatus:'SUCCESS',syncedAt:now,goals:{gmv:950000,firstDispatchCustomers:1200},monthData:{gmv:596400,firstDispatchCustomers:828,syncStatus:'SUCCESS'},week:{memberCount:12,joined:1,left:0,netGrowth:1,privateMessages:6100,contentCount:120,workloadPerMember:518,totalCustomers:150,validLeads:140,validRate:93.33,customersPerMember:12.5,validPerMember:11.67,dispatchCustomers:116,dispatchPerMember:9.67,firstDispatchCustomers:91,dispatchRate:60.67,gmv:145000,dealCustomers:9},coreOutcomes:{dispatchDealRate:7.14,averageOrderValue:16111}};
+    else if(path==='/metrics/acquisition-direction'&&q.get('section')==='dispatch-cycle'){
+      payload={section:'dispatch-cycle',syncStatus:'SUCCESS',directions:[
+        {name:'三大项',days:7,samples:2,details:[{name:'面部轮廓整形',days:7,samples:2}]},
+        {name:'微整注射',days:8,samples:5,details:[{name:'微整注射',days:6,samples:3},{name:'再生/胶原',days:11,samples:2}]},
+        {name:'其他',days:0,samples:2,details:[{name:'眼部整形',days:0,samples:2}]},
+      ]};
+    }
     else if(path==='/metrics/acquisition-direction'&&q.get('section')!=='dispatch-city'){
       const groups=[
         {name:'三大项',details:[{name:'面部轮廓整形',dispatchCustomers:28},{name:'吸脂整形',dispatchCustomers:16}]},
         {name:'微整注射',details:[{name:'微整注射',dispatchCustomers:23,children:[
-          {id:'hyaluronic',name:'玻尿酸',dispatchCustomers:18,share:78.26},
-          {id:'botulinum',name:'肉毒素',dispatchCustomers:5,share:21.74},
+          {id:'hyaluronic',name:'玻尿酸',dispatchCustomers:18,share:18},
+          {id:'botulinum',name:'肉毒素',dispatchCustomers:5,share:5},
         ]},{name:'再生/胶原',dispatchCustomers:13}]},
         {name:'其他',details:[{name:'眼部整形',dispatchCustomers:20}]},
       ];
@@ -298,7 +309,7 @@ export function installDesktopPreview(){
     }
     else if((path==='/metrics/sales-board'||path==='/metrics/acquisition-direction')&&q.get('section')==='dispatch-city'){
       const acquisition=path==='/metrics/acquisition-direction';
-      const personal=acquisition?q.get('scope')!=='TEAM':q.has('userId');
+      const personal=acquisition?!q.has('scope'):q.has('userId');
       const counts=personal?[8,4,3,2,1,1,1]:[46,38,11,8,5,4,3];
       const coverageCount=counts.reduce((sum,count)=>sum+count,0);
       payload={section:'dispatch-city',asOf:acquisition?yesterday:undefined,syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,

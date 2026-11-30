@@ -26,7 +26,7 @@ it('does not retry source failure or turn a warning into zero projects',async()=
 it('wires direction to count-only reads and project outcomes to explicit opt-in',()=>{
   const code=readFileSync('src/main.ts','utf8');
   const direction=code.split("@Get('metrics/acquisition-direction')")[1].split("@Get('metrics/effectiveness')")[0];
-  expect(direction).not.toContain('this.crm.deepDive');expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(2);
+  expect(direction).not.toContain('this.crm.deepDive');expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(1);
   const projects=code.split("@Get('metrics/weekly-report/projects')")[1].split("@Get('admin/brand-goals')")[0];
   expect(projects).toContain("includeOutcomes!=='true'");expect(projects).toContain('dealCustomers:null');expect(projects).toContain('outcomesPending:true');
 });

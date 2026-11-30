@@ -9,6 +9,14 @@ import {gatewayReadFetch} from './gateway-read-fetch';
 import type {DispatchCityCounts} from './dispatch-city-coverage';
 
 export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
+type GatewayCycle = {cycle_days?:number|null;cycle_samples?:number|null};
+type GatewayCycleRow = GatewayCycle & {metric_source?:string;cycle_projects?:Array<GatewayCycle&{name:string}>};
+export type ProjectCycle = {name:string;days:number|null;samples:number|null};
+const validatedCycle = ({cycle_days:days,cycle_samples:samples}:GatewayCycle) => {
+  if(typeof samples!=='number'||!Number.isSafeInteger(samples)||samples<0)return null;
+  if(samples===0)return days===null?{days,samples}:null;
+  return typeof days==='number'&&Number.isFinite(days)&&days>=0?{days,samples}:null;
+};
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
 const scopeKey = (scope:GatewayScope) => JSON.stringify({month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired});
 const periodFor = (scope:GatewayScope) => scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
@@ -523,26 +531,34 @@ export class CrmGatewayClient {
   }
 
   async dispatchCycleSummaries(scopes:GatewayScope[]):Promise<Array<{days:number|null;samples:number}|null>> {
+    return (await this.readDispatchCycles(scopes)).map(row=>row?validatedCycle(row):null);
+  }
+
+  async dispatchProjectCycles(scope:GatewayScope):Promise<ProjectCycle[]|null> {
+    const [result]=await this.readDispatchCycles([scope],true);
+    const projects=result?.cycle_projects;
+    if(!Array.isArray(projects)||projects.some(row=>!row||typeof row.name!=='string'||!row.name.trim()))return null;
+    return projects.map(row=>({name:row.name,...(validatedCycle(row)??{days:null,samples:null})}));
+  }
+
+  private async readDispatchCycles(scopes:GatewayScope[],includeProjects=false):Promise<Array<GatewayCycleRow|null>> {
     const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
     if(!scopes.length)return [];
     if(!url||!token||!directCrmQueries()||process.env.CRM_GATEWAY_MODE!=='gateway')return scopes.map(()=>null);
-    const key=`dispatch-cycle:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
+    const key=`dispatch-cycle:${includeProjects}:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
     try {
       return await this.cached(key,0,async()=>{
-        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts-batch?cycle_only=true`,{
+        const query=includeProjects?'cycle_only=true&include_cycle_projects=true':'cycle_only=true';
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts-batch?${query}`,{
           method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(scopes.map(dispatchCityScope)),
           signal:AbortSignal.timeout(gatewayReadTimeout()),
         });
         if(!response.ok)throw await gatewayFailure(response);
-        const payload=await response.json() as {results?:Array<{rows?:Array<{cycle_days?:number|null;cycle_samples?:number|null;metric_source?:string}>}>};
+        const payload=await response.json() as {results?:Array<{rows?:GatewayCycleRow[]}>};
         if(!Array.isArray(payload.results)||payload.results.length!==scopes.length)throw Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
         return payload.results.map(item=>{
           const row=item?.rows?.[0];
-          if(row?.metric_source!=='OPEN_PLATFORM_QUERY')return null;
-          const {cycle_days:days,cycle_samples:samples}=row;
-          if(typeof samples!=='number'||!Number.isSafeInteger(samples)||samples<0)return null;
-          if(samples===0)return days===null?{days,samples}:null;
-          return typeof days==='number'&&Number.isFinite(days)&&days>=0?{days,samples}:null;
+          return row?.metric_source==='OPEN_PLATFORM_QUERY'?row:null;
         });
       });
     }catch{return scopes.map(()=>null);}

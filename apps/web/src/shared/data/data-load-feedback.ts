@@ -57,6 +57,7 @@ export function dataLoadLabel(path:string,method:string){
   if(route==='/metrics/weekly-report'&&section==='month')return '月度报表';
   if(route==='/metrics/sales-board'&&salesSections[section])return salesSections[section];
   if(route==='/metrics/acquisition-direction'&&section==='dispatch-city')return salesSections[section];
+  if(route==='/metrics/acquisition-direction'&&section==='dispatch-cycle')return '获客方向成交周期';
   if(route==='/metrics/member-comparison'&&comparisonSections[section])return comparisonSections[section];
   return dataModules[route];
 }

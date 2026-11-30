@@ -30,7 +30,7 @@ import { belongsToDepartmentBrand, canViewDepartment, departmentAdminScope, depa
 import { reportWriteError } from './report-date-policy';
 import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
-import { acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
+import { acquisitionDirectionCycles, acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
 import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets,
   type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from './dispatch-warnings';
@@ -1681,39 +1681,94 @@ export class ApiController {
     const result=await this.crm.deepDive({month:date||startDate?undefined:month,date,startDate,endDate,brand,crmEmployeeIds,bindingRequired:user.role==='MANAGER'});
     return {...result,syncStatus:result.warning?'STALE':'SUCCESS',dispatch_projects:groupDeepDiveDispatchProjects(result.dispatch_projects)};
   }
-  @Get('metrics/acquisition-direction') async acquisitionDirection(@Headers('x-demo-user') id:string|undefined,@Query('month') month=shanghaiMonth(),@Query('memberId') requestedMemberId?:string,@Query('scope') scope?:string,@Query('section') section?:string) {
-    const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
+  @Get('metrics/acquisition-direction') async acquisitionDirection(
+    @Headers('x-demo-user') id:string|undefined,
+    @Query('month') month=shanghaiMonth(),
+    @Query('memberId') requestedMemberId?:string,
+    @Query('scope') scope?:string,
+    @Query('section') section?:string,
+    @Query('brand') brand='ALL',
+    @Query('teamId') requestedTeamId?:string,
+  ) {
+    const actor=currentUser(id);
+    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return {error:'INVALID_MONTH'};
     const today=shanghaiDate(),startDate=`${month}-01`;
-    const periodEnd=month===today.slice(0,7)?shiftDate(today,-1):shiftDate(shiftMonth(month,1)+'-01',-1);
-    const cities=section==='dispatch-city';
-    if(scope==='TEAM'){
-      if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
-      const cacheKey=`TEAM:${actor.teamId}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!cities&&!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
-      const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{if(!directCrmQueries())this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
-      const members=store.members.filter(member=>member.teamId===actor.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,periodEnd));
-      const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-      const crmScope={startDate,endDate:periodEnd,brand:brandForTeam(store.teams,actor.teamId),crmEmployeeIds,bindingRequired:true};
-      if(cities)return this.acquisitionCities(crmScope,members.some(member=>!member.crmEmployeeId));
-      if(!crmEmployeeIds.length)return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:'团队尚未绑定 CRM 员工ID',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});
-      try{const result=await this.crm.dispatchDistribution(crmScope);const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
-      catch(error){return save({month,asOf:periodEnd,memberId:`TEAM:${actor.teamId}`,syncStatus:'STALE',warning:`团队获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`,newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});}
+    const endDate=month===today.slice(0,7)?shiftDate(today,-1):shiftDate(shiftMonth(month,1)+'-01',-1);
+    let members:StoredMember[]=[];
+    let scopeBrand:GatewayScope['brand'];
+    let memberId:string;
+    if(scope==='BRAND'){
+      if(!isGlobalAdmin(actor))return {error:'FORBIDDEN'};
+      if(brand!=='ALL'&&brand!=='ZHENYAN'&&brand!=='YEMEI')return {error:'INVALID_BRAND'};
+      scopeBrand=brand;
+      memberId=`BRAND:${brand}`;
+    }else if(scope==='DEPARTMENT'||scope==='TEAM'){
+      let teamIds:ReadonlySet<string>;
+      if(scope==='DEPARTMENT'){
+        const department=departmentAdminScope(accountUser(id),store.departments??[],store.teams);
+        if(!department)return {error:'FORBIDDEN'};
+        if(requestedTeamId&&!department.teamIds.has(requestedTeamId))return {error:'OUTSIDE_SCOPE'};
+        teamIds=requestedTeamId?new Set([requestedTeamId]):department.teamIds;
+        scopeBrand=department.brand;
+        memberId=requestedTeamId?`DEPARTMENT_TEAM:${requestedTeamId}`:`DEPARTMENT:${[...department.departmentIds].sort().join(',')}`;
+      }else{
+        if(actor.role!=='MANAGER'||!actor.teamId)return {error:'FORBIDDEN'};
+        teamIds=new Set([actor.teamId]);
+        scopeBrand=brandForTeam(store.teams,actor.teamId);
+        memberId=`TEAM:${actor.teamId}`;
+      }
+      members=store.members.filter(member=>!!member.teamId&&teamIds.has(member.teamId)
+        &&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
+    }else{
+      const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,startDate,monthEnd(month)));
+      if(!member||actor.role==='OPERATOR'&&member.id!==actor.id||actor.role==='MANAGER'&&member.teamId!==actor.teamId||isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'FORBIDDEN'};
+      members=[member];
+      scopeBrand=brandForMember(store.teams,member);
+      memberId=member.id;
     }
-    const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,startDate,monthEnd(month)));
-    if(!member||actor.role==='OPERATOR'&&member.id!==actor.id||actor.role==='MANAGER'&&member.teamId!==actor.teamId||isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'FORBIDDEN'};
-    const cacheKey=`${member.id}:${month}:${periodEnd}`,cached=this.briefingDirectionCache.get(cacheKey);if(!cities&&!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
-    const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime(),save=(value:any)=>{if(!directCrmQueries())this.briefingDirectionCache.set(cacheKey,{expiresAt,value});return value;};
-    const crmScope={startDate,endDate:periodEnd,brand:brandForMember(store.teams,member),crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true};
-    if(cities)return this.acquisitionCities(crmScope,false);
-    if(!member.crmEmployeeId)return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'STALE',warning:'尚未绑定 CRM 员工ID',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});
-    try{const result=await this.crm.dispatchDistribution(crmScope);const directions=acquisitionDirections(result.dispatch_projects),totalDispatchCustomers=directions.reduce((sum,item)=>sum+item.dispatchCustomers,0);return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,totalDispatchCustomers,directions,syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});}
-    catch(error){return save({month,asOf:periodEnd,memberId:member.id,syncStatus:'STALE',warning:`获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`,newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]});}
+    const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+    const crmScope={startDate,endDate,brand:scopeBrand,crmEmployeeIds,bindingRequired:scope!=='BRAND'};
+    const partial=members.some(member=>!member.crmEmployeeId);
+    if(section==='dispatch-city')return this.acquisitionCities(crmScope,partial);
+    if(section==='dispatch-cycle')return this.acquisitionCycles(crmScope,partial);
+
+    const base={month,asOf:endDate,memberId};
+    const unavailable={...base,syncStatus:'STALE',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]};
+    if(endDate<startDate)return {...base,syncStatus:'SUCCESS',newCustomerDispatchCustomers:0,totalDispatchCustomers:0,directions:[]};
+    if(crmScope.bindingRequired&&!crmEmployeeIds.length)return {...unavailable,warning:'当前范围尚未绑定 CRM 员工 ID'};
+    const cacheKey=`${memberId}:${month}:${endDate}`;
+    const cached=this.briefingDirectionCache.get(cacheKey);
+    if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
+    const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime();
+    const save=(value:any)=>{
+      if(!directCrmQueries())this.briefingDirectionCache.set(cacheKey,{expiresAt,value});
+      return value;
+    };
+    try{
+      const result=await this.crm.dispatchDistribution(crmScope);
+      return save({...base,syncStatus:'SUCCESS',warning:null,newCustomerDispatchCustomers:result.new_customer_dispatch_customers,
+        totalDispatchCustomers:result.dispatch_customers,directions:acquisitionDirections(result.dispatch_projects),
+        syncedAt:result.syncedAt,cacheValidUntil:new Date(expiresAt).toISOString()});
+    }catch(error){
+      return save({...unavailable,warning:`获客方向暂时无法读取：${error instanceof Error?error.message:'CRM_ERROR'}`});
+    }
+  }
+  private async acquisitionCycles(scope: GatewayScope & {startDate:string;endDate:string}, partial:boolean) {
+    const section='dispatch-cycle';
+    if(scope.endDate<scope.startDate)return {section,syncStatus:'SUCCESS',directions:[]};
+    if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)return {section,syncStatus:'UNBOUND',directions:[]};
+    const projects=await withCrmPriority('reference',()=>this.crm.dispatchProjectCycles(scope));
+    if(!projects)return {section,syncStatus:'UNAVAILABLE',directions:[]};
+    const directions=acquisitionDirectionCycles(projects);
+    return {section,directions,syncStatus:partial||directions.some(direction=>direction.samples===null)?'PARTIAL':'SUCCESS',
+      ...(partial?{warning:'成交周期仅覆盖已绑定 CRM 的成员。'}:{})};
   }
   private async acquisitionCities(scope: GatewayScope & {startDate: string; endDate: string}, partial: boolean) {
     const section = 'dispatch-city';
     if (scope.endDate < scope.startDate) {
       return {section, ...dispatchCityCoverage({cities:[], total_dispatch_customers:0}, false)};
     }
-    if (!scope.crmEmployeeIds?.length) return {error:'CRM_BINDING_REQUIRED'};
+    if (scope.bindingRequired&&!scope.crmEmployeeIds?.length) return {error:'CRM_BINDING_REQUIRED'};
     try {
       return {section, asOf:scope.endDate, ...dispatchCityCoverage(await this.crm.dispatchCities(scope), partial)};
     } catch {
