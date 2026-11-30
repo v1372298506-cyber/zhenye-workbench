@@ -522,6 +522,32 @@ export class CrmGatewayClient {
     }
   }
 
+  async dispatchCycleSummaries(scopes:GatewayScope[]):Promise<Array<{days:number|null;samples:number}|null>> {
+    const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
+    if(!scopes.length)return [];
+    if(!url||!token||!directCrmQueries()||process.env.CRM_GATEWAY_MODE!=='gateway')return scopes.map(()=>null);
+    const key=`dispatch-cycle:${crmPriority()}:${JSON.stringify(scopes.map(summaryScopeKey))}`;
+    try {
+      return await this.cached(key,0,async()=>{
+        const response=await gatewayReadFetch(`${url.replace(/\/$/,'')}/v1/dispatch-project-counts-batch?cycle_only=true`,{
+          method:'POST',headers:gatewayHeaders(token),body:JSON.stringify(scopes.map(dispatchCityScope)),
+          signal:AbortSignal.timeout(gatewayReadTimeout()),
+        });
+        if(!response.ok)throw await gatewayFailure(response);
+        const payload=await response.json() as {results?:Array<{rows?:Array<{cycle_days?:number|null;cycle_samples?:number|null;metric_source?:string}>}>};
+        if(!Array.isArray(payload.results)||payload.results.length!==scopes.length)throw Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
+        return payload.results.map(item=>{
+          const row=item?.rows?.[0];
+          if(row?.metric_source!=='OPEN_PLATFORM_QUERY')return null;
+          const {cycle_days:days,cycle_samples:samples}=row;
+          if(typeof samples!=='number'||!Number.isSafeInteger(samples)||samples<0)return null;
+          if(samples===0)return days===null?{days,samples}:null;
+          return typeof days==='number'&&Number.isFinite(days)&&days>=0?{days,samples}:null;
+        });
+      });
+    }catch{return scopes.map(()=>null);}
+  }
+
   async dispatchDistribution(scope:GatewayScope):Promise<{dispatch_customers:number;new_customer_dispatch_customers:number;dispatch_projects:Array<{name:string;dispatch_customers:number;share:number}>;syncedAt:string}> {
     const url=process.env.CRM_GATEWAY_URL,token=process.env.CRM_GATEWAY_TOKEN;
     if(scope.bindingRequired&&!scope.crmEmployeeIds?.length)throw new Error('待绑定 CRM 员工 ID');

@@ -29,6 +29,7 @@ import { FeedbackState } from './shared/components/FeedbackState';
 import { loadIndependent, type IndependentRead } from './shared/data/loading';
 import { SectionReads,type DataSection } from './features/data-center/section-reads';
 import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
+import {WeeklyAverageDealCycle} from './features/data-center/WeeklyAverageDealCycle';
 import {WeeklyDispatchCities} from './features/data-center/WeeklyDispatchCities';
 import {periodDispatchCustomerValue} from './features/data-center/weekly-metrics';
 import {WeeklyHistoricalDispatchValue} from './features/data-center/WeeklyHistoricalDispatchValue';
@@ -1923,7 +1924,14 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
         <WeeklyDispatchTopFive active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
         <WeeklyDispatchCities active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
       </div>
-      <div className="weekly-metric-group"><h3>后端数据</h3><Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>{renderMetrics(backMetrics,'weekly-back-metric-row',<Col xs={12} md={6} xl={4} key="historical-dispatch-value"><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={centerView==='WEEK'&&(!!weekly||!!weeklyError)}/></Col>)}</div>
+      <div className="weekly-metric-group">
+        <h3>后端数据</h3>
+        <Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>
+        {renderMetrics(backMetrics,'weekly-back-metric-row',<>
+          <Col xs={12} md={6} xl={4}><WeeklyAverageDealCycle query={weeklyDispatchQuery} active={weeklyDispatchActive} refreshKey={weekly?.syncedAt}/></Col>
+          <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
+        </>)}
+      </div>
       {weeklyReliable&&week&&(week.firstDispatchCustomers==null||week.arrivalCustomers==null||week.wechatPassRate==null)&&
         <Alert type="warning" showIcon
           message={`${[week.firstDispatchCustomers==null?'首次派单':null,week.wechatPassRate==null?'微信通过率':null,week.arrivalCustomers==null?'到院':null].filter(Boolean).join('、')}待确认`}

@@ -578,14 +578,15 @@ class SearchQueries(DirectQueries):
                         and 'dispatched_customers' in self.analytics.supported_metrics):
                     return self._analytics_dispatch_cities(scopes, deadline, include_total=operation=='dispatch_city')
             return [{'error': {'status': 503, 'detail': 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE'}} for _ in scopes]
-        if operation in {'sales_analysis','dispatch_project_counts'} and self.analytics_enabled:
+        if operation in {'sales_analysis','dispatch_project_counts','dispatch_cycle'} and self.analytics_enabled:
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             available=self.analytics.available(deadline)
-            supported=('dispatch_project' in self.analytics.supported_dimensions and 'dispatched_customers' in self.analytics.supported_metrics) if operation=='dispatch_project_counts' else available and set(analytics_addons.DISPATCH+analytics_addons.DEAL)<=self.analytics.supported_metrics
+            fields = analytics_addons.CYCLE if operation=='dispatch_cycle' else ['dispatched_customers']
+            supported=('dispatch_project' in self.analytics.supported_dimensions and set(fields)<=self.analytics.supported_metrics) if operation!='sales_analysis' else available and set(analytics_addons.DISPATCH+analytics_addons.DEAL)<=self.analytics.supported_metrics
             if supported:
-                return self._analytics_project_counts(scopes,deadline) if operation=='dispatch_project_counts' else self._analytics_sales(scopes,deadline)
+                return self._analytics_project_counts(scopes,deadline,cycle_only=operation=='dispatch_cycle') if operation!='sales_analysis' else self._analytics_sales(scopes,deadline)
             budget_seconds=max(0,deadline-time.monotonic())
-        if operation=='dispatch_project_counts':
+        if operation in {'dispatch_project_counts','dispatch_cycle'}:
             # The small project ranking must not trigger legacy detail scans.
             return [{'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE'}} for _ in scopes]
         if operation == "dispatch_distribution":
@@ -826,7 +827,7 @@ class SearchQueries(DirectQueries):
                     queried[original]={**value,"funnel_warning":"附加指标暂不可用："+detail}
         return queried
 
-    def _analytics_project_counts(self, scopes, deadline):
+    def _analytics_project_counts(self, scopes, deadline, *, cycle_only=False):
         from app import Metrics
         source=SearchSource(self,scopes,max(0,deadline-time.monotonic()),include_details=False)
         metrics=Metrics(source)
@@ -839,12 +840,13 @@ class SearchQueries(DirectQueries):
         for index,scope in enumerate(scopes):
             try:
                 filters, count, people = self._dispatch_distribution_scope(source, metrics, scope)
-                body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,['dispatched_customers'],people,'dispatch_project')
+                fields=analytics_addons.CYCLE if cycle_only else ['dispatched_customers']
+                body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,fields,people,'dispatch_project')
                 plans.append((body,count))
                 positions.append(index)
             except OpenPlatformError as error:
                 results[index]={'error':{'status':error.status,'detail':error.detail}}
-        for index,result in zip(positions,analytics_addons.dispatch_counts_batch(self.analytics,plans,deadline)):
+        for index,result in zip(positions,analytics_addons.dispatch_counts_batch(self.analytics,plans,deadline,cycle_only=cycle_only)):
             results[index]=result
         return results
 
@@ -1172,8 +1174,8 @@ class SearchQueries(DirectQueries):
             raise OpenPlatformError(result["error"]["status"], result["error"]["detail"])
         return result["rows"][0]
 
-    def dispatch_project_count_batches(self, scopes):
-        return self._operation('dispatch_project_counts',scopes)
+    def dispatch_project_count_batches(self, scopes, *, cycle_only=False):
+        return self._operation('dispatch_cycle' if cycle_only else 'dispatch_project_counts',scopes)
 
     def dispatch_cities(self, start, end, brand, employee_ids):
         result = self.dispatch_city_batches([self.scope(start, end, brand, employee_ids)])[0]

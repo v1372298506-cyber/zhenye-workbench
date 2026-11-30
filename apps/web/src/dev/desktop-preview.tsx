@@ -194,6 +194,10 @@ export function installDesktopPreview(){
       const requested=new Set((q.get('teamIds')??'').split(','));
       const selected=compareTeams.filter(team=>requested.has(team.id));
       if(!isAdmin&&!managedTeams.length)payload={error:'FORBIDDEN'};
+      else if(section==='cycle')payload={section,groupBy:'team',values:selected.map(team=>({
+        teamId:team.id,...(scenario==='crm-error'?{days:null,samples:null,syncStatus:'UNAVAILABLE'}
+          :{days:5.25+teams.indexOf(team)*2.5,samples:8+teams.indexOf(team),syncStatus:'SUCCESS'}),
+      }))};
       else if(section==='history')payload={section,groupBy:'team',values:selected.map(team=>({
         teamId:team.id,startDate:'2026-07-01',endDate:dayjs(q.get('endDate')).startOf('month').subtract(1,'day').format('YYYY-MM-DD'),
         syncStatus:'SUCCESS',warning:null,dispatchCustomerValue:1050+teams.indexOf(team)*137,
@@ -264,6 +268,8 @@ export function installDesktopPreview(){
           return {...group,dispatchCustomers,share:dispatchCustomers,details:group.details.map(project=>({...project,share:project.dispatchCustomers}))};
         })};
     }
+    else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
+      ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};
     else if(path==='/metrics/weekly-report/projects')payload={projectSyncStatus:'SUCCESS',projects:['眼部','鼻部','微整注射'].map((name,i)=>({id:`demo-p${i}`,name,dispatchCustomers:42,dealCustomers:3,dealOrders:3,gmv:48000,share:33.33})),dealOrders:9,dispatchDealRate:7.14,averageOrderValue:16111};
     else if(path==='/metrics/summary')payload=summary(m,role==='OPERATOR'?.11:1);
     else if(path==='/metrics/brand-summary'){const factor=q.get('brand')==='ALL'?2:1;payload={brand:q.get('brand'),startDate:q.get('startDate'),endDate:q.get('endDate'),month:summary((q.get('startDate')??currentDate).slice(0,7),factor),today:summary(month,.05*factor),goals:['valid_leads','dispatch_customers','gmv'].map((metricCode,i)=>({id:`demo-bg${i}`,month,brand:q.get('brand'),metricCode,target:[1200,800,950000][i]*factor})),completion:{}};}

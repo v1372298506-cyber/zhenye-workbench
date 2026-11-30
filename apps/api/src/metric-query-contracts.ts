@@ -10,6 +10,8 @@ const cityCoverage=(body:any,coverageOnly=false)=>body.syncStatus==='SUCCESS'&&f
   &&array(body.cities,row=>record(row)&&typeof row.cityName==='string'&&fields(row,['dispatchCustomers'])
     &&(body.coverageCount===0?row.share===null:fields(row,['share'])&&row.share<=100));
 const history=(value:unknown)=>record(value)&&'dispatchCustomerValue' in value&&(value.dispatchCustomerValue===null||fields(value,['dispatchCustomerValue']));
+const cycle=(value:unknown)=>record(value)&&value.syncStatus==='SUCCESS'&&Number.isSafeInteger(value.samples)
+  &&(value.samples===0?value.days===null:value.samples>0&&fields(value,['days']));
 export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/daily-guidance':body=>fields(body,['todayActual','requiredToday']),
  '/metrics/summary':summary,
@@ -26,9 +28,11 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
      &&(row.status==='LOADED'?record(row.cityReport)&&cityCoverage(row.cityReport,true):row.status==='UNBOUND'&&row.cityReport===null))
    :body.section==='deal-breakdown'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'
      &&fields(row,['sameMonthFiledGmv','otherMonthFiledGmv']))
+   :body.section==='cycle'?body.groupBy==='team'&&array(body.values,row=>record(row)&&typeof row.teamId==='string'&&cycle(row))
    :body.section==='projects'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'&&(row.status==='SUCCESS'?projects(row.projects):['UNBOUND','UNAVAILABLE'].includes(row.status)&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv'])&&!body.funnelWarning:fields(body.monthData,['gmv','firstDispatchCustomers'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
+ '/metrics/weekly-report/cycle':cycle,
  '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),
  '/metrics/acquisition-direction':body=>record(body)&&(body.section==='dispatch-city'?cityCoverage(body):Array.isArray(body.directions)),
  '/metrics/effectiveness':body=>record(body)&&Array.isArray(body.teams),

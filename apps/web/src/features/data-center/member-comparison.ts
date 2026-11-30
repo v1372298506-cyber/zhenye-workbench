@@ -47,6 +47,9 @@ export const comparisonColumns: ComparisonColumn[] = [
   {key:'historyValue', label:'历史派单客户价值', unit:'元/人', emphasis:true, hint:'从工作台记录的入职日起，截止所选月份上月末。'},
 ];
 
+export const teamComparisonColumns: ComparisonColumn[] = comparisonColumns.flatMap(column =>
+  column.key==='averageOrderValue'?[column,{key:'dealCycleDays',label:'平均成交周期',unit:'天'}]:[column]);
+
 export function compareMemberRows(rows: ComparisonRow[], key: string, descending = true) {
   return [...rows].sort((a,b) => {
     const left = a[key], right = b[key];

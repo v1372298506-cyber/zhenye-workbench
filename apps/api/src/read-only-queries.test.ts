@@ -146,6 +146,19 @@ describe('data center scoped weekly and sales views',()=>{
   expect((api as any).crm.summary.mock.calls[0][0]).toMatchObject({crmEmployeeIds:['123'],bindingRequired:true});
   expect(result.goals.gmv).toBe(100);expect(result.week.privateMessages).toBe(20);expect(result.week.memberCount).toBe(1);
  });
+ it('reads the weekly cycle for the exact selected dates and permitted user',async()=>{
+  const api=controller();
+  const read=vi.fn().mockResolvedValue([{days:0,samples:4}]);
+  (api as any).crm.dispatchCycleSummaries=read;
+  expect(await api.weeklyReportCycle('manager','ALL','2026-10-20','2026-10-26',undefined,'operator'))
+    .toEqual({syncStatus:'SUCCESS',days:0,samples:4});
+  expect(read).toHaveBeenCalledExactlyOnceWith([{
+    startDate:'2026-10-20',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true,
+  }]);
+  expect(await api.weeklyReportCycle('manager','ALL','2026-10-20','2026-10-26',undefined,'other-user')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.weeklyReportCycle('operator','ALL','2026-10-20','2026-10-30')).toEqual({error:'INVALID_DATE_RANGE'});
+  expect(read).toHaveBeenCalledTimes(1);
+ });
  it('shares the weekly CRM summary with the matching monthly range and omits other month data',async()=>{
   const api=controller();const read=vi.fn(async()=>structuredClone(summary));
   (api as any).crm.summary=read;
@@ -588,6 +601,20 @@ describe('member comparison batches and organization access',()=>{
   ]});
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls[0][0].map(scope=>scope.crmEmployeeIds)).toEqual([['123'],['222']]);
+ });
+ it('queries the selected teams as independent cycle scopes without silently dropping unbound employees',async()=>{
+  const api=setup();
+  const read=vi.fn().mockResolvedValue([{days:null,samples:0}]);
+  (api as any).crm.dispatchCycleSummaries=read;
+  const cycle=(actor:string,ids:string)=>api.memberComparison(actor,'ALL','2026-10-20','2026-10-26','cycle','','team',ids);
+  expect(await cycle('head','team-y')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await cycle('head','team,team-2')).toMatchObject({values:[
+    {teamId:'team',syncStatus:'UNBOUND',days:null,samples:null},
+    {teamId:'team-2',syncStatus:'SUCCESS',days:null,samples:0},
+  ]});
+  expect(read).toHaveBeenCalledExactlyOnceWith([{
+    startDate:'2026-10-20',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['222'],bindingRequired:true,
+  }]);
  });
  it('rejects basic roles and team details outside the actor’s department or brand',async()=>{
   const api=setup();

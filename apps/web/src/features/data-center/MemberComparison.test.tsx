@@ -150,6 +150,9 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
   const query=detailQuery(path);
   if(query.get('groupBy')!=='team')return Promise.resolve(fixture(path)) as any;
   const teamIds=query.get('teamIds')?.split(',')??[];
+  if(query.get('section')==='cycle')return Promise.resolve({values:teamIds.map(teamId=>({
+    teamId,syncStatus:'SUCCESS',days:teamId==='t2'?5.25:0,samples:3,
+  }))}) as any;
   if(query.get('section')==='history')return Promise.resolve({values:teamIds.map(teamId=>({teamId,dispatchCustomerValue:250}))}) as any;
   if(query.get('section')==='projects')return Promise.resolve({values:teamIds.map(teamId=>({teamId,status:'SUCCESS',projects:[{id:'regen',name:'再生',dispatchCustomers:4,share:40}]}))}) as any;
   if(query.get('section')==='cities')return Promise.resolve({values:teamIds.map(teamId=>({teamId,status:'LOADED',
@@ -158,6 +161,7 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
  });
  await render(true,'2026-11-16',true);
  expect(container.querySelector('table')?.getAttribute('aria-label')).toBe('成员全部经营指标');
+ expect(detailCalls('cycle')).toHaveLength(0);
  await click('按团队');
  await loadDetails();
  expect(container.querySelector('table')?.getAttribute('aria-label')).toBe('团队全部经营指标');
@@ -171,6 +175,8 @@ it('offers a team comparison for permitted viewers and sends lazy details by tea
  expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
  expect(container.querySelector('tbody tr')?.textContent).toContain('乙组');
  expect(container.textContent).toContain('再生4 人40%');
+ expect(container.querySelector('tbody tr')?.textContent).toContain('平均成交周期5.25天3 单有效样本');
+ expect(detailQuery(detailCalls('cycle').at(-1)!).get('teamIds')).toBe('t2');
  expect(detailQuery(detailCalls('projects').at(-1)!).get('teamIds')).toBe('t2');
  expect(detailQuery(detailCalls('projects').at(-1)!).get('memberIds')).toBeNull();
 });

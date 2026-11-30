@@ -13,6 +13,7 @@ const fixtures:Record<string,unknown>={
  'member-progress':{rows:[summary]},'personal-dashboard':{syncStatus:'SUCCESS'},'personal-benchmarks':{syncStatus:'SUCCESS',benchmark:{customerAverage:0}},
  'data-center':{summary,rows:[]},'member-comparison':{teams:[],rows:[]},'weekly-report':{syncStatus:'SUCCESS',week:{totalCustomers:0,validLeads:0,dispatchCustomers:0,gmv:0}},
  'weekly-report/projects':{projectSyncStatus:'SUCCESS',projects:[]},'deep-dive':{syncStatus:'SUCCESS',gmv:0,deal_orders:0,dispatch_projects:[]},
+ 'weekly-report/cycle':{syncStatus:'SUCCESS',days:null,samples:0},
  'acquisition-direction':{syncStatus:'SUCCESS',directions:[]},'effectiveness':{teams:[]},'recent-deals':{syncStatus:'SUCCESS',deals:[]},
  'today':{personal:summary,team:summary},'team-ranking':{rows:[{syncStatus:'SUCCESS',totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
  'manager-dashboard/records':{rows:[]},'manager-dashboard/benchmark':{syncStatus:'SUCCESS',benchmark:{}},'manager-dashboard':{rows:[{crmReadable:true}]},

@@ -1440,6 +1440,16 @@ export class ApiController {
       const scope = {startDate,endDate,brand:brandForTeam(store.teams,team.id),crmEmployeeIds,bindingRequired:true};
       return {team,members,scope};
     });
+    if (section === 'cycle') {
+      const eligible=targets.filter(({scope,members})=>scope.crmEmployeeIds.length&&!members.some(member=>!member.crmEmployeeId));
+      const cycles=await withCrmPriority('reference',()=>this.crm.dispatchCycleSummaries(eligible.map(({scope})=>scope)));
+      const byTeam=new Map(eligible.map(({team},index)=>[team.id,cycles[index]]));
+      return {section,groupBy:'team',values:targets.map(({team,members})=>{
+        const cycle=byTeam.get(team.id);
+        return {teamId:team.id,days:cycle?.days??null,samples:cycle?.samples??null,
+          syncStatus:cycle?'SUCCESS':members.some(member=>!member.crmEmployeeId)?'UNBOUND':'UNAVAILABLE'};
+      })};
+    }
     if (section === 'deal-breakdown') {
       const rows = await this.comparisonDealBreakdown(targets);
       const values = rows.map(({team,sameMonthFiledGmv,otherMonthFiledGmv}) =>
@@ -1499,8 +1509,9 @@ export class ApiController {
     const actor=accountUser(id);
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
-    if(!['performance','history','projects','cities','deal-breakdown'].includes(section))return {error:'INVALID_SECTION'};
+    if(!['performance','history','projects','cities','deal-breakdown','cycle'].includes(section))return {error:'INVALID_SECTION'};
     if (!['member','team'].includes(groupBy)) return {error:'INVALID_SCOPE'};
+    if (section==='cycle'&&groupBy!=='team')return {error:'INVALID_SCOPE'};
     const departments = store.departments ?? [];
     const department=departmentAdminScope(actor,departments,store.teams);
     const admin = isAdmin(actor);
@@ -1601,6 +1612,28 @@ export class ApiController {
     const projectWarning=projectReadSkipped?'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。':unboundOperatorCount?`${unboundOperatorCount} 名组员尚未绑定 CRM 员工 ID，项目占比仅覆盖已绑定成员的实际派单。`:undefined;
     const coreOutcomes=week.metricSource==='OPEN_PLATFORM_QUERY'&&week.syncStatus==='SUCCESS'&&!week.warning?{dispatchDealRate:weeklyRate(weekly('dispatch_deal_customers'),dispatchCustomers),averageOrderValue:consistentAverageOrderValue(gmv,weekly('deal_orders'))}:undefined;
     return {brand,startDate,endDate,month,teamId:teamId??null,syncStatus:week.syncStatus,syncedAt:week.syncedAt,cacheValidUntil:week.cacheValidUntil,cacheTtlSeconds:week.cacheTtlSeconds,warning:week.warning,funnelWarning:week.funnelWarning,projectSyncStatus,projectWarning,goals,periodGoals,coreOutcomes,monthData:monthly,...(includeSummary==='true'?{summary:week}:{}),week:{memberCount,joined,left,netGrowth:joined-left,privateMessages,contentCount,workloadPerMember:memberCount?Math.round((privateMessages+contentCount)/memberCount*100)/100:0,totalCustomers,validLeads,validRate:weeklyRate(validLeads,totalCustomers),customersPerMember:memberCount?Math.round(totalCustomers/memberCount*100)/100:0,validPerMember:memberCount?Math.round(validLeads/memberCount*100)/100:0,dispatchCustomers,dispatchPerMember:memberCount?Math.round(dispatchCustomers/memberCount*100)/100:0,firstDispatchCustomers:week.values.first_dispatch_customers??null,dispatchRate:week.values.dispatch_rate??null,wechatPassRate:week.values.wechat_pass_rate??null,arrivalCustomers:week.values.arrival_customers??null,arrivalRate:week.values.arrival_customers!=null&&dispatchCustomers>0?weeklyRate(week.values.arrival_customers,dispatchCustomers):null,arrivalDealRate:week.values.arrival_customers!=null&&week.values.arrival_customers>0?weeklyRate(dealCustomers,week.values.arrival_customers):null,gmv:reliableSummaryValue(week,'gmv'),dealCustomers,dealOrders:null,dispatchDealRate:null,averageOrderValue:null,projects:[]}};
+  }
+  @Get('metrics/weekly-report/cycle') async weeklyReportCycle(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
+    if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
+    const actor=currentUser(id);
+    const requested=requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI'?requestedBrand:'ALL';
+    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
+    if(!department&&!teamId&&(actor.role==='MANAGER'||actor.role==='OPERATOR'))return {error:'OUTSIDE_SCOPE'};
+    const brand=fixedBrand??requested,userId=personal?actor.id:requestedUserId;
+    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const teamIds=new Set(scopedTeams.map(team=>team.id));
+    const bindingRequired=!!(department||teamId||userId);
+    const members=bindingRequired?store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')
+      &&memberInPeriod(member,startDate,endDate)&&(!userId||member.id===userId)):[];
+    if(userId&&!members.length)return {error:'OUTSIDE_SCOPE'};
+    const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+    if(bindingRequired&&(!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId))){
+      return {syncStatus:'UNBOUND',days:null,samples:null};
+    }
+    const [cycle]=await withCrmPriority('reference',()=>this.crm.dispatchCycleSummaries([{startDate,endDate,brand,crmEmployeeIds,bindingRequired}]));
+    return cycle?{syncStatus:'SUCCESS',...cycle}:{syncStatus:'UNAVAILABLE',days:null,samples:null};
   }
   @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};

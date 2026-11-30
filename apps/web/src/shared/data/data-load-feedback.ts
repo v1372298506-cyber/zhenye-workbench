@@ -5,6 +5,7 @@ const dataModules:Record<string,string>={
   '/metrics/data-center':'数据中心汇总',
   '/metrics/weekly-report':'周报／月报',
   '/metrics/weekly-report/projects':'派单项目',
+  '/metrics/weekly-report/cycle':'平均成交周期',
   '/metrics/sales-board':'成交分析',
   '/metrics/member-comparison':'成员对比',
   '/metrics/member-progress':'目标进度',
@@ -40,6 +41,7 @@ const salesSections:Record<string,string>={
   'dispatch-city':'派单地区','dispatch-top':'派单项目','members':'成交贡献',
 };
 const comparisonSections:Record<string,string>={
+  'cycle':'团队平均成交周期',
   'projects':'对比中的派单项目','cities':'对比中的派单地区','history':'对比中的历史派单价值','deal-breakdown':'对比中的成交金额拆分',
 };
 const failedStatuses=new Set(['STALE','UNAVAILABLE','FAILED','ERROR']);

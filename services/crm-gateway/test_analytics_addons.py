@@ -1,7 +1,7 @@
 import copy,time,unittest
 from unittest.mock import patch
 from analytics_query import AnalyticsQueries,employee_query,FACTS
-from analytics_addons import request,summary,projects,S01,DISPATCH,DEAL
+from analytics_addons import request,summary,projects,dispatch_counts_batch,dispatch_cycle_summary,S01,DISPATCH,DEAL,CYCLE
 from test_analytics_query import AnalyticsProvider,metric
 from search_query import SearchQueries
 from open_platform import OpenPlatformError
@@ -118,6 +118,24 @@ class AddonsTest(unittest.TestCase):
             self.assertEqual(rows,[]);self.assertEqual(rec['amount_difference'],-1)
         env['reconciliation']['amount_difference']['value']='0.00'
         with patch.object(r.statistics,'_request',return_value=env),self.assertRaises(OpenPlatformError):projects(r.analytics,b,1,time.monotonic()+10)
+
+    def test_cycle_only_projection_weights_by_valid_orders_and_keeps_unknown_distinct_from_zero(self):
+        provider=AnalyticsProvider()
+        reader=SearchQueries(provider,analytics_enabled=True)
+        body=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},CYCLE,dimension='dispatch_project')
+        env=provider.response({**body,'metrics':['total_customers'],'dimensions':[]})
+        env['paging']={'next_page_token':None,'row_count':2}
+        def row(project,days,samples):
+            return {'dimensions':{'dispatch_project':{'tenant_id':'1','project_id':project,'project_name':project,'unmarked':False}},
+                    'metrics':{'dispatched_customers':metric(4),'dispatch_cohort_cycle_avg_days':metric(days,True),'dispatch_cohort_cycle_samples':metric(samples)},
+                    'cycle_diagnostics':{'candidate_orders':metric(samples),'excluded_orders':metric(0),'start_basis':'order_linked_dispatch','end_field':'deal.deal_date','precision':'calendar_day'}}
+        env['rows']=[row('20',2,3),row('21',6,1)]
+        with patch.object(reader.statistics,'_request',return_value=env) as send:
+            result=dispatch_counts_batch(reader.analytics,[(body,1)],time.monotonic()+10,cycle_only=True)
+            self.assertEqual(result[0]['rows'][0],{'cycle_days':3,'cycle_samples':4,'metric_source':'OPEN_PLATFORM_QUERY'})
+            self.assertEqual(send.call_args.args[1]['metrics'],CYCLE)
+        self.assertEqual(dispatch_cycle_summary([]),{'cycle_days':None,'cycle_samples':0})
+        self.assertEqual(dispatch_cycle_summary([{'cycle_days':None,'cycle_samples':2}]),{'cycle_days':None,'cycle_samples':None})
     def test_project_cycle_uses_linked_order_basis_and_reconciliation(self):
         p=AnalyticsProvider();r=SearchQueries(p,analytics_enabled=True)
         b=request('2026-10-13','2026-10-13',{'channel_ids':['10'],'include_disabled':True},DISPATCH,dimension='dispatch_project')
