@@ -1,4 +1,5 @@
 import {BulkSelect} from '../../shared/components/BulkSelect';
+import {readHomeMetric} from '../home/read-home-metric';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
 import { BoundedTable as Table } from '../../shared/components/BoundedTable';
@@ -38,18 +39,18 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const operatorIds=operators.map(member=>member.id).sort().join(',');
   useEffect(()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]),[month]);
   useEffect(()=>{let live=true;const controller=new AbortController();setBusy(true);setError('');setResult(undefined);setRateResult(undefined);setRateError('');setRateLoading(true);
-    api<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&includeRate=false`,{signal:controller.signal}).then(value=>{if(live)setResult(value);}).catch(e=>{if(live&&!controller.signal.aborted){setError(e.message);setRateLoading(false);}}).finally(()=>{if(live)setBusy(false);});
+    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&includeRate=false`,controller.signal).then(value=>{if(live)setResult(value);}).catch(e=>{if(live&&!controller.signal.aborted){setError(e.message);setRateLoading(false);}}).finally(()=>{if(live)setBusy(false);});
     return()=>{live=false;controller.abort();};
   },[teamId,range[0],range[1]]);
   const goalMonth=range[0].slice(0,7);
   useEffect(()=>{historyEpoch.current++;setHistoryReferences({});setReferenceLoading({});setHistoricalValue(undefined);return()=>{historyEpoch.current++;};},[goalMonth,personal,teamId]);
   useEffect(()=>{if(!personal)return;let live=true;const controller=new AbortController();setHistoricalLoading(true);
-    api<HistoricalDispatchValue>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}`,{signal:controller.signal}).then(value=>{if(live)setHistoricalValue(value);}).catch(()=>{if(live)setHistoricalValue(undefined);}).finally(()=>{if(live)setHistoricalLoading(false);});
+    readHomeMetric<HistoricalDispatchValue>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}`,controller.signal).then(value=>{if(live)setHistoricalValue(value);}).catch(()=>{if(live)setHistoricalValue(undefined);}).finally(()=>{if(live)setHistoricalLoading(false);});
     return()=>{live=false;controller.abort();};
   },[goalMonth,personal,teamId]);
   const loadHistoryReference=async(scope:'TEAM'|'BRAND')=>{const epoch=historyEpoch.current;setReferenceLoading(previous=>({...previous,[scope]:true}));try{const value=await api<HistoricalBenchmark>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&reference=${scope}`);if(epoch===historyEpoch.current)setHistoryReferences(previous=>({...previous,[scope]:value}));}catch{if(epoch===historyEpoch.current)setHistoryReferences(previous=>({...previous,[scope]:{startDate:'',endDate:'',syncStatus:'STALE',warning:'该参考暂时无法读取，可重试；当前成员价值不受影响。',dispatchCustomerValue:null}}));}finally{if(epoch===historyEpoch.current)setReferenceLoading(previous=>({...previous,[scope]:false}));}};
   useEffect(()=>{if(personal){setMemberHistoricalValues({});setMemberHistoricalLoading(false);return;}let live=true;const controller=new AbortController();setMemberHistoricalValues({});setMemberHistoricalLoading(true);setHistoricalLoading(true);
-    api<HistoricalDispatchValues>(`/metrics/historical-dispatch-values?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&memberIds=${encodeURIComponent(operatorIds)}&includeTeamAverage=true`,{signal:controller.signal}).then(value=>{if(live){setMemberHistoricalValues(Object.fromEntries(value.values.map(item=>[item.memberId,item])));setHistoricalValue(value.teamAverage?{month:goalMonth,...value.teamAverage}:undefined);}}).catch(()=>{if(live){setMemberHistoricalValues({});setHistoricalValue(undefined);}}).finally(()=>{if(live){setMemberHistoricalLoading(false);setHistoricalLoading(false);}});
+    readHomeMetric<HistoricalDispatchValues>(`/metrics/historical-dispatch-values?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&memberIds=${encodeURIComponent(operatorIds)}&includeTeamAverage=true`,controller.signal).then(value=>{if(live){setMemberHistoricalValues(Object.fromEntries(value.values.map(item=>[item.memberId,item])));setHistoricalValue(value.teamAverage?{month:goalMonth,...value.teamAverage}:undefined);}}).catch(()=>{if(live){setMemberHistoricalValues({});setHistoricalValue(undefined);}}).finally(()=>{if(live){setMemberHistoricalLoading(false);setHistoricalLoading(false);}});
     return()=>{live=false;controller.abort();};
   },[goalMonth,personal,teamId,operatorIds]);
   const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
@@ -59,7 +60,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
     if(!current)return;
     if(!current.rows.length){setRateLoading(false);return;}
     const controller=new AbortController();setRateLoading(true);setRateError('');setRateResult(undefined);
-    api<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}`,{signal:controller.signal})
+    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}`,controller.signal)
       .then(value=>{if(!controller.signal.aborted)setRateResult(value);})
       .catch(()=>{if(!controller.signal.aborted)setRateError('派单率暂时无法读取，请稍后刷新；其他进度不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setRateLoading(false);});

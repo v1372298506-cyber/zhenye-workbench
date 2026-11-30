@@ -4,6 +4,7 @@ import {Alert,Button,Card,DatePicker,Progress,Segmented,Space,Statistic,Tag,Typo
 import dayjs from 'dayjs';
 import {useNavigate} from 'react-router-dom';
 import {api} from '../../api';
+import {readHomeMetric} from '../home/read-home-metric';
 import {MemberProgressPanel} from '../goals/MemberProgressPanel';
 import {CrmDataStatus} from '../../shared/components/CrmDataStatus';
 import {NewcomerTag} from '../../shared/components/NewcomerTag';
@@ -18,6 +19,7 @@ export function PersonalBoards({user,month,setMonth,goals,followUps,updatedAt,to
   const nav=useNavigate();const availableViews=[{label:'我的三维看板',value:'DIMENSIONS',module:'HOME_PERSONAL_DIMENSIONS'},{label:'我的目标与进度',value:'GOALS',module:'HOME_PERSONAL_GOALS'},{label:'学习地图',value:'LEARNING',module:'HOME_LEARNING'}].filter(item=>!homeModules||homeModules.includes(item.module));const [view,setView]=useState<string>(()=>availableViews.find(item=>item.value===initialView)?.value??availableViews[0]?.value??'');const [date,setDate]=useState(()=>dayjs(today()).subtract(1,'day').format('YYYY-MM-DD'));
   const [result,setResult]=useState<PersonalData>();const [loading,setLoading]=useState(false);const [error,setError]=useState('');const [reload,setReload]=useState(0);
   const [guidance,setGuidance]=useState<DailyGuidance>();
+  const [guidanceError,setGuidanceError]=useState(false);
   const [benchmarks,setBenchmarks]=useState<Partial<Record<'TEAM'|'BRAND',BenchmarkResult>>>({});
   const [benchmarkLoading,setBenchmarkLoading]=useState<Partial<Record<'TEAM'|'BRAND',boolean>>>({});
   const benchmarkEpoch=useRef(0);
@@ -31,13 +33,27 @@ export function PersonalBoards({user,month,setMonth,goals,followUps,updatedAt,to
   };
   const benchmarkCell=(scope:'TEAM'|'BRAND',field:keyof Benchmark,unit:string)=>{const value=benchmarks[scope]?.benchmark?.[field];return <span>{benchmarkLoading[scope]?'读取中':typeof value==='number'&&Number.isFinite(value)?`${value} ${unit}`:'—'}</span>;};
   useEffect(()=>{if(!availableViews.some(item=>item.value===view))setView(availableViews[0]?.value??'');},[view,availableViews.map(item=>item.value).join('|')]);
-  useEffect(()=>{if(view!=='DIMENSIONS')return;let live=true;setResult(undefined);setError('');setLoading(true);
-    api<PersonalData>(`/metrics/personal-dashboard?date=${date}`).then(r=>{if(live)setResult(r);}).catch(()=>{if(live)setError('个人数据加载失败，请重试');}).finally(()=>{if(live)setLoading(false);});
-    return()=>{live=false;};
+  useEffect(()=>{
+    if(view!=='DIMENSIONS')return;
+    const controller=new AbortController();
+    setResult(undefined);setError('');setLoading(true);
+    void readHomeMetric<PersonalData>(`/metrics/personal-dashboard?date=${date}`,controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setResult(value);})
+      .catch(()=>{if(!controller.signal.aborted)setError('个人数据暂时无法读取，请重试。');})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return()=>controller.abort();
   },[user.id,date,updatedAt,reload,view]);
-  useEffect(()=>{let live=true;api<DailyGuidance>('/metrics/daily-guidance').then(value=>{if(live)setGuidance(value);}).catch(()=>{if(live)setGuidance(undefined);});return()=>{live=false;};},[user.id,updatedAt,reload]);
+  useEffect(()=>{
+    if(view!=='DIMENSIONS')return;
+    const controller=new AbortController();
+    setGuidanceError(false);
+    void readHomeMetric<DailyGuidance>('/metrics/daily-guidance',controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setGuidance(value);})
+      .catch(()=>{if(!controller.signal.aborted){setGuidance(undefined);setGuidanceError(true);}});
+    return()=>controller.abort();
+  },[user.id,updatedAt,reload,view]);
   const own=followUps.filter(f=>f.memberId===user.id);
-  const dailyTargetCard=<Card className="personal-next-action-card" title="今天最重要的事" extra={<Tag color="purple">组长设置 · {guidance?.onboarding?.label??'正在读取要求'}</Tag>}>
+  const dailyTargetCard=<Card className="personal-next-action-card" title="今天最重要的事" extra={<Tag color="purple">组长设置 · {guidance?.onboarding?.label??(guidanceError?'派单数据待确认':'正在读取要求')}</Tag>}>
     {guidance?.onboarding?.stage==='FIRST_WEEK'&&guidance.requiredToday===0?<><Alert type="info" showIcon message={`入职第 ${guidance.onboarding.dayNumber} 天：前两周不设派单要求`} description="这周先熟悉工具、话术与日报流程；从第三周起，最低要求会自动切换为每天 2 个首次派单客户。"/><Typography.Text type="secondary" style={{display:'block',marginTop:12}}>手动派单目标可提高系统最低要求。</Typography.Text></>:guidance?<><div className="daily-guidance-grid"><div><Typography.Text type="secondary">今日派单目标</Typography.Text><Statistic value={guidance.suggestedToday} suffix="人"/></div><div><Typography.Text type="secondary">今天已经完成</Typography.Text><Statistic value={guidance.todayActual} suffix="人"/></div><div><Typography.Text type="secondary">今天还差</Typography.Text><Statistic value={guidance.remainingToday} suffix="人" valueStyle={{color:guidance.remainingToday?'#ef7c45':'#2f9e6f'}}/></div></div><Progress percent={guidance.suggestedToday?Math.min(100,Math.round(guidance.todayActual/guidance.suggestedToday*100)):100}/><Typography.Text type="secondary">入职第 {guidance.onboarding.dayNumber} 天 · 新人最低要求 {guidance.onboarding.target} 人。今日目标由组长在“目标管理”中设置；第22天起最低为4人。</Typography.Text></>:<Typography.Text type="secondary">暂时无法读取今日派单要求，请稍后刷新。</Typography.Text>}
   </Card>;
   return <section>

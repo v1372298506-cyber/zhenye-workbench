@@ -27,19 +27,21 @@ export const hasAccessToken = () => {if(accessToken&&tokenExpired(accessToken))s
 const expireSession=()=>{setAccessToken();window.dispatchEvent(new Event('workbench-auth-expired'));};
 const newRequestId=()=>globalThis.crypto?.randomUUID?.()??'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,(char)=>{const value=Math.floor(Math.random()*16);return (char==='x'?value:(value&0x3)|0x8).toString(16);});
 const readInFlight=transientReads();
-export function api<T>(path:string,init?:RequestInit):Promise<T>{
+type RequestOptions=RequestInit&{dataLoadFeedback?:boolean};
+export function api<T>(path:string,options?:RequestOptions):Promise<T>{
+  const {dataLoadFeedback=true,...init}=options??{};
   const token=accessToken,team=departmentTeam;
   // Only identical plain GETs share their currently pending response. Token is
   // part of this in-memory key; nothing is retained after completion or logged.
   if((init?.method??'GET').toUpperCase()==='GET'&&Object.keys(init??{}).every(key=>key==='method'||key==='cache')){
-    return readInFlight(`${token??''}:${team??''}:${base}:${path}:${init?.cache??''}`,()=>requestApi<T>(path,init,token,team));
+    return readInFlight(`${token??''}:${team??''}:${base}:${path}:${init.cache??''}:${dataLoadFeedback}`,()=>requestApi<T>(path,init,token,team,dataLoadFeedback));
   }
-  return requestApi<T>(path,init,token,team);
+  return requestApi<T>(path,init,token,team,dataLoadFeedback);
 }
-async function requestApi<T>(path:string, init:RequestInit|undefined, token:string|undefined, team:string|undefined):Promise<T> {
+async function requestApi<T>(path:string, init:RequestInit|undefined, token:string|undefined, team:string|undefined,dataLoadFeedback:boolean):Promise<T> {
   const requestId=newRequestId();
   const route=path.split('?')[0];
-  const loadLabel=dataLoadLabel(path,(init?.method??'GET').toUpperCase());
+  const loadLabel=dataLoadFeedback?dataLoadLabel(path,(init?.method??'GET').toUpperCase()):undefined;
   const page=typeof window==='undefined'?'':window.location.pathname;
   const reportLoadProblem=(partial:boolean)=>{
     if(loadLabel&&token===accessToken&&team===departmentTeam&&!init?.signal?.aborted){
@@ -56,7 +58,7 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
       if(response.status===403&&team){
         const failure=await response.clone().json().catch(()=>({}));
         if(failure.error==='DEPARTMENT_TEAM_FORBIDDEN'){
-          if(route==='/me'&&departmentTeam===team){setDepartmentTeam();return requestApi<T>(path,init,token,undefined);}
+          if(route==='/me'&&departmentTeam===team){setDepartmentTeam();return requestApi<T>(path,init,token,undefined,dataLoadFeedback);}
           throw new Error('当前小组的管理授权已变更，请重新选择小组或刷新页面。');
         }
       }
@@ -65,7 +67,7 @@ async function requestApi<T>(path:string, init:RequestInit|undefined, token:stri
         const detail=typeof failure.message==='string'?failure.message:undefined;
         throw Object.assign(new Error(response.status>=500?'积分暂时无法保存或读取，请稍后重试。':response.status===413?'图片过大，请缩小后重试。':detail??`请求失败 ${response.status}`),{status:response.status});
       }
-      throw new Error(`请求失败 ${response.status}`);
+      throw Object.assign(new Error(`请求失败 ${response.status}`),{status:response.status});
     }
     const payload=await response.json();
     if(payload?.error) throw new Error(payload.error==='CRM_DATA_UNAVAILABLE'?'部分 CRM 数据待确认，请稍后重试或检查员工关联。':payload.error==='QUERY_BUDGET_EXCEEDED'?'查询超出总等待时间，请刷新当前模块重试。':payload.error);

@@ -51,3 +51,18 @@
   .workspace-home-links .workspace-direction-icon { inline-size: 29px; block-size: 29px; }
   .workspace-home-links .workspace-direction-arrow { display: none; }
 }
+
+.sidebar .workspace-version {
+  display: flex;
+  min-height: 45px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  margin-inline: 14px;
+  padding-inline: 9px;
+  border-top: 1px solid #eeeaf4;
+  color: #6a6079;
+  font-size: 12px;
+}
+.sidebar .workspace-version b { color: #53409b; font-variant-numeric: tabular-nums; }
+.sidebar.ant-layout-sider-collapsed .workspace-version { justify-content: center; margin-inline: 8px; }

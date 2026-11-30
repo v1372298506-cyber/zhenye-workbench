@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import {Button,Progress,Skeleton,Tag} from 'antd';
 import {CloseOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
-import {api} from '../../api';
+import {readHomeMetric} from '../home/read-home-metric';
 import {NewcomerTag} from '../../shared/components/NewcomerTag';
 import {newcomerInfo} from '../../newcomer';
 import type {AdminYesterdayBriefing,Goal,ManagerDashboard,NewcomerStatus,Summary,User,YesterdayLeadCompletion} from '../../types';
@@ -51,24 +51,26 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   useEffect(()=>{try{setDismissed(localStorage.getItem(storageKey)==='done');}catch{setDismissed(false);}setIndex(0);setVisited(new Set());},[storageKey]);
   const automaticOpen=automaticEnabled&&!dismissed&&(user.role==='MANAGER'||user.role==='OPERATOR');
   const open=(mobile&&automaticOpen)||manualOpen;
-  const hasMonthly=Object.keys(providedMonthly??{}).length>0;
+  const hasDispatchMonth=Object.values(providedMonthly??{}).some(row=>row.firstDispatchCustomers!=null);
   const monthlyKey=`${user.id}:${month}`;
-  const monthlyByMember=hasMonthly?providedMonthly:queriedMonthly?.key===monthlyKey?queriedMonthly.values:undefined;
+  const monthlyByMember=useMemo(()=>queriedMonthly?.key===monthlyKey
+    ?{...providedMonthly,...queriedMonthly.values}
+    :providedMonthly,[monthlyKey,providedMonthly,queriedMonthly]);
   useEffect(()=>{
-    if(!open||!['MANAGER','OPERATOR'].includes(user.role)||hasMonthly)return;
-    let active=true;
+    if(!open||!['MANAGER','OPERATOR'].includes(user.role)||hasDispatchMonth)return;
     const periodEnd=month===briefingDate.slice(0,7)?asOf:dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD');
     if(periodEnd<`${month}-01`)return;
+    const controller=new AbortController();
     // The open briefing needs scoped month data, not growth/brand benchmarks.
     // Missing or unreliable members remain absent rather than becoming zero.
-    void api<{rows:Array<{memberId:string;syncStatus:string;warning?:string;values:Record<string,number>}>}>(`/metrics/member-progress?teamId=${encodeURIComponent(user.teamId??'')}&startDate=${month}-01&endDate=${periodEnd}`).then(result=>{if(active)setQueriedMonthly({key:monthlyKey,values:Object.fromEntries(result.rows.filter(row=>row.syncStatus==='SUCCESS'&&!row.warning&&['valid_leads','dispatch_customers','gmv'].every(field=>Number.isFinite(row.values[field]))).map(row=>[row.memberId,{firstDispatchCustomers:row.values.first_dispatch_customers,validLeads:row.values.valid_leads,dispatchCustomers:row.values.dispatch_customers,gmv:row.values.gmv}]))});}).catch(()=>{/* Daily completion stays readable without month data. */});
-    return()=>{active=false;};
-  },[open,user.id,user.role,user.teamId,month,hasMonthly,monthlyKey,asOf,briefingDate]);
+    void readHomeMetric<{rows:Array<{memberId:string;syncStatus:string;warning?:string;values:Record<string,number>}>}>(`/metrics/member-progress?teamId=${encodeURIComponent(user.teamId??'')}&startDate=${month}-01&endDate=${periodEnd}`,controller.signal).then(result=>{if(!controller.signal.aborted)setQueriedMonthly({key:monthlyKey,values:Object.fromEntries(result.rows.filter(row=>row.syncStatus==='SUCCESS'&&!row.warning&&['valid_leads','dispatch_customers','gmv'].every(field=>Number.isFinite(row.values[field]))).map(row=>[row.memberId,{firstDispatchCustomers:row.values.first_dispatch_customers,validLeads:row.values.valid_leads,dispatchCustomers:row.values.dispatch_customers,gmv:row.values.gmv}]))});}).catch(()=>{/* Daily completion stays readable without month data. */});
+    return()=>controller.abort();
+  },[open,user.id,user.role,user.teamId,month,hasDispatchMonth,monthlyKey,asOf,briefingDate]);
   useEffect(()=>{if(!open)return;const previous=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=previous;};},[open]);
-  useEffect(()=>{if(!open||user.role!=='OPERATOR')return;let active=true;const yesterday=dayjs(beijingDate()).subtract(1,'day').format('YYYY-MM-DD');setPersonal(undefined);setPersonalError('');void api<PersonalYesterday>(`/metrics/personal-dashboard?date=${yesterday}`).then(value=>{if(active)setPersonal(value);}).catch(()=>{if(active)setPersonalError('昨日数据暂时无法读取');});return()=>{active=false;};},[open,user.id,user.role]);
-  useEffect(()=>{if(!open||user.role!=='MANAGER'||dashboard)return;let active=true;setLoadedDashboard(undefined);setLoadedDashboardError('');void api<ManagerDashboard>(`/metrics/manager-dashboard/refresh?date=${asOf}`,{method:'POST'}).then(value=>{if(active)setLoadedDashboard(value);}).catch(()=>{if(active)setLoadedDashboardError('昨日团队数据暂时无法读取');});return()=>{active=false;};},[asOf,dashboard,open,user.role,user.teamId]);
-  useEffect(()=>{if(!open||user.role!=='MANAGER'||leadCompletion)return;let active=true;setLoadedLeadCompletion(undefined);void api<YesterdayLeadCompletion>('/metrics/yesterday-lead-completion?scope=ACTIVE_TEAM').then(value=>{if(active)setLoadedLeadCompletion(value);}).catch(()=>{/* The brief remains available without streak labels. */});return()=>{active=false;};},[leadCompletion,open,user.role,user.teamId]);
-  useEffect(()=>{if(!open||!adminUser)return;let active=true;setAdminOverview(undefined);setAdminOverviewError('');void api<AdminYesterdayBriefing>('/metrics/admin-yesterday-briefing').then(value=>{if(active)setAdminOverview(value);}).catch(()=>{if(active)setAdminOverviewError('昨日品牌数据暂时无法读取');});return()=>{active=false;};},[adminUser,open,user.id]);
+  useEffect(()=>{if(!open||user.role!=='OPERATOR')return;const controller=new AbortController();const yesterday=dayjs(beijingDate()).subtract(1,'day').format('YYYY-MM-DD');setPersonal(undefined);setPersonalError('');void readHomeMetric<PersonalYesterday>(`/metrics/personal-dashboard?date=${yesterday}`,controller.signal).then(value=>{if(!controller.signal.aborted)setPersonal(value);}).catch(()=>{if(!controller.signal.aborted)setPersonalError('昨日数据暂时无法读取');});return()=>controller.abort();},[open,user.id,user.role]);
+  useEffect(()=>{if(!open||user.role!=='MANAGER'||dashboard)return;const controller=new AbortController();setLoadedDashboard(undefined);setLoadedDashboardError('');void readHomeMetric<ManagerDashboard>(`/metrics/manager-dashboard?date=${asOf}`,controller.signal).then(value=>{if(!controller.signal.aborted)setLoadedDashboard(value);}).catch(()=>{if(!controller.signal.aborted)setLoadedDashboardError('昨日团队数据暂时无法读取');});return()=>controller.abort();},[asOf,dashboard,open,user.role,user.teamId]);
+  useEffect(()=>{if(!open||user.role!=='MANAGER'||leadCompletion)return;const controller=new AbortController();setLoadedLeadCompletion(undefined);void readHomeMetric<YesterdayLeadCompletion>('/metrics/yesterday-lead-completion?scope=ACTIVE_TEAM',controller.signal).then(value=>{if(!controller.signal.aborted)setLoadedLeadCompletion(value);}).catch(()=>{/* The brief remains available without streak labels. */});return()=>controller.abort();},[leadCompletion,open,user.role,user.teamId]);
+  useEffect(()=>{if(!open||!adminUser)return;const controller=new AbortController();setAdminOverview(undefined);setAdminOverviewError('');void readHomeMetric<AdminYesterdayBriefing>('/metrics/admin-yesterday-briefing',controller.signal).then(value=>{if(!controller.signal.aborted)setAdminOverview(value);}).catch(()=>{if(!controller.signal.aborted)setAdminOverviewError('昨日品牌数据暂时无法读取');});return()=>controller.abort();},[adminUser,open,user.id]);
   const briefingDashboard=dashboard??loadedDashboard,briefingDashboardError=dashboardError??loadedDashboardError,briefingLeadCompletion=leadCompletion??loadedLeadCompletion;
 
   const cards=useMemo<BriefingCard[]>(()=>{
@@ -81,7 +83,7 @@ export function MobileDailyBriefing({user,month,goals,members=[],dashboard,dashb
   useEffect(()=>{const card=cards[index];if(!open||!card)return;const timer=window.setTimeout(()=>setVisited(current=>current.has(card.id)?current:new Set(current).add(card.id)),450);return()=>window.clearTimeout(timer);},[cards,index,open]);
   useEffect(()=>{setDirectionsByMember({});setDirectionLoading(undefined);directionLoadingRef.current.clear();},[month,user.id,open]);
   const isSummaryPage=user.role==='MANAGER'&&index===cards.length;
-  useEffect(()=>{const card=cards[index],key=isSummaryPage?'TEAM':card?.id;if(!open||!cards.length||!key||directionsByMember[key]||directionLoadingRef.current.has(key))return;let active=true;directionLoadingRef.current.add(key);setDirectionLoading(key);const path=isSummaryPage?`/metrics/acquisition-direction?month=${month}&scope=TEAM`:`/metrics/acquisition-direction?month=${month}&memberId=${key}`;void api<DirectionResult>(path).then(value=>{if(active)setDirectionsByMember(current=>({...current,[key]:value}));}).catch(()=>{if(active)setDirectionsByMember(current=>({...current,[key]:{month,asOf,memberId:key,syncStatus:'STALE',warning:'获客方向暂时无法读取',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]}}));}).finally(()=>{directionLoadingRef.current.delete(key);if(active)setDirectionLoading(current=>current===key?undefined:current);});return()=>{active=false;};},[asOf,cards,directionsByMember,index,isSummaryPage,month,open]);
+  useEffect(()=>{const card=cards[index],key=isSummaryPage?'TEAM':card?.id;if(!open||!cards.length||!key||directionsByMember[key]||directionLoadingRef.current.has(key))return;let active=true;directionLoadingRef.current.add(key);setDirectionLoading(key);const path=isSummaryPage?`/metrics/acquisition-direction?month=${month}&scope=TEAM`:`/metrics/acquisition-direction?month=${month}&memberId=${key}`;void readHomeMetric<DirectionResult>(path).then(value=>{if(active)setDirectionsByMember(current=>({...current,[key]:value}));}).catch(()=>{if(active)setDirectionsByMember(current=>({...current,[key]:{month,asOf,memberId:key,syncStatus:'STALE',warning:'获客方向暂时无法读取',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]}}));}).finally(()=>{directionLoadingRef.current.delete(key);if(active)setDirectionLoading(current=>current===key?undefined:current);});return()=>{active=false;};},[asOf,cards,directionsByMember,index,isSummaryPage,month,open]);
   const waiting=cards.length===0&&(user.role==='MANAGER'?(!briefingDashboard&&!briefingDashboardError)||(!monthlyByMember&&monthlyLoading):!personal&&!personalError);
   const loadError=user.role==='MANAGER'?briefingDashboardError:personalError;
   const totalPages=cards.length+(user.role==='MANAGER'&&cards.length?1:0);

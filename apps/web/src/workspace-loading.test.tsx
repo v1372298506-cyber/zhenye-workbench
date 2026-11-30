@@ -25,6 +25,21 @@ describe('workspace first-screen loading',()=>{
     expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('effectiveness')||path.includes('recent-deals'))).toBe(false);
     slow.resolve(okSummary(7));await flush();expect(latest.summary?.values.total_customers).toBe(7);
   });
+  it('opens the workspace and starts core reads while directory configuration is pending',async()=>{
+    const directory=pending<unknown>();
+    vi.mocked(api).mockImplementation(path=>path==='/members'?directory.promise:
+      Promise.resolve(path.startsWith('/metrics/summary')?okSummary(17):fallback(path)) as any);
+    await act(async()=>root.render(<React.StrictMode><MemoryRouter><Probe/></MemoryRouter></React.StrictMode>));await flush();
+    expect(latest.loading).toBe(false);
+    expect(latest.user?.id).toBe('member-a');
+    expect(latest.summary?.values.total_customers).toBe(17);
+    expect(latest.lastUpdated).toBeUndefined();
+    expect(vi.mocked(api).mock.calls.filter(([path])=>path==='/tasks')).toHaveLength(1);
+    expect(vi.mocked(api).mock.calls.filter(([path])=>path.startsWith('/metrics/summary'))).toHaveLength(1);
+    directory.resolve([member]);await flush();
+    expect(latest.members).toEqual([member]);
+    expect(latest.lastUpdated).toBeUndefined();
+  });
   it('a CRM rejection does not discard already loaded tasks or become an account error',async()=>{
     vi.mocked(api).mockImplementation(path=>path.startsWith('/metrics/summary')?Promise.reject(Error('temporary')):Promise.resolve(fallback(path)) as any);
     await act(async()=>root.render(<MemoryRouter><Probe/></MemoryRouter>));await flush();

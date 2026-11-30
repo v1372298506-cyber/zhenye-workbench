@@ -4,7 +4,7 @@ import {useEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Button,Card,Drawer,Empty,Progress,Segmented,Skeleton,Space,Tag,Typography } from 'antd';
 import type { User, YesterdayLeadCompletion } from '../../types';
-import { api } from '../../api';
+import { readHomeMetric } from '../home/read-home-metric';
 import { DispatchWarningsEntry } from './DispatchWarnings';
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { NewcomerTag } from '../../shared/components/NewcomerTag';
@@ -37,7 +37,7 @@ function ScopedYesterdayLeadCompletion({user,scopeKey,updatedAt}:{user:User;scop
 
   useEffect(()=>{
     const controller=new AbortController();
-    void api<YesterdayLeadCompletion>(`/metrics/yesterday-lead-completion?scope=${scope}`,{signal:controller.signal})
+    void readHomeMetric<YesterdayLeadCompletion>(`/metrics/yesterday-lead-completion?scope=${scope}`,controller.signal)
       .then(data=>{if(!controller.signal.aborted)setLoaded({scope,refresh,data});})
       .catch(()=>{if(!controller.signal.aborted)setLoaded({scope,refresh,failed:true});});
     return ()=>controller.abort();

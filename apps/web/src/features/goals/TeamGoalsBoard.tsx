@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {api} from '../../api';
+import {readHomeMetric} from '../home/read-home-metric';
 import { Card, Tag, Tooltip } from 'antd';
 import type { Effectiveness, Goal, Summary, User } from '../../types';
 import { goalProgress, monthPace, paceLabels, type PaceState } from '../../goal-progress';
@@ -30,7 +30,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
   editable?: boolean; onSaved: () => Promise<unknown>;
 }) {
   const [dispatchSummary,setDispatchSummary]=useState<Summary>();
-  useEffect(()=>{setDispatchSummary(undefined);if(summary?.month!==month||summary.values.first_dispatch_customers!==undefined)return;const controller=new AbortController();api<Summary>(`/metrics/summary?month=${month}&teamId=${encodeURIComponent(teamId)}`,{signal:controller.signal}).then(value=>{if(!controller.signal.aborted)setDispatchSummary(value);}).catch(()=>{});return()=>controller.abort();},[month,teamId,summary]);
+  useEffect(()=>{setDispatchSummary(undefined);if(summary?.month!==month||summary.values.first_dispatch_customers!==undefined)return;const controller=new AbortController();readHomeMetric<Summary>(`/metrics/summary?month=${month}&teamId=${encodeURIComponent(teamId)}`,controller.signal).then(value=>{if(!controller.signal.aborted)setDispatchSummary(value);}).catch(()=>{});return()=>controller.abort();},[month,teamId,summary]);
   const pace = monthPace(month);
   const periodGoals = goals.filter((goal) => goal.month === month);
   const teamGoals = periodGoals.filter((goal) => goal.scope === 'TEAM' && goal.teamId === teamId);

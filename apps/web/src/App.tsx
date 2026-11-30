@@ -1,3 +1,5 @@
+import {readHomeMetric} from './features/home/read-home-metric';
+import {dataLoadProblem} from './shared/data/data-load-feedback';
 import {WorkspaceHomeLinks, activeWorkspaceEntry, workspaceDirections, type WorkspaceDirection} from './features/workspace/WorkspaceDirections';
 import {AcquisitionDirectionPage} from './features/workspace/AcquisitionDirectionPage';
 import {RefreshDataButton} from './shared/components/RefreshDataButton';
@@ -202,6 +204,7 @@ export function useWorkspace() {
   const {pathname}=useLocation();
   const [selectedMonth,setSelectedMonth]=useState(dayjs().format('YYYY-MM'));
   const [loading, setLoading] = useState(true);
+  const [configurationReady,setConfigurationReady]=useState(false);
   const [refreshing,setRefreshing]=useState(false);
   const [error, setError] = useState("");
   const [user, setUser] = useState<User>();
@@ -222,6 +225,7 @@ export function useWorkspace() {
   const [effectiveness,setEffectiveness]=useState<Effectiveness>();
   const [monthlyMembers,setMonthlyMembers]=useState<Record<string,{validLeads:number;dispatchCustomers:number;gmv:number}>>();
   const [managementReviews,setManagementReviews]=useState<ManagementReview[]>([]);
+  const [managementReviewsLoaded,setManagementReviewsLoaded]=useState(false);
   const [dailyReports,setDailyReports]=useState<DailyReport[]>([]);
   const [operatingAccounts,setOperatingAccounts]=useState<DailyAccount[]>([]);
   const [lastUpdated,setLastUpdated]=useState<string>();
@@ -230,7 +234,7 @@ export function useWorkspace() {
   const [referenceLoading,setReferenceLoading]=useState(false);
   const [referencesLoaded,setReferencesLoaded]=useState(false);
   const currentScope=useRef('');
-  currentScope.current=`${user?.id??''}:${selectedMonth}:${pathname}`;
+  currentScope.current=`${user?.id??''}:${user?.role??''}:${user?.teamId??''}:${selectedMonth}:${pathname}`;
   const referenceRun=useRef(0);
   useEffect(()=>()=>{currentScope.current='';referenceRun.current++;},[]);
   const liveRefreshRef=useRef<{key:string;at:number;requestId?:symbol;pending?:Promise<void>}>({key:'',at:0});
@@ -245,12 +249,27 @@ export function useWorkspace() {
     await Promise.resolve();
     if(!active())return;
     setRefreshing(true);
-    setLastUpdated(new Date().toISOString());
+    if(previous.key===key&&previous.at)setLastUpdated(new Date().toISOString());
     try {
-      const item=(key:string,path:string,apply:(value:any)=>void):IndependentRead=>({key,read:()=>api(path,{signal:controller.signal}),apply:value=>{apply(value);setLiveErrors(previous=>{const next={...previous};delete next[key];return next;});},failed:()=>setLiveErrors(previous=>({...previous,[key]:`${key}暂时无法读取，可重试；其他模块不受影响。`}))});
+      const item=(key:string,path:string,apply:(value:any)=>void):IndependentRead=>{
+        const homeMetric=pathname==='/'&&path.startsWith('/metrics/');
+        const failed=()=>setLiveErrors(previous=>({...previous,[key]:`${key}暂时无法读取，可重试；其他模块不受影响。`}));
+        return {key,
+          read:()=>homeMetric?readHomeMetric(path,controller.signal):api(path,{signal:controller.signal,dataLoadFeedback:pathname!=='/'}),
+          apply:value=>{
+            apply(value);
+            if(homeMetric&&dataLoadProblem(value,path)==='failed'){
+              setLiveErrors(previous=>({...previous,[key]:`${key}数据待确认，可稍后刷新。`}));
+              return;
+            }
+            setLiveErrors(previous=>{const next={...previous};delete next[key];return next;});
+          },
+          failed,
+        };
+      };
       // Own workbench records are independent of the CRM request lane.
       const records=[item('今日目标',`/daily-goals?date=${dayjs().format('YYYY-MM-DD')}`,setDailyGoals),item('任务','/tasks',setTasks)];
-      if(role!=='OPERATOR')records.push(item('管理复盘',`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`,setManagementReviews));
+      if(role!=='OPERATOR')records.push(item('管理复盘',`/management-reviews?date=${dayjs().format('YYYY-MM-DD')}`,value=>{setManagementReviews(value);setManagementReviewsLoaded(true);}));
       if(pathname==='/'&&role==='MANAGER')records.push(item('昨日填报',`/daily-reports?date=${dayjs().subtract(1,'day').format('YYYY-MM-DD')}`,setDailyReports));
       const metrics:IndependentRead[]=[];
       if(pathname==='/'){
@@ -278,49 +297,45 @@ export function useWorkspace() {
     if(user.role==='MANAGER')reads.push(item('团队排行',`/metrics/team-ranking?date=${dayjs().format('YYYY-MM-DD')}`,setTeamRanking),item('团队趋势',`/metrics/team-performance?month=${selectedMonth}`,setTeamPerformance),item('干预效果','/metrics/intervention-effects',setInterventionEffects));
     try{await loadIndependent(reads,active,2);if(active())setReferencesLoaded(true);}finally{if(active())setReferenceLoading(false);}
   };
-  useEffect(()=>{referenceRun.current++;setReferenceLoading(false);setReferencesLoaded(false);setEffectiveness(undefined);setMonthlyMembers(undefined);setTeamRanking(undefined);setTeamPerformance(undefined);setRecentDeals([]);setInterventionEffects([]);setSummary(undefined);setToday(undefined);setLiveErrors({});return()=>{liveAbort.current?.abort();referenceAbort.current?.abort();};},[user?.id,selectedMonth,pathname]);
+  useEffect(()=>{referenceRun.current++;setReferenceLoading(false);setReferencesLoaded(false);setEffectiveness(undefined);setMonthlyMembers(undefined);setManagementReviewsLoaded(false);setTeamRanking(undefined);setTeamPerformance(undefined);setRecentDeals([]);setInterventionEffects([]);setSummary(undefined);setToday(undefined);setLiveErrors({});return()=>{liveAbort.current?.abort();referenceAbort.current?.abort();};},[user?.id,user?.role,user?.teamId,selectedMonth,pathname]);
   useEffect(()=>{if(user&&pathname.startsWith('/members/')&&!referenceLoading&&!referencesLoaded)void loadReferences();},[user?.id,selectedMonth,pathname,referenceLoading,referencesLoaded]);
   const refreshDirectory=async()=>{
     const [nextMembers,nextTeams]=await Promise.all([api<User[]>('/members'),api<Team[]>('/teams')]);
     setMembers(nextMembers);setTeams(nextTeams);
   };
+  const reloadRun=useRef(0);
   const reload = async () => {
+    const run=++reloadRun.current, scope=currentScope.current;
+    const active=()=>reloadRun.current===run;
     const isInitialLoad=!user;
     if(isInitialLoad)setLoading(true);
     setError("");
     try {
-      // 身份核验是唯一能阻止进入工作台的初始化请求。其余配置或 CRM
-      // 相关请求短暂失败时，仍应先让已验证的账号进入，避免误报“账号未加入”。
-      const u=await api<User>("/me");
-      setUser(u);
-      const [a, g, m, t, ms, ts, bs, oa] = await Promise.allSettled([
-        api<WorkApp[]>("/apps"),
-        api<Goal[]>("/goals?month=all"),
-        api<Metric[]>("/metric-definitions"),
-        api<Task[]>("/tasks"),
-        api<User[]>("/members"),
-        api<Team[]>("/teams"),
-        api<BattleStep[]>("/battle-steps"),
-        api<DailyAccount[]>("/operating-accounts"),
-      ]);
-      if(a.status==='fulfilled')setApps(a.value);
-      if(g.status==='fulfilled')setGoals(g.value);
-      if(m.status==='fulfilled')setMetrics(m.value);
-      if(t.status==='fulfilled')setTasks(t.value);
-      if(ms.status==='fulfilled')setMembers(ms.value);
-      if(ts.status==='fulfilled')setTeams(ts.value);
-      if(bs.status==='fulfilled')setBattleSteps(bs.value);
-      if(oa.status==='fulfilled')setOperatingAccounts(oa.value);
-      if(!isInitialLoad)void refreshLive(u.role);
+      const nextUser=await api<User>('/me');
+      if(!active())return;
+      setUser(nextUser);
+      setLoading(false);
+
+      const item=(path:string,apply:(value:any)=>void):IndependentRead=>({
+        key:path,read:()=>api(path,{dataLoadFeedback:false}),apply,
+      });
+      await loadIndependent([
+        item('/members',setMembers),item('/teams',setTeams),item('/goals?month=all',setGoals),
+        item('/metric-definitions',setMetrics),item('/apps',setApps),
+        item('/battle-steps',setBattleSteps),item('/operating-accounts',setOperatingAccounts),
+      ],active,4);
+      if(active())setConfigurationReady(true);
+      if(active()&&!isInitialLoad&&currentScope.current===scope)void refreshLive(nextUser.role);
     } catch {
-      if(isInitialLoad)setError("账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。");
+      if(active()&&isInitialLoad)setError('账号尚未加入工作台，或已被停用。请联系管理员检查成员账号。');
     } finally {
-      if(isInitialLoad)setLoading(false);
+      if(active()&&isInitialLoad)setLoading(false);
     }
   };
-  useEffect(() => {
-    reload();
-  }, []);
+  useEffect(()=>{
+    void reload();
+    return()=>{reloadRun.current++;};
+  },[]);
   useEffect(()=>{
     if(!user)return;
     void refreshLive(user.role,false);
@@ -328,9 +343,10 @@ export function useWorkspace() {
     const onVisibility=()=>{if(document.visibilityState==='visible')void refreshLive(user.role,false);};
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{stop();document.removeEventListener('visibilitychange',onVisibility);};
-  },[selectedMonth,user?.id,user?.role,pathname]);
+  },[selectedMonth,user?.id,user?.role,user?.teamId,pathname]);
   return {
     loading,
+    configurationReady,
     error,
     user,
     apps,
@@ -350,6 +366,7 @@ export function useWorkspace() {
     effectiveness,
     monthlyMembers,
     managementReviews,
+    managementReviewsLoaded,
     dailyReports,
     operatingAccounts,
     refreshing,
@@ -410,6 +427,7 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   const [brandRange,setBrandRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(()=>{const month=dayjs().startOf('month');return [month,dayjs().subtract(1,'day')];});
   const [brandSummary,setBrandSummary]=useState<BrandSummary>();
   const [brandLoading,setBrandLoading]=useState(false);
+  const [brandError,setBrandError]=useState(false);
   const [brandGoalOpen,setBrandGoalOpen]=useState(false);
   const [brandGoalForm]=Form.useForm();
   const [effectDays,setEffectDays]=useState<7|30>(7);
@@ -477,11 +495,11 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   },[data.user?.role,hash,locationKey]);
   useEffect(()=>{
     if(data.user?.role!=='MANAGER')return;
-    if(hash==='#management-review'||(!hash&&!todayReview&&!homeState?.dismissReview)){
+    if(hash==='#management-review'||(!hash&&data.managementReviewsLoaded&&!todayReview&&!homeState?.dismissReview)){
       reviewForm.setFieldsValue(todayReview??{issueSummary:'',actions:'',followUpMemberIds:[],tomorrowPlan:''});
       setReviewOpen(true);
     }
-  },[data.user?.id,data.user?.role,hash,locationKey,homeState?.dismissReview,todayReview?.id,reviewForm]);
+  },[data.user?.id,data.user?.role,hash,locationKey,homeState?.dismissReview,data.managementReviewsLoaded,todayReview?.id,reviewForm]);
   useEffect(()=>{
     if(!hash||hash==='#management-review')return;
     const frame=requestAnimationFrame(()=>document.getElementById(hash.slice(1))?.scrollIntoView({block:'start'}));
@@ -495,10 +513,30 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
   useEffect(()=>{if(!isAdminRole(data.user?.role)||!data.referencesLoaded)return;setAdminTeams([]);let active=true;const controller=new AbortController();void api<{rows:TeamOverviewRow[]}>(`/metrics/team-overview?month=${data.selectedMonth}&date=${dayjs().format('YYYY-MM-DD')}`,{signal:controller.signal}).then((result)=>{if(active){setAdminTeams(result.rows);setAdminTeamId((current)=>current&&result.rows.some((row)=>row.teamId===current)?current:result.rows[0]?.teamId);}}).catch(()=>{if(active)message.warning('团队对比暂时无法读取，品牌主看板不受影响。');});return()=>{active=false;controller.abort();};},[data.user?.role,data.user?.id,data.selectedMonth,data.lastUpdated,data.referencesLoaded]);
   useEffect(()=>{if(!isAdminRole(data.user?.role)||!adminTeamId||!data.referencesLoaded)return;setAdminRanking(undefined);setAdminPerformance(undefined);let active=true;const controller=new AbortController();void api<TeamRanking>(`/metrics/team-ranking?teamId=${adminTeamId}&date=${dayjs().format('YYYY-MM-DD')}`,{signal:controller.signal}).then(value=>{if(active)setAdminRanking(value);}).catch(()=>{});void api<TeamPerformance>(`/metrics/team-performance?teamId=${adminTeamId}&month=${data.selectedMonth}`,{signal:controller.signal}).then(value=>{if(active)setAdminPerformance(value);}).catch(()=>{});return()=>{active=false;controller.abort();};},[data.user?.role,data.user?.id,adminTeamId,data.selectedMonth,data.lastUpdated,data.referencesLoaded]);
   useEffect(()=>{if(!isAdminRole(data.user?.role))return;const start=dayjs(data.selectedMonth).startOf('month');const monthEnd=start.endOf('month');const yesterday=dayjs().subtract(1,'day').endOf('day');setBrandRange([start,monthEnd.isAfter(yesterday)&&start.isSame(yesterday,'month')?yesterday:monthEnd]);setBrand(roleBrand(data.user?.role)??'ALL');},[data.user?.role,data.selectedMonth]);
-  useEffect(()=>{if(!isAdminRole(data.user?.role))return;const [start,end]=brandRange;setBrandLoading(true);setBrandSummary(undefined);return scheduleBrandSummary(signal=>api<BrandSummary>(`/metrics/brand-summary?brand=${roleBrand(data.user?.role)??brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`,{signal}),setBrandSummary,()=>{message.warning('当前范围经营数据暂时无法读取，请重试。');},()=>setBrandLoading(false));},[data.user?.role,data.user?.id,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
-  useEffect(()=>{if(data.user?.role!=='MANAGER')return;let active=true;const checklistDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400000));setManagerDashboard(undefined);setManagerChecklistDashboard(undefined);setManagerRecords(undefined);setManagerChecklistRecords(undefined);setManagerDashboardError('');void loadManagerView([dashboardDate,checklistDate],()=>active,{records:(date,value)=>{if(date===dashboardDate)setManagerRecords(value);if(date===checklistDate)setManagerChecklistRecords(value);},dashboard:(date,value)=>{if(date===dashboardDate)setManagerDashboard(value);if(date===checklistDate)setManagerChecklistDashboard(value);},failed:date=>{if(date===dashboardDate)setManagerDashboardError('当前日期的 CRM 与预警暂时无法读取，请重试；已加载的日报仍可使用。');if(date===checklistDate&&date!==dashboardDate)message.warning('昨日预警待确认，日报仍可核验。');}});return()=>{active=false;};},[data.user?.role,data.user?.id,data.user?.teamId,data.lastUpdated,dashboardDate]);
+  useEffect(()=>{if(!isAdminRole(data.user?.role))return;const [start,end]=brandRange;setBrandLoading(true);setBrandError(false);setBrandSummary(undefined);return scheduleBrandSummary(signal=>readHomeMetric<BrandSummary>(`/metrics/brand-summary?brand=${roleBrand(data.user?.role)??brand}&startDate=${start.format('YYYY-MM-DD')}&endDate=${end.format('YYYY-MM-DD')}`,signal),setBrandSummary,()=>setBrandError(true),()=>setBrandLoading(false));},[data.user?.role,data.user?.id,brand,brandRange[0].valueOf(),brandRange[1].valueOf(),data.lastUpdated]);
+  useEffect(()=>{
+    if(data.user?.role!=='MANAGER'||!data.user.teamId)return;
+    const controller=new AbortController();
+    const checklistDate=dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())).subtract(1,'day').format('YYYY-MM-DD');
+    setManagerDashboard(undefined);setManagerChecklistDashboard(undefined);
+    setManagerRecords(undefined);setManagerChecklistRecords(undefined);setManagerDashboardError('');
+    void loadManagerView([dashboardDate,checklistDate],()=>!controller.signal.aborted,{
+      records:(date,value)=>{if(date===dashboardDate)setManagerRecords(value);if(date===checklistDate)setManagerChecklistRecords(value);},
+      dashboard:(date,value)=>{if(date===dashboardDate)setManagerDashboard(value);if(date===checklistDate)setManagerChecklistDashboard(value);},
+      failed:date=>{
+        if(date===dashboardDate)setManagerDashboardError('当前日期的 CRM 与预警暂时无法读取，请重试。已加载的日报仍可使用。');
+      },
+    },controller.signal);
+    return()=>controller.abort();
+  },[data.user?.role,data.user?.id,data.user?.teamId,data.lastUpdated,dashboardDate]);
   useEffect(()=>{if(data.user?.role==='MANAGER'){localStorage.setItem('zhenye:manager-board',managerBoardView);localStorage.setItem('zhenye:manager-dashboard-date',dashboardDate);}},[data.user?.role,managerBoardView,dashboardDate]);
-  useEffect(()=>{if(data.user?.role!=='OPERATOR')return;void api<ManagementFollowUp[]>('/management-follow-ups').then(setMyFollowUps);},[data.user?.role,data.user?.id,data.lastUpdated]);
+  useEffect(()=>{
+    if(data.user?.role!=='OPERATOR')return;
+    const controller=new AbortController();
+    void api<ManagementFollowUp[]>('/management-follow-ups',{signal:controller.signal})
+      .then(items=>{if(!controller.signal.aborted)setMyFollowUps(items);}).catch(()=>{});
+    return()=>controller.abort();
+  },[data.user?.role,data.user?.id,data.lastUpdated]);
   const dimensionLabel=(dimension:string)=>dimension==='ACCOUNT_COUNT'?'账号数量':dimension==='PRIVATE_MESSAGES'?'私信数量':'话术效果';
   const activeFollowUpDimension=followUpOpen?.followUp?.dimension??followUpOpen?.alert?.dimension;
   const activeFollowUpBaseline=followUpOpen?.followUp?.baselineValue??followUpOpen?.alert?.currentValue??0;
@@ -607,6 +645,7 @@ function Home({data,directions,onOpenDirection}:{data:ReturnType<typeof useWorks
             >
               {isAdminRole(data.user?.role)&&<div className="brand-toolbar"><Segmented value={brand} disabled={isBrandAdminRole(data.user?.role)} onChange={(value)=>setBrand(value as BrandKey)} options={isBrandAdminRole(data.user?.role)?[{label:'当前范围',value:roleBrand(data.user?.role)!}]:[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/><RangePicker allowClear={false} value={brandRange} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setBrandRange([values[0],values[1]])}/></div>}
               <CrmDataStatus data={overviewSummary}/>
+              {brandError&&<Alert showIcon type="warning" message="当前范围经营数据暂时无法读取" action={<Button size="small" onClick={()=>void data.refreshLive()}>重试</Button>}/>}
               <Spin spinning={isAdminRole(data.user?.role)&&brandLoading}>
               <Row gutter={16}>
                 {[
@@ -2023,8 +2062,10 @@ export default function App() {
             selectedKeys={selectedKeys} items={[homeItem,...directionMenu]}
             {...(!collapsed?{openKeys,onOpenChange:changeOpenNavigation}:{})}
             onClick={({key})=>nav(key)}/>
+          <div className="workspace-version" title="版本目标 1.0">{!collapsed&&<span>版本目标</span>}<b>1.0</b></div>
         </Sider>
         <Content className="content">
+          {loc.pathname!=='/'&&!data.configurationReady?<div className="page"><FeedbackState kind="loading" title="正在读取工作台配置"/></div>:
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} directions={directions} onOpenDirection={openDirection}/>} />
@@ -2058,7 +2099,7 @@ export default function App() {
             <Route path="/battle-steps" element={data.user?.role==='SUPER_ADMIN'?<BattleStepsAdminPage data={data}/>:<Navigate to="/" replace/>}/>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-          </Suspense>
+          </Suspense>}
         </Content>
       </Layout>
       {(data.user.role==='MANAGER'||data.user.role==='OPERATOR'||isAdminRole(data.user.role))&&<Suspense fallback={null}><MobileDailyBriefing user={data.user} month={data.selectedMonth} goals={data.goals} members={data.members} monthlyByMember={briefingMonthlyByMember} monthlyLoading={data.refreshing} teamSummary={data.summary} automaticEnabled={loc.pathname==='/'&&!loc.hash}/></Suspense>}
