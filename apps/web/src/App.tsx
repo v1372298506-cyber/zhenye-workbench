@@ -1829,6 +1829,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const progress=(actual:number,target:number)=>target?Math.round(actual/target*10_000)/100:null;
   const brandLabel=data.user?.role==='SUPER_ADMIN'?(brand==='YEMEI'?'野美':brand==='ZHENYAN'?'帧颜':'全部品牌'):departmentView?'所辖部门':'当前范围';
   const goals=monthly?.goals??weekly?.goals;
+  const monthlyGoalLabel=userId?'个人月目标':departmentView&&!teamId?'部门月目标':teamId?'小组月目标':'月目标';
   const goalCards=[
     {label:'当月成交目标',target:goals?.gmv,monthValue:monthly?.monthData?.gmv,periodTarget:weekly?.periodGoals?.gmv,periodValue:week?.gmv,unit:'元'},
     {label:'当月派单客资目标',target:goals?.firstDispatchCustomers,monthValue:monthly?.monthData?.firstDispatchCustomers,periodTarget:weekly?.periodGoals?.firstDispatchCustomers,periodValue:week?.firstDispatchCustomers,unit:'人'},
@@ -1904,7 +1905,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
             <b>{item.label}</b>
             <div className="weekly-goal-breakdown">
               <section>
-                <span>月目标 <strong>{item.target?goalNumber(item.target,item.unit):goals?'未设置':'—'}</strong></span>
+                <span>{monthlyGoalLabel} <strong>{item.target?goalNumber(item.target,item.unit):goals?'未设置':'—'}</strong></span>
                 <span>月数据 <strong>{goalNumber(monthActual,item.unit)}</strong></span>
                 <Tag color={monthProgress!=null?'purple':'default'}>月进度 {monthProgress==null?'—':`${monthProgress}%`}</Tag>
               </section>

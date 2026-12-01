@@ -1588,8 +1588,9 @@ export class ApiController {
         const forMetric = store.goals.filter(goal=>goal.month===goalMonth&&goal.metricCode===metric);
         const individual = () => forMetric.reduce((sum,goal)=>goal.scope==='USER'&&memberIds.has(goal.userId??'')?sum+goal.target:sum,0);
         if(userId)return individual();
-        const brandTarget=brand==='ALL'||department||teamId?0:store.brandGoals.find(goal=>goal.month===goalMonth&&goal.brand===brand&&goal.metricCode===metric)?.target??0;
         const teamTarget=forMetric.reduce((sum,goal)=>goal.scope==='TEAM'&&teamIds.has(goal.teamId??'')?sum+goal.target:sum,0);
+        if(actor.departmentAccess)return teamTarget;
+        const brandTarget=brand==='ALL'||teamId?0:store.brandGoals.find(goal=>goal.month===goalMonth&&goal.brand===brand&&goal.metricCode===metric)?.target??0;
         return brandTarget||teamTarget||individual();
       };
       return {gmv:target('gmv'),firstDispatchCustomers:target('first_dispatch_customers')};

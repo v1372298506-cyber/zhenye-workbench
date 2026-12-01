@@ -4,6 +4,7 @@ vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 import {ApiController} from './main';
 import {crmPriority} from './crm-priority';
+import {departmentContext} from './department-access';
 const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
@@ -214,6 +215,41 @@ describe('data center scoped weekly and sales views',()=>{
   state.store.teams.push({id:'other-team',brand:'YEMEI',name:'Other'});
   state.store.members.push({id:'other-user',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'other-team',crmEmployeeId:'456',joinedAt:'2026-01-01T00:00:00+08:00'});
   state.store.goals.push({scope:'TEAM',teamId:'team',month:'2026-10',metricCode:'gmv',target:999},{scope:'USER',userId:'operator',month:'2026-10',metricCode:'gmv',target:100});
+ });
+ it('sums every department team goal including the head’s team and follows the selected scope',async()=>{
+  state.store.teams[0].departmentId='dept';
+  state.store.teams.push(
+    {id:'sibling',brand:'ZHENYAN',departmentId:'dept'},
+    {id:'outside',brand:'ZHENYAN',departmentId:'other-dept'},
+    {id:'unconfigured',brand:'ZHENYAN',departmentId:'dept'},
+  );
+  state.store.departments=[{id:'dept',brand:'ZHENYAN',headMemberId:'manager'}];
+  state.store.members.push({...state.store.members[2],id:'other-operator',teamId:'unconfigured',crmEmployeeId:'789'});
+  for(const [month,teamId,gmv,dispatch] of [
+    ['2026-09','team',900,30],['2026-09','sibling',600,60],
+    ['2026-10','sibling',551,31],['2026-10','outside',5000,500],
+  ] as const){
+    state.store.goals.push({scope:'TEAM',month,teamId,metricCode:'gmv',target:gmv},
+      {scope:'TEAM',month,teamId,metricCode:'first_dispatch_customers',target:dispatch});
+  }
+  state.store.goals.push(
+    {scope:'TEAM',month:'2026-10',teamId:'team',metricCode:'first_dispatch_customers',target:31},
+    {scope:'USER',month:'2026-10',userId:'other-operator',metricCode:'gmv',target:400},
+  );
+  state.store.brandGoals.push({month:'2026-10',brand:'ZHENYAN',metricCode:'gmv',target:10000});
+  const api=controller();
+  (api as any).crm.summary=vi.fn(async()=>structuredClone(summary));
+  const report=(teamId?:string,section='week',userId?:string)=>api.weeklyReport('manager','ALL','2026-09-30','2026-10-06',teamId,section,userId);
+  expect(await report()).toMatchObject({
+    teamId:null,goals:{gmv:1550,firstDispatchCustomers:62},periodGoals:{gmv:350,firstDispatchCustomers:15},
+  });
+  expect(await report(undefined,'month')).toMatchObject({goals:{gmv:1550,firstDispatchCustomers:62}});
+  expect(await report('team')).toMatchObject({teamId:'team',goals:{gmv:999,firstDispatchCustomers:31}});
+  expect(await departmentContext.run({actorId:'manager',teamId:'team'},()=>report()))
+    .toMatchObject({teamId:'team',goals:{gmv:999,firstDispatchCustomers:31}});
+  expect(await report('unconfigured')).toMatchObject({goals:{gmv:0,firstDispatchCustomers:0}});
+  expect(await report('unconfigured','week','other-operator')).toMatchObject({goals:{gmv:400}});
+  expect(await report('outside')).toEqual({error:'OUTSIDE_SCOPE'});
  });
  it('weekly member filter uses that member CRM ID, report workload and personal target',async()=>{
   const api=controller();(api as any).crm.summary=vi.fn(async()=>structuredClone(summary));

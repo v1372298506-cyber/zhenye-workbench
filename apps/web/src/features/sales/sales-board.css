@@ -41,3 +41,22 @@
   .sales-project-tabs .ant-segmented-item { flex: 1; min-width: 0; }
   .sales-project-tabs .ant-segmented-item-label { justify-content: center; padding-inline: 7px; }
 }
+
+.sales-previous-link{
+  padding:2px 0;
+  border:0;
+  background:transparent;
+  color:var(--wb-dispatch,#6045cd);
+  cursor:pointer;
+  font:inherit;
+  font-weight:600;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.sales-previous-link:focus-visible{
+  outline:2px solid currentColor;
+  outline-offset:2px;
+  border-radius:2px;
+}
+.sales-kpi p:has(.sales-previous-link){opacity:1}
+.sales-kpi:first-child .sales-previous-link{color:#e2d8ff}

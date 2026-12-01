@@ -29,6 +29,25 @@ it('shows current metrics while the previous period is still loading, then adds 
   await render();await click('查看上期对比');expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('上期读取中');expect(container.textContent).not.toContain('上期无派单样本');
   slow.resolve({previous:{...overview,gmv:8000}});await flush();expect(container.textContent).toContain('8,000');expect(container.textContent).toContain('+25.0%');
 });
+it.each([
+  ['派单项目','.sales-kpi'],
+  ['派单项目','[data-column="派单人数 / 占比"]'],
+  ['派单项目','[data-column="成交人数 / 成交率"]'],
+  ['成交项目','[data-column="成交订单 / 人数"]'],
+  ['成交项目','[data-column="成交金额"]'],
+])('opens the comparison from %s at %s',async(tab,selector)=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=previous')?{previous:overview}:current) as any);
+  await render();
+  if(tab==='成交项目')await click(tab);
+  expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('section=previous'))).toBe(false);
+  const prompt=container.querySelector<HTMLButtonElement>(`${selector} button.sales-previous-link`);
+  expect(prompt?.textContent).toBe('点击查看上期对比');
+  await act(async()=>prompt!.click());
+  await flush();
+  expect(vi.mocked(api).mock.calls.filter(([path])=>path.includes('section=previous'))).toHaveLength(1);
+  expect(container.textContent).toContain('较上期');
+});
+
 it('keeps current metrics and offers an independent retry when previous period fails',async()=>{
   vi.mocked(api).mockImplementation(path=>path.includes('section=previous')?Promise.reject(new Error('unavailable')):Promise.resolve(current) as any);
   await render();await click('查看上期对比');expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('上期对比暂时无法读取');expect(container.textContent).toContain('重试上期');
@@ -38,7 +57,7 @@ it('shows verified aggregate totals while current project details are still pend
   const quick={startDate:current.startDate,endDate:current.endDate,summary:{gmv:10000,deal_orders:2,deal_customers:2,average_order_value:5000},syncStatus:'SUCCESS',syncedAt:current.syncedAt,updatedAt:current.updatedAt};
   vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?Promise.resolve(quick) as any:path.includes('section=previous')?priorSlow.promise:currentSlow.promise);
   await render();expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('成交汇总已加载');expect(container.textContent).not.toContain('项目甲');
-  await click('查看上期对比');currentSlow.resolve(current);await flush();expect(container.textContent).toContain('项目甲');expect(container.textContent).toContain('上期读取中');
+  await click('点击查看上期对比');currentSlow.resolve(current);await flush();expect(container.textContent).toContain('项目甲');expect(container.textContent).toContain('上期读取中');
   priorSlow.resolve({previous:overview});await flush();expect(container.textContent).not.toContain('上期读取中');
 });
 
