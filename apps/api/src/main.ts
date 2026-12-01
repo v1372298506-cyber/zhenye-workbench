@@ -131,6 +131,11 @@ const memberInPeriod = (member:any,startDate:string,endDate:string) => {
   const leftAt=beijingMemberDate(member.leftAt);
   return !!joinedAt&&joinedAt<=endDate&&(!leftAt||leftAt>=startDate);
 };
+// Unbound records archived on their manual start date do not contribute to CRM coverage.
+const hasMissingDispatchBinding = (member:StoredMember) => !member.crmEmployeeId && !(
+  !member.active && member.employmentStatus==='LEFT' && member.joinedAtSource==='MANUAL' &&
+  member.leftAt && beijingMemberDate(member.joinedAt)===beijingMemberDate(member.leftAt)
+);
 const leaveDateError = (leaveDate:string,joinedAt:string) => {
   if(!/^\d{4}-\d{2}-\d{2}$/.test(leaveDate)||!Number.isFinite(Date.parse(leaveDate))||new Date(leaveDate).toISOString().slice(0,10)!==leaveDate)return 'INVALID_LEAVE_DATE';
   const joinedDate=beijingMemberDate(joinedAt);
@@ -1244,13 +1249,13 @@ export class ApiController {
     try {
       if(section==='dispatch-city'){
         const raw=await this.crm.dispatchCities({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
-        const partial=scope.bindingRequired&&members.some(member=>!member.crmEmployeeId);
+        const partial=scope.bindingRequired&&members.some(hasMissingDispatchBinding);
         return {section,teamId,brand:effectiveBrand,...period,...dispatchCityCoverage(raw,partial),updatedAt:new Date().toISOString()};
       }
       if(section==='dispatch-top'){
         const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
         const projects=rankDispatchProjects(rows);
-        const partial=bindingRequired&&members.some(member=>!member.crmEmployeeId);
+        const partial=bindingRequired&&members.some(hasMissingDispatchBinding);
         return {section,teamId,brand:effectiveBrand,...period,projects,syncStatus:'SUCCESS',warning:partial?'部分成员未绑定 CRM，榜单仅覆盖已绑定成员。':undefined,updatedAt:new Date().toISOString()};
       }
       if(section==='summary'){
@@ -1463,7 +1468,7 @@ export class ApiController {
     }
     if (section === 'cities') {
       const rows=await this.comparisonCityCoverage(targets.map(target=>({...target,
-        partial:target.members.some(member=>!member.crmEmployeeId),
+        partial:target.members.some(hasMissingDispatchBinding),
       })));
       const values=rows.map(({team,cityReport,status})=>({teamId:team.id,cityReport,status}));
       return {section,groupBy:'team',values};
@@ -1579,7 +1584,7 @@ export class ApiController {
     const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
     const teamIds=new Set(scopedTeams.map((team)=>team.id));const userId=personal?actor.id:requestedUserId;const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
     const periodMembers=userId?allowedMembers.filter(member=>member.id===userId):allowedMembers;const operators=userId?periodMembers:periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(department?true:teamId||userId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length,projectReadSkipped=scope.bindingRequired&&crmEmployeeIds.length===0;
+    const month=endDate.slice(0,7),monthStart=`${month}-01`,monthEnd=[endDate,shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];const scope={brand,...weeklyCrmScope(department?true:teamId||userId,crmEmployeeIds)};const unboundOperatorCount=operators.filter(hasMissingDispatchBinding).length,projectReadSkipped=scope.bindingRequired&&crmEmployeeIds.length===0;
     // The weekly summary must not wait for expensive project attribution. The
     // latter is loaded independently by /metrics/weekly-report/projects.
     const {week,monthData}=await readWeeklySections(this.crm,{startDate,endDate,...scope},{startDate:monthStart,endDate:monthEnd,...scope},section);
@@ -1655,7 +1660,7 @@ export class ApiController {
     if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
     const brand=fixedBrand??requested;
     const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(!personal||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const scope={brand,...weeklyCrmScope(department?true:teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter((member)=>!member.crmEmployeeId).length;
+    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(!personal||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const scope={brand,...weeklyCrmScope(department?true:teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter(hasMissingDispatchBinding).length;
     const base={brand,startDate,endDate,teamId:teamId??null};
     if(scope.bindingRequired&&!crmEmployeeIds.length)return {...base,projectSyncStatus:'STALE' as const,projectWarning:'本组成员尚未绑定 CRM 员工 ID，无法确认本期实际派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
     if((process.env.CRM_GATEWAY_MODE??'mock')!=='gateway')return {...base,projectSyncStatus:'MOCK' as const,projectWarning:'当前为模拟数据，未读取真实 CRM 派单项目。',projects:[],dealOrders:null,dispatchDealRate:null,averageOrderValue:null};
@@ -1755,7 +1760,7 @@ export class ApiController {
     }
     const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
     const crmScope={startDate,endDate,brand:scopeBrand,crmEmployeeIds,bindingRequired:scope!=='BRAND'};
-    const partial=members.some(member=>!member.crmEmployeeId);
+    const partial=members.some(hasMissingDispatchBinding);
     if(section==='dispatch-city')return this.acquisitionCities(crmScope,partial);
     if(section==='dispatch-cycle')return this.acquisitionCycles(crmScope,partial);
 

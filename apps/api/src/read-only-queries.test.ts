@@ -191,6 +191,35 @@ describe('acquisition direction city coverage', () => {
     expect(dispatchDistribution).toHaveBeenCalledTimes(2);
   });
 
+  it('does not hide dispatch shares because of an unbound account archived on its manual start day',async()=>{
+    const [,manager,operator]=state.store.members;
+    manager.crmEmployeeId='234';
+    state.store.members.push({...operator,id:'archive',active:false,employmentStatus:'LEFT',crmEmployeeId:null,
+      joinedAtSource:'MANUAL',joinedAt:'2026-10-26T09:21:00+08:00',leftAt:'2026-10-26T09:21:00+08:00'});
+    state.store.members.push({...operator,id:'former',active:false,employmentStatus:'LEFT',crmEmployeeId:'456',
+      joinedAtSource:'CRM',leftAt:'2026-10-23T09:00:00+08:00'});
+    const api=controller();
+    const dispatchCities=vi.fn().mockResolvedValue({total_dispatch_customers:1,cities:[
+      {city_code:'510100',city_name:'成都市',unresolved:false,dispatch_customers:1},
+    ]});
+    const dispatchProjectCounts=vi.fn().mockResolvedValue([{name:'再生',dispatch_customers:1}]);
+    Object.assign((api as any).crm,{dispatchCities,dispatchProjectCounts});
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://example.invalid');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');
+    const range=['2026-10-01','2026-10-26'] as const;
+    const acquisition=()=>api.acquisitionDirection(manager.id,'2026-10',undefined,'TEAM','dispatch-city',undefined,undefined,...range);
+    const report=(section:string)=>api.salesBoard(manager.id,'team',...range,'ZHENYAN',section);
+    for(const result of [await acquisition(),await report('dispatch-city')]){
+      expect(result).toMatchObject({syncStatus:'SUCCESS',cities:[{share:100}]});
+    }
+    expect(await report('dispatch-top')).toMatchObject({syncStatus:'SUCCESS',warning:undefined,projects:[{share:100}]});
+    expect(dispatchCities).toHaveBeenLastCalledWith(expect.objectContaining({crmEmployeeIds:['234','123','456']}));
+    state.store.members.push({...operator,id:'active-unbound',crmEmployeeId:null});
+    expect(await acquisition()).toMatchObject({syncStatus:'PARTIAL',cities:[{share:null}]});
+    state.store.members=state.store.members.filter((member:any)=>member.id!=='active-unbound');
+    state.store.members.find((member:any)=>member.id==='archive').joinedAt='2026-10-20T09:21:00+08:00';
+    expect(await report('dispatch-city')).toMatchObject({syncStatus:'PARTIAL',cities:[{share:null}]});
+  });
+
   it('distinguishes a month without elapsed days from unbound members and CRM errors', async () => {
     const api = controller();
     const dispatchCities = vi.fn().mockRejectedValue(Error('upstream unavailable'));
