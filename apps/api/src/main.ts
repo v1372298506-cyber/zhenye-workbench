@@ -1701,11 +1701,23 @@ export class ApiController {
     @Query('section') section?:string,
     @Query('brand') brand='ALL',
     @Query('teamId') requestedTeamId?:string,
+    @Query('startDate') requestedStartDate?:string,
+    @Query('endDate') requestedEndDate?:string,
   ) {
     const actor=currentUser(id);
-    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return {error:'INVALID_MONTH'};
-    const today=shanghaiDate(),startDate=`${month}-01`;
-    const endDate=month===today.slice(0,7)?shiftDate(today,-1):shiftDate(shiftMonth(month,1)+'-01',-1);
+    const today=shanghaiDate(),yesterday=shiftDate(today,-1);
+    const customRange=requestedStartDate!==undefined||requestedEndDate!==undefined;
+    let startDate:string,endDate:string;
+    if(customRange){
+      if(!requestedStartDate||!requestedEndDate||!validComparisonPeriod(requestedStartDate,requestedEndDate,yesterday))return {error:'INVALID_DATE_RANGE'};
+      startDate=requestedStartDate;
+      endDate=requestedEndDate;
+    }else{
+      if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return {error:'INVALID_MONTH'};
+      startDate=`${month}-01`;
+      endDate=month===today.slice(0,7)?yesterday:monthEnd(month);
+    }
+    const eligibilityEnd=customRange?endDate:monthEnd(month);
     let members:StoredMember[]=[];
     let scopeBrand:GatewayScope['brand'];
     let memberId:string;
@@ -1734,7 +1746,7 @@ export class ApiController {
       members=store.members.filter(member=>!!member.teamId&&teamIds.has(member.teamId)
         &&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
     }else{
-      const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,startDate,monthEnd(month)));
+      const member=store.members.find(item=>item.id===(requestedMemberId||actor.id)&&item.role!=='SUPER_ADMIN'&&memberInPeriod(item,startDate,eligibilityEnd));
       if(!member||actor.role==='OPERATOR'&&member.id!==actor.id||actor.role==='MANAGER'&&member.teamId!==actor.teamId||isBrandScopedAdmin(actor)&&!canAccessMemberScope(actor,member))return {error:'FORBIDDEN'};
       members=[member];
       scopeBrand=brandForMember(store.teams,member);
@@ -1746,11 +1758,11 @@ export class ApiController {
     if(section==='dispatch-city')return this.acquisitionCities(crmScope,partial);
     if(section==='dispatch-cycle')return this.acquisitionCycles(crmScope,partial);
 
-    const base={month,asOf:endDate,memberId};
+    const base={month:customRange?endDate.slice(0,7):month,asOf:endDate,memberId};
     const unavailable={...base,syncStatus:'STALE',newCustomerDispatchCustomers:null,totalDispatchCustomers:null,directions:[]};
     if(endDate<startDate)return {...base,syncStatus:'SUCCESS',newCustomerDispatchCustomers:0,totalDispatchCustomers:0,directions:[]};
     if(crmScope.bindingRequired&&!crmEmployeeIds.length)return {...unavailable,warning:'当前范围尚未绑定 CRM 员工 ID'};
-    const cacheKey=`${memberId}:${month}:${endDate}`;
+    const cacheKey=`${memberId}:${startDate}:${endDate}`;
     const cached=this.briefingDirectionCache.get(cacheKey);
     if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now())return cached.value;
     const expiresAt=directCrmQueries()?Date.now():new Date(`${shiftDate(today,1)}T00:05:00+08:00`).getTime();

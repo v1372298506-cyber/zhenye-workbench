@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
-import {Alert, Card, Col, Empty, List, Row, Segmented, Select, Skeleton, Space, Typography} from 'antd';
+import {Alert, Card, Col, DatePicker, Empty, List, Row, Segmented, Select, Skeleton, Space, Typography} from 'antd';
 import {RightOutlined} from '@ant-design/icons';
+import dayjs, {type Dayjs} from 'dayjs';
 import {Link} from 'react-router-dom';
 import {api} from '../../api';
 import {roleBrand} from '../../app/access';
@@ -22,7 +23,6 @@ type Brand = 'ALL'|'ZHENYAN'|'YEMEI';
 type ManagedTeam = {id:string;name:string;departmentName:string};
 const brandNames:Record<Brand,string>={ALL:'全部品牌',ZHENYAN:'帧颜',YEMEI:'野美'};
 type DirectionResult = {
-  asOf: string;
   syncStatus: 'SUCCESS' | 'STALE';
   directions: (DirectionItem & {details: DirectionItem[]})[];
 };
@@ -59,7 +59,11 @@ function DirectionProject({item,cycle,busy}: {item: DirectionItem;cycle?:NamedCy
 }
 
 export function AcquisitionDirectionPage({user}: {user: User}) {
-  const month = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date()).slice(0,7);
+  const today=dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
+  const yesterday=today.subtract(1,'day');
+  const [range,setRange]=useState<[Dayjs,Dayjs]>(()=>[yesterday.startOf('month'),yesterday]);
+  const isCurrentMonth=range.every(date=>date.isSame(today,'month'));
+  const lastMonth=today.subtract(1,'month');
   const [result, setResult] = useState<DirectionResult>();
   const [loading, setLoading] = useState(true);
   const [cycles,setCycles] = useState<DirectionCycleResult>();
@@ -74,7 +78,7 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
   const selectedBrand=globalAdmin?brand:fixedBrand;
   const departmentHead=!selectedBrand&&!!user.departmentAdmin;
   const team = user.role === 'MANAGER';
-  const query = new URLSearchParams({month});
+  const query = new URLSearchParams({startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD')});
   if(selectedBrand){query.set('scope','BRAND');query.set('brand',selectedBrand);}
   else if(departmentHead){
     query.set('scope','DEPARTMENT');
@@ -126,19 +130,28 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
   return <main className="page">
     <Space direction="vertical" size={12} style={{marginBottom:18}}>
       <Link to="/">返回工作台</Link>
-      <Typography.Title level={2} style={{margin:0}}>本月获客方向</Typography.Title>
+      <Typography.Title level={2} style={{margin:0}}>{isCurrentMonth?'本月获客方向':'获客方向'}</Typography.Title>
       <Space wrap>
         {globalAdmin&&<Segmented<Brand> aria-label="获客方向品牌" value={brand} onChange={setBrand}
           options={(Object.keys(brandNames) as Brand[]).map(value=>({value,label:brandNames[value]}))}/>}
         {departmentHead&&<Select aria-label="获客方向小组" value={teamId??''} onChange={value=>setTeamId(value||undefined)}
           style={{minWidth:180}} loading={!managedTeams&&!teamListError}
           options={[{value:'',label:'所辖部门汇总'},...(managedTeams??[]).map(item=>({value:item.id,label:`${item.name} · ${item.departmentName}`}))]}/>}
-        <Typography.Text type="secondary">{scopeLabel}派单数据{ready?` · 截至 ${result.asOf}`:''}</Typography.Text>
+        <DatePicker.RangePicker
+          allowClear={false} id={{start:'acquisition-start-date',end:'acquisition-end-date'}}
+          value={range} placeholder={['开始日期','结束日期']} format="YYYY-MM-DD" disabledDate={date=>date.isAfter(yesterday,'day')}
+          presets={[
+            {label:'最近 7 天',value:[yesterday.subtract(6,'day'),yesterday]},
+            {label:'上月',value:[lastMonth.startOf('month'),lastMonth.endOf('month')]},
+          ]}
+          onChange={dates=>{if(dates?.[0]&&dates[1])setRange([dates[0],dates[1]]);}}
+        />
+        <Typography.Text type="secondary">{scopeLabel}派单数据</Typography.Text>
         <RefreshDataButton loading={loading||cycleLoading} onClick={()=>setRetry(value=>value+1)}>刷新方向</RefreshDataButton>
       </Space>
     </Space>
     {teamListError&&<Alert showIcon type="warning" message="小组列表暂时无法读取，请刷新方向。"/>}
-    {loading?<Skeleton active/>:!ready?<Alert showIcon type="warning" message="本月获客方向待确认" description="暂时无法读取 CRM 派单项目，请稍后刷新。"/>:!hasDispatch?<Empty description="本月暂无派单项目"/>:
+    {loading?<Skeleton active/>:!ready?<Alert showIcon type="warning" message="获客方向待确认" description="暂时无法读取 CRM 派单项目，请稍后刷新。"/>:!hasDispatch?<Empty description="所选期间暂无派单项目"/>:
       <>{cycles?.warning&&<Typography.Paragraph type="secondary">{cycles.warning}</Typography.Paragraph>}
       <Row gutter={[16,16]}>{result.directions.map(group=>{
         const cycle=cycles?.directions.find(entry=>entry.name===group.name);
@@ -153,6 +166,6 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
         </Card>
       </Col>;
       })}</Row></>}
-    <DispatchCitiesTopFive active requestPath={`${requestPath}&section=dispatch-city`} refreshKey={JSON.stringify([user.id,user.teamId])}/>
+    <DispatchCitiesTopFive active requestPath={`${requestPath}&section=dispatch-city`} refreshKey={JSON.stringify([user.id,user.teamId,retry])}/>
   </main>;
 }

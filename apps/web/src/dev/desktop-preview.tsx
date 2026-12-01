@@ -273,7 +273,7 @@ export function installDesktopPreview(){
         ]},{name:'再生/胶原',dispatchCustomers:13}]},
         {name:'其他',details:[{name:'眼部整形',dispatchCustomers:20}]},
       ];
-      payload={asOf:yesterday,syncStatus:'SUCCESS',totalDispatchCustomers:100,newCustomerDispatchCustomers:76,
+      payload={asOf:q.get('endDate')??yesterday,syncStatus:'SUCCESS',totalDispatchCustomers:100,newCustomerDispatchCustomers:76,
         directions:groups.map(group=>{
           const dispatchCustomers=group.details.reduce((sum,project)=>sum+project.dispatchCustomers,0);
           return {...group,dispatchCustomers,share:dispatchCustomers,details:group.details.map(project=>({...project,share:project.dispatchCustomers}))};
@@ -314,7 +314,7 @@ export function installDesktopPreview(){
       const personal=acquisition?!q.has('scope'):q.has('userId');
       const counts=personal?[8,4,3,2,1,1,1]:[46,38,11,8,5,4,3];
       const coverageCount=counts.reduce((sum,count)=>sum+count,0);
-      payload={section:'dispatch-city',asOf:acquisition?yesterday:undefined,syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,
+      payload={section:'dispatch-city',asOf:acquisition?(q.get('endDate')??yesterday):undefined,syncStatus:'SUCCESS',totalDispatchCustomers:personal?13:85,coverageCount,
         cities:['北京市','成都市','香港','上海市','广州市','深圳市','城市待确认'].map((cityName,index)=>({
           cityName,cityCode:['110000','510100','810000','310000','440100','440300',null][index],unresolved:index===6,
           dispatchCustomers:counts[index],share:counts[index]/coverageCount*100,

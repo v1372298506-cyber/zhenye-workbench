@@ -154,6 +154,42 @@ describe('acquisition direction city coverage', () => {
     expect(dispatchCities).toHaveBeenCalledTimes(2);
   });
 
+  it('uses the selected cross-month dates for all sections and rejects incomplete or unsettled dates',async()=>{
+    vi.setSystemTime(new Date('2026-11-01T10:00:00+08:00'));
+    state.store.members.push({id:'brand-admin',role:'ZHENYAN_ADMIN',active:true});
+    const api=controller();
+    const dispatchDistribution=vi.fn().mockResolvedValue({dispatch_projects:[],dispatch_customers:0,new_customer_dispatch_customers:0});
+    const dispatchCities=vi.fn().mockResolvedValue({total_dispatch_customers:0,cities:[]});
+    const dispatchProjectCycles=vi.fn().mockResolvedValue([]);
+    Object.assign((api as any).crm,{dispatchDistribution,dispatchCities,dispatchProjectCycles});
+    const start='2026-09-28',end='2026-10-31';
+    const expected={brand:'ZHENYAN',crmEmployeeIds:[],bindingRequired:false,startDate:start,endDate:end};
+    for(const [section,read] of [[undefined,dispatchDistribution],['dispatch-city',dispatchCities],['dispatch-cycle',dispatchProjectCycles]] as const){
+      const report=(startDate?:string,endDate?:string)=>api.acquisitionDirection('brand-admin','2026-11',undefined,'BRAND',section,'ZHENYAN',undefined,startDate,endDate);
+      expect(await report(start,end)).toMatchObject({syncStatus:'SUCCESS'});
+      expect(await report(start)).toEqual({error:'INVALID_DATE_RANGE'});
+      expect(await report(undefined,end)).toEqual({error:'INVALID_DATE_RANGE'});
+      expect(await report('2026-09-31',end)).toEqual({error:'INVALID_DATE_RANGE'});
+      expect(await report(end,start)).toEqual({error:'INVALID_DATE_RANGE'});
+      expect(await report(start,'2026-11-01')).toEqual({error:'INVALID_DATE_RANGE'});
+      expect(read.mock.calls).toEqual([[expected]]);
+    }
+  });
+
+  it('keeps separate cached results for two date ranges ending on the same day',async()=>{
+    vi.stubEnv('CRM_GATEWAY_READ_MODE','legacy-mirror');
+    const api=controller();
+    const dispatchDistribution=vi.fn()
+      .mockResolvedValueOnce({dispatch_projects:[],dispatch_customers:5,new_customer_dispatch_customers:1})
+      .mockResolvedValueOnce({dispatch_projects:[],dispatch_customers:2,new_customer_dispatch_customers:1});
+    Object.assign((api as any).crm,{dispatchDistribution});
+    const report=(startDate:string)=>api.acquisitionDirection('operator','2026-10',undefined,undefined,undefined,undefined,undefined,startDate,'2026-10-25');
+    expect(await report('2026-10-01')).toMatchObject({totalDispatchCustomers:5});
+    expect(await report('2026-10-15')).toMatchObject({totalDispatchCustomers:2});
+    expect(await report('2026-10-01')).toMatchObject({totalDispatchCustomers:5});
+    expect(dispatchDistribution).toHaveBeenCalledTimes(2);
+  });
+
   it('distinguishes a month without elapsed days from unbound members and CRM errors', async () => {
     const api = controller();
     const dispatchCities = vi.fn().mockRejectedValue(Error('upstream unavailable'));
