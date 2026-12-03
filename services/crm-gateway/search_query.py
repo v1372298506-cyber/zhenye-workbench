@@ -935,11 +935,12 @@ class SearchQueries(DirectQueries):
         """Group only equal-window SINGLE-employee scopes; never sum rows.
 
         Teams, brands and shared-channel aliases retain independent union
-        queries. Failed grouped reads never trigger a second full read.
+        queries. First-dispatch groups rejected by the source can fall back
+        to their original, independently authorized scopes.
         """
         read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline)) if addon else (lambda requests:self.analytics.facts(requests,deadline))
         def read_plans(requests, reader):
-            if operation != 'comparison' or len(requests) <= 8:
+            if operation not in {'comparison', 'dispatch_goal'} or len(requests) <= 8:
                 return reader(requests)
             # The provider admits only one heavy team batch at a time.
             # Keep each batch under the provider deadline and preserve order.
@@ -986,11 +987,25 @@ class SearchQueries(DirectQueries):
         # batch transport, never a sum and never an extra sequential round trip.
         mixed=native_plans + [plans[i] for i in remaining]
         responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(requests,deadline))
+        retry = []
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
+            detail = response.get("error", {}).get("detail")
+            if operation == 'dispatch_goal' and detail in {
+                'OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE', 'OPEN_PLATFORM_DATA_UNAVAILABLE',
+            }:
+                retry.extend(planned for planned, _, _ in chunk)
             for planned, person, _ in chunk:
                 values[planned] = response if "error" in response else response["employees"][person]
         for planned, response in zip(remaining, responses[len(native_plans):]):
             values[planned] = response
+        if retry and time.monotonic() < deadline:
+            # The CRM can reject employee dimensions while serving individual
+            # totals. Keep the original scope, metric and deadline, and read
+            # the newest daily scopes first so the home card can recover first.
+            retry.sort(key=lambda index: plans[index][0]['period']['start'], reverse=True)
+            recovered = read_plans([plans[index] for index in retry], read)
+            for planned, response in zip(retry, recovered):
+                values[planned] = response
         return values, len(native_plans)
 
     @staticmethod

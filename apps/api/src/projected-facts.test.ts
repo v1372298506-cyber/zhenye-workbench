@@ -14,6 +14,23 @@ describe('consumer-specific necessary facts',()=>{
   const [result]=await new CrmGatewayClient().facts('dispatch_goal',[scope]);
   expect(result.syncStatus).toBe('SUCCESS');expect(result.values).toEqual({first_dispatch_customers:0});
  });
+ it('checks the latest day for every member before sending older scopes',async()=>{
+  const days=['2026-10-23','2026-10-24','2026-10-25','2026-10-26'];
+  const scopes=Array.from({length:30},(_,index)=>days.map(date=>({...scope,date,crmEmployeeIds:[String(index+1)]}))).flat();
+  const batches:string[][]=[];
+  vi.stubGlobal('fetch',vi.fn(async(_url:string,init:{body:string})=>{
+   const body=JSON.parse(init.body) as {queries:Array<{filters:Array<{field:string;value:string}>}>};
+   const dates=body.queries.map(query=>query.filters.find(filter=>filter.field==='date')!.value);
+   batches.push(dates);
+   return {ok:true,json:async()=>({results:dates.map(date=>({rows:[{first_dispatch_customers:Number(date.slice(-2))}]}))})};
+  }));
+
+  const rows=await new CrmGatewayClient().facts('dispatch_goal',scopes);
+
+  expect(batches.map(batch=>batch.length)).toEqual([100,20]);
+  expect(batches[0].slice(0,30)).toEqual(Array(30).fill(days[3]));
+  expect(rows.map(row=>row.values.first_dispatch_customers)).toEqual(scopes.map(item=>Number(item.date.slice(-2))));
+ });
  it('daily goals do not substitute actual dispatch or valid leads for missing first dispatch',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})})));
   const [result]=await new CrmGatewayClient().facts('dispatch_goal',[scope]);

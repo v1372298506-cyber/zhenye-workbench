@@ -62,7 +62,7 @@ function failedRequestIsTransient(cause:unknown) {
 }
 
 /** Render module feedback only after a bounded, read-only recovery attempt. */
-async function readWithRecovery<T>(path:string,signal?:AbortSignal):Promise<T> {
+async function readWithRecovery<T>(path:string,signal?:AbortSignal,hasUsableResult?:(data:T)=>boolean):Promise<T> {
   const attempt=()=>runLimited(()=>api<T>(path,{dataLoadFeedback:false,...(signal?{signal}:{})}),signal);
   let first:T;
   try{
@@ -72,7 +72,7 @@ async function readWithRecovery<T>(path:string,signal?:AbortSignal):Promise<T> {
     await waitForRetry(signal);
     return attempt();
   }
-  if(!reportNeedsRetry(first))return first;
+  if(hasUsableResult?.(first)||!reportNeedsRetry(first))return first;
   await waitForRetry(signal);
   try{
     const next=await attempt();
@@ -84,10 +84,10 @@ async function readWithRecovery<T>(path:string,signal?:AbortSignal):Promise<T> {
   }
 }
 
-export async function readHomeMetric<T>(path:string,signal?:AbortSignal):Promise<T> {
+export async function readHomeMetric<T>(path:string,signal?:AbortSignal,hasUsableResult?:(data:T)=>boolean):Promise<T> {
   const page=typeof window==='undefined'?undefined:window.location.pathname;
   try{
-    return await readWithRecovery<T>(path,signal);
+    return await readWithRecovery<T>(path,signal,hasUsableResult);
   }catch(cause){
     const label=dataLoadLabel(path,'GET');
     const cancelled=signal?.aborted||cause instanceof Error&&cause.name==='AbortError';

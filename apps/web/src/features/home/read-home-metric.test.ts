@@ -35,6 +35,16 @@ it('keeps the readable rows when the retry returns less information',async()=>{
   expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
 });
 
+it('shows confirmed daily results without repeating a read for pending history',async()=>{
+  const result={rows:[{firstDispatchCustomers:0,history:[{warning:'开放平台查询超时'}]}]};
+  vi.mocked(api).mockResolvedValue(result);
+  const load=readHomeMetric<typeof result>('/metrics/yesterday-lead-completion',undefined,
+    data=>data.rows.some(row=>row.firstDispatchCustomers!=null));
+  await vi.advanceTimersByTimeAsync(800);
+  expect(await load).toBe(result);
+  expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
+});
+
 it('limits concurrent home reads and removes an obsolete queued request',async()=>{
   let release!:(value:unknown)=>void;
   const pending=new Promise(resolve=>{release=resolve;});

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import app
+from open_platform import OpenPlatformError
 from search_query import SearchQueries
 from test_analytics_addons import AddonProvider
 from test_analytics_query import metric
@@ -199,6 +200,35 @@ class GroupedDispatchTest(unittest.TestCase):
         provider=GroupedProvider();provider.query_status=503;reader=SearchQueries(provider,analytics_enabled=True)
         rows=reader.projected_summaries(self.scopes(reader),'dispatch_goal')
         self.assertTrue(all('error' in row for row in rows));self.assertEqual(len(queries(provider)),1)
+
+    def test_rejected_first_dispatch_groups_recover_with_bounded_personal_queries(self):
+        provider = GroupedProvider()
+        requests = []
+        upstream = provider.request
+
+        def request(method, path, payload):
+            if path.endswith('/query/batch'):
+                batch = payload['queries']
+                requests.append(batch)
+                if batch[0]['query'].get('dimensions') == ['employee']:
+                    return {'results': [
+                        {'key': item['key'], 'status': 'error', 'error': {'code': 'source_unavailable'}}
+                        for item in batch
+                    ]}
+                if len(batch) > 8:
+                    raise OpenPlatformError(503, 'OPEN_PLATFORM_DATA_UNAVAILABLE')
+            return upstream(method, path, payload)
+
+        provider.request = request
+        reader = SearchQueries(provider, analytics_enabled=True)
+        people = ('1', '3', '4', '5', '6', '7', '8', '9')
+        scopes = self.scopes(reader, days=('2026-10-12', '2026-10-13'), people=people)
+        rows = reader.projected_summaries(scopes, 'dispatch_goal')
+
+        self.assertEqual([row['rows'][0]['first_dispatch_customers'] for row in rows], [0] * 8 + [2] + [1] * 7)
+        self.assertEqual([len(batch) for batch in requests], [2, 8, 8])
+        self.assertEqual(requests[1][0]['query']['period']['start'][:10], '2026-10-13')
+        self.assertTrue(all(len(item['query']['filters']['employee_ids']) == 1 for batch in requests[1:] for item in batch))
 
     def test_route_accepts_only_first_dispatch_measure_for_daily_profile(self):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)

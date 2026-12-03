@@ -20,10 +20,13 @@ const validatedCycle = ({cycle_days:days,cycle_samples:samples}:GatewayCycle) =>
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
 const scopeKey = (scope:GatewayScope) => JSON.stringify({month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired});
 const periodFor = (scope:GatewayScope) => scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
-const measuredScopeFlights=(operation:string)=>new InFlightScopeReads<GatewayScope,MetricSummary>(promise=>{
+// Finish the latest daily scopes before spending the request budget on older days.
+const orderDispatchScopes=(first:GatewayScope,second:GatewayScope)=>
+  (second.date??second.startDate??'').localeCompare(first.date??first.startDate??'');
+const measuredScopeFlights=(operation:string,orderScopes?:typeof orderDispatchScopes)=>new InFlightScopeReads<GatewayScope,MetricSummary>(promise=>{
   const started=performance.now();recordCrmTiming(operation,'coalesced');
   return promise.finally(()=>recordCrmCoalescedWait(operation,performance.now()-started));
-},{windowMs:()=>currentQuerySignal()?20:0});
+},{windowMs:()=>currentQuerySignal()?20:0,orderScopes});
 const gatewayReadTimeout = () => Number(directCrmQueries()?process.env.CRM_DIRECT_TIMEOUT_MS??50000:process.env.CRM_GATEWAY_TIMEOUT_MS??8000);
 
 const gatewayHeaders = (token:string) => ({
@@ -367,7 +370,7 @@ export class CrmGatewayClient {
       return values.map(value=>({...value,values:Object.fromEntries(Object.entries(value.values).filter(([field])=>allowed.has(field)))}));
     }
     let flights=profile==='member_progress'?this.memberProgressFlights:profile==='customer_count'?this.customerCountFlights:profile==='historical_value'?this.historicalValueFlights:this.profileFlights.get(profile);
-    if(!flights){flights=measuredScopeFlights('profile-scope');this.profileFlights.set(profile,flights);}
+    if(!flights){flights=measuredScopeFlights('profile-scope',profile==='dispatch_goal'?orderDispatchScopes:undefined);this.profileFlights.set(profile,flights);}
     const values=await flights.read(scopes.map(scope=>({key:this.summaryFlightKey(scope),scope})),owned=>this.batchSummaries(owned,mockSeed,0,profile==='historical_value',false,profile),{groupKey:crmPriority()});
     return values.map((value,index)=>this.summaryForScope(value,scopes[index]));
   }
@@ -384,7 +387,8 @@ export class CrmGatewayClient {
       else if(hit&&hit.expiresAt>Date.now()){recordCrmTiming('summary','hit');values.set(key,hit.value as MetricSummary);}
       else missing.set(key,scope);
     }
-    const entries=[...missing.entries()].sort(([a],[b])=>a.localeCompare(b));
+    const entries=[...missing.entries()].sort(([a,first],[b,second])=>
+      (profile==='dispatch_goal'?orderDispatchScopes(first,second):0)||a.localeCompare(b));
     for(let offset=0;offset<entries.length;offset+=100){
       queryCheckpoint();
       const path=profile==='member_progress'?'member-progress-batch':profile==='historical_value'?'historical-value-batch':profile==='customer_count'?'customer-count-batch':profile?`facts-batch/${profile}`:leadsOnly?'lead-summary-batch':historical?'historical-summary-batch':'query-batch';
