@@ -20,6 +20,7 @@ import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
 import { CrmGatewayClient, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
+import {currentQueryDeadline,currentQuerySignal,runQueryRequest} from './query-lifecycle';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
 import {readSummaryPlan,readWeeklySections,needsBrandCrm,resolvedManagerRules} from './crm-read-plan';
@@ -1952,6 +1953,26 @@ export class ApiController {
     return memberIds.length?store.memberVacations({memberIds,startDate:shiftDate(date,-3),endDate:date}):[];
   }
 
+  private async readForegroundDispatchFacts(scopes:GatewayScope[],date:string){
+    if(!scopes.length)return [];
+    if(!directCrmQueries())return this.crm.facts('dispatch_goal',scopes,1);
+    const latest=scopes.filter(scope=>scope.date===date);
+    const history=scopes.filter(scope=>scope.date!==date);
+    const confirmed=latest.length?await this.crm.facts('dispatch_goal',latest,1):[];
+    const parentSignal=currentQuerySignal();
+    const remaining=Math.min(40_000,(currentQueryDeadline()??Infinity)-Date.now()-1_000);
+    let earlier:MetricSummary[]=[];
+    if(confirmed.some(result=>confirmedFirstDispatch(result)!==null)&&history.length&&remaining>0&&!parentSignal?.aborted){
+      // Leave time to send yesterday's results even when the history read expires.
+      const timeout=AbortSignal.timeout(remaining);
+      const signal=parentSignal?AbortSignal.any([parentSignal,timeout]):timeout;
+      earlier=await runQueryRequest({signal,deadline:Date.now()+remaining},
+        ()=>this.crm.facts('dispatch_goal',history,1)).catch(()=>[]);
+    }
+    let latestIndex=0,historyIndex=0;
+    return scopes.map(scope=>scope.date===date?confirmed[latestIndex++]:earlier[historyIndex++]);
+  }
+
   private async readDispatchCompletion(members:StoredMember[],date:string,includeRolling:boolean,
     latestVacations?:Awaited<ReturnType<WorkbenchStore['memberVacations']>>) {
     const historyDates=dispatchCheckDates(date);
@@ -1969,7 +1990,7 @@ export class ApiController {
     const scopes=tasks.map(task=>task.scope);
     const [vacations,results]=await Promise.all([
       latestVacations??this.dispatchVacations(members.map(member=>member.id),date),
-      includeRolling?this.dispatchWarningFacts(scopes):scopes.length?this.crm.facts('dispatch_goal',scopes,1):[],
+      includeRolling?this.dispatchWarningFacts(scopes):this.readForegroundDispatchFacts(scopes,date),
     ]);
     const summaries=new Map(tasks.map((task,index)=>[task.key,results[index]]));
     const rows=members.map(member=>{

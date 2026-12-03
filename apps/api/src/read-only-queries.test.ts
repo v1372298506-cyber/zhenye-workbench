@@ -374,6 +374,20 @@ describe('daily dispatch target integration',()=>{
   expect(guidance).toMatchObject({todayActual:2,requiredToday:3,remainingToday:1});
   expect(state.store.dailyGoals[0].target).toBe(99);
  });
+ it('keeps yesterday confirmed when the separate history read expires',async()=>{
+  const api=controller();
+  const read=(api as any).crm.facts;
+  read.mockImplementationOnce(async(_profile:string,scopes:Array<{date:string}>)=>{
+   expect(scopes.map(scope=>scope.date)).toEqual(['2026-10-26']);
+   return [{...summary,values:{first_dispatch_customers:0}}];
+  }).mockRejectedValueOnce(new Error('CRM history request expired'));
+
+  const result=await api.yesterdayLeadCompletion('manager') as any;
+
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(result.summary).toMatchObject({belowTarget:1,unavailable:0});
+  expect(result.rows[0]).toMatchObject({firstDispatchCustomers:0,status:'BELOW_TARGET',consecutiveMissedDays:null});
+ });
  it('keeps missing first-dispatch data unknown and out of missed-day counts',async()=>{
   const result=await controller().yesterdayLeadCompletion('manager') as any;
   expect(result.rows[0]).toMatchObject({firstDispatchCustomers:null,status:'UNAVAILABLE',consecutiveMissedDays:null});
