@@ -39,6 +39,10 @@ FACT_PROFILES={
     'historical_value':['dispatched_customers','deal_gmv_current_channel'],
 }
 DISPATCH_GOAL_PROFILE = 'dispatch_goal'
+QUALITY_PROFILE = 'customer_quality'
+QUALITY_STARS = tuple(f'filed_quality_rating_{star}_customers' for star in range(1,6))
+QUALITY_RATED = 'filed_quality_rated_customers'
+QUALITY_FIELDS = (*QUALITY_STARS, QUALITY_RATED)
 MEMBER_PROGRESS_RATE_PROFILE = 'member_progress_rate'
 MEMBER_PROGRESS_RATE_FIELDS = ('first_dispatched_customers', 'total_customers')
 MEMBER_PROGRESS_RATE_MEASURES = {'first_dispatch_customers', 'dispatch_rate_total_customers'}
@@ -231,7 +235,7 @@ class AnalyticsQueries:
             if key in meta and (not isinstance(meta[key], str) or not meta[key]):
                 raise invalid()
 
-    def _facts(self, response, requested, count, batch=False):
+    def _facts(self, response, requested, count, batch=False, parse_metrics=None):
         if not isinstance(response, dict):
             raise invalid()
         if not batch or response.get("meta") is not None:
@@ -245,7 +249,7 @@ class AnalyticsQueries:
         effective = response.get("effective_period") if batch else response.get("meta", {}).get("effective_period")
         row_window(row, requested, effective)
         # Never equate generated_at with source completeness.
-        return fact_values(row["metrics"], requested)
+        return parse_metrics(row["metrics"], response.get("meta")) if parse_metrics else fact_values(row["metrics"], requested)
 
     def _employees(self, response, requested, count, batch=False):
         if not isinstance(response, dict):
@@ -281,6 +285,19 @@ class AnalyticsQueries:
 
     def facts(self, plans, deadline):
         return self._plans(plans, deadline, self._facts)
+
+    def quality_facts(self, plans, deadline):
+        def parse_quality(metrics, meta):
+            state = meta.get('current_state_metrics') if isinstance(meta, dict) else None
+            if not isinstance(state, list) or not all(field in state for field in QUALITY_FIELDS):
+                raise invalid()
+            values = {field:scalar(metrics.get(field)) for field in QUALITY_FIELDS}
+            if sum(values[field] for field in QUALITY_STARS) != values[QUALITY_RATED]:
+                raise OpenPlatformError(502, 'OPEN_PLATFORM_QUERY_STATS_CONFLICT')
+            return {**values, 'metric_source':'OPEN_PLATFORM_QUERY'}
+
+        return self._plans(plans, deadline,
+                           lambda response,body,count,batch=False:self._facts(response,body,count,batch,parse_quality))
 
     def employee_facts(self, plans, deadline):
         return self._plans(plans, deadline, self._employees)

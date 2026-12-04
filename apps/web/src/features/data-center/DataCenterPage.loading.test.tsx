@@ -224,3 +224,31 @@ it('opens a specific review shortcut instead of the previously saved tab',async(
   expect(container.querySelector('[data-testid="sales"]')?.parentElement?.hasAttribute('hidden')).toBe(false);
   expect(vi.mocked(api).mock.calls.every(([path])=>!path.includes('/member-comparison')&&!path.includes('/weekly-report'))).toBe(true);
 });
+
+it('loads stars only in their tab, uses its filters, and adds five stars only when returned',async()=>{
+  const mock=vi.mocked(api);
+  mock.mockImplementation(path=>Promise.resolve(path.includes('/customer-quality')
+    ? {syncStatus:'SUCCESS',rated:12,stars:[1,2,3,6,0]}
+    : fallback(path)) as any);
+  await render();
+  expect(mock.mock.calls.some(([path])=>path.includes('/customer-quality'))).toBe(false);
+  mock.mockClear();
+  const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent===label)!.click());
+  await click('客户质量星级');
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain('已评级客户:12');
+  expect(container.textContent).toContain('4 星50%');
+  expect(container.textContent).not.toContain('5 星');
+  mock.mockResolvedValueOnce({syncStatus:'SUCCESS',rated:0,stars:[0,0,0,0,0]});
+  await act(async()=>state.memberChange('member-a'));
+  expect(mock.mock.lastCall?.[0]).toContain('userId=member-a');
+  expect(container.textContent).toContain('所选范围暂无已评级客户。');
+  expect(container.textContent).toContain('4 星—');
+  mock.mockResolvedValueOnce({syncStatus:'SUCCESS',rated:3,stars:[0,0,0,2,1]});
+  await click('刷新星级');
+  expect(container.textContent).toContain('5 星33.33%');
+  mock.mockResolvedValueOnce({syncStatus:'UNAVAILABLE',rated:null,stars:null});
+  await click('刷新星级');
+  expect(container.textContent).toContain('上次成功加载的数据');
+  expect(container.textContent).toContain('5 星33.33%');
+});

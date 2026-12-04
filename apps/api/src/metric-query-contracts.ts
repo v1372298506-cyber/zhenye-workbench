@@ -35,6 +35,9 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv'])&&!body.funnelWarning:fields(body.monthData,['gmv','firstDispatchCustomers'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
  '/metrics/weekly-report/cycle':cycle,
+ '/metrics/customer-quality':body=>record(body)&&body.syncStatus==='SUCCESS'&&Number.isSafeInteger(body.rated)
+   &&Array.isArray(body.stars)&&body.stars.length===5&&body.stars.every((value:unknown)=>Number.isSafeInteger(value))
+   &&body.stars.reduce((sum:number,value:number)=>sum+value,0)===body.rated,
  '/metrics/weekly-report/deal-breakdown':body=>record(body)&&body.syncStatus==='SUCCESS'&&fields(body,['sameMonthFiledGmv']),
  '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),
  '/metrics/acquisition-direction':body=>record(body)&&(body.section==='dispatch-city'?cityCoverage(body)

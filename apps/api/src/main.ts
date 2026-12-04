@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
-import { CrmGatewayClient, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
+import { CrmGatewayClient, customerQualityRated, customerQualityStars, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
 import {currentQueryDeadline,currentQuerySignal,runQueryRequest} from './query-lifecycle';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
@@ -1636,6 +1636,20 @@ export class ApiController {
     const [amount]=await withCrmPriority('reference',()=>this.crm.dealFilingBreakdowns([selection.scope]));
     const sameMonthFiledGmv=amount?.sameMonthFiledGmv??null;
     return {syncStatus:sameMonthFiledGmv===null?'UNAVAILABLE':'SUCCESS',sameMonthFiledGmv};
+  }
+  @Get('metrics/customer-quality') async customerQuality(@Headers('x-demo-user') id:string|undefined,
+    @Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),
+    @Query('endDate') endDate=shanghaiDate(),@Query('teamId') teamId?:string,@Query('userId') userId?:string) {
+    if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
+    const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,teamId,userId);
+    if('error' in selection)return selection;
+    if(selection.hasUnbound)return {syncStatus:'UNBOUND',rated:null,stars:null,warning:'所选范围有成员未绑定 CRM 员工 ID。'};
+    const [result]=await withCrmPriority('reference',()=>this.crm.facts('customer_quality',[selection.scope]));
+    const rated=result?.values[customerQualityRated];
+    const stars=customerQualityStars.map(field=>result?.values[field]);
+    if(result?.syncStatus!=='SUCCESS'||result.warning||!Number.isSafeInteger(rated)||stars.some(value=>!Number.isSafeInteger(value)))
+      return {syncStatus:'UNAVAILABLE',rated:null,stars:null,warning:result?.warning};
+    return {syncStatus:'SUCCESS',rated,stars};
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};

@@ -9,6 +9,7 @@ const dataModules:Record<string,string>={
   '/metrics/weekly-report/deal-breakdown':'当月建档成交金额',
   '/metrics/sales-board':'成交分析',
   '/metrics/member-comparison':'成员对比',
+  '/metrics/customer-quality':'客户质量星级',
   '/metrics/member-progress':'目标进度',
   '/metrics/historical-dispatch-value':'历史派单客户价值',
   '/metrics/historical-dispatch-values':'历史派单客户价值',

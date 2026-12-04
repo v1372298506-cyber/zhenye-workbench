@@ -24,7 +24,7 @@ from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClien
 from statistics_query import StatisticsQueries, count_query
 from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
-from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
+from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, QUALITY_PROFILE, QUALITY_FIELDS, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
 from query_lifecycle import check_cancelled,remaining_budget
 import dispatch_rate
 import analytics_addons
@@ -552,6 +552,13 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
+        if operation == QUALITY_PROFILE:
+            deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
+            if self.analytics_enabled:
+                self.analytics.available(deadline)
+                if set(QUALITY_FIELDS) <= self.analytics.supported_metrics:
+                    return self._analytics_calculate(operation,scopes,deadline)
+            return [{'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_REQUIRED'}} for _ in scopes]
         if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE}:
             requested = {'first_dispatched_customers'} if operation=='dispatch_goal' else set(MEMBER_PROGRESS_RATE_FIELDS)
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
@@ -703,6 +710,8 @@ class SearchQueries(DirectQueries):
             selected = ['first_dispatched_customers']
         elif operation == MEMBER_PROGRESS_RATE_PROFILE:
             selected = list(MEMBER_PROGRESS_RATE_FIELDS)
+        elif operation == QUALITY_PROFILE:
+            selected = list(QUALITY_FIELDS)
         addon_fields = (list(analytics_addons.S01) if operation in {'summary','comparison'} else ['first_dispatched_customers'])+['total_customers']
         if operation=='comparison':
             addon_fields=[field for field in addon_fields if field in self.analytics.supported_metrics]
@@ -716,7 +725,7 @@ class SearchQueries(DirectQueries):
             or set(selected+addon_fields)<=self.analytics.employee_group_metrics)
         if inline_addons:
             selected=list(dict.fromkeys(selected+addon_fields))
-        use_addon_reader=operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} or inline_addons
+        use_addon_reader=operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE, QUALITY_PROFILE} or inline_addons
         try:
             self._prefetch_analytics_scope(source, metrics, scopes)
             for index, scope in enumerate(scopes):
@@ -739,8 +748,11 @@ class SearchQueries(DirectQueries):
                 except OpenPlatformError as error:
                     results[index] = {"error": {"status": error.status, "detail": error.detail}}
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
-            queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline,
-                addon=use_addon_reader)
+            if operation == QUALITY_PROFILE:
+                queried = self.analytics.quality_facts(plans, deadline)
+            else:
+                queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline,
+                    addon=use_addon_reader)
             if operation=='comparison' and inline_addons:
                 queried=self._recover_comparison_core(scopes,owners,queried,metrics,deadline)
             addon_values={}
@@ -1174,7 +1186,7 @@ class SearchQueries(DirectQueries):
         return self._operation("lead_summary", scopes)
 
     def projected_summaries(self, scopes, profile):
-        if profile not in set(FACT_PROFILES)|{'dispatch_goal', DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE} or not 1 <= len(scopes) <= 100:
+        if profile not in set(FACT_PROFILES)|{'dispatch_goal', DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE, QUALITY_PROFILE} or not 1 <= len(scopes) <= 100:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_BATCH")
         return self._operation(profile, scopes)
 

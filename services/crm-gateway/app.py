@@ -30,7 +30,7 @@ from direct_query import DirectQueries, direct_queries_enabled
 from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
-from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE,MEMBER_PROGRESS_RATE_PROFILE,MEMBER_PROGRESS_RATE_MEASURES
+from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE,MEMBER_PROGRESS_RATE_PROFILE,MEMBER_PROGRESS_RATE_MEASURES,QUALITY_PROFILE,QUALITY_FIELDS
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -769,6 +769,7 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         DEAL_FILING_PROFILE: DEAL_FILING_MEASURES,
         DISPATCH_GOAL_PROFILE: {'first_dispatch_customers'},
         MEMBER_PROGRESS_RATE_PROFILE: MEMBER_PROGRESS_RATE_MEASURES,
+        QUALITY_PROFILE: set(QUALITY_FIELDS),
     }
     if profile in FACT_PROFILES:
         allowed_measures = {FACTS[field] for field in FACT_PROFILES[profile]}
@@ -790,7 +791,7 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         except Exception as error:
             raise to_http(error)
     try:
-        if profile == DEAL_FILING_PROFILE:
+        if profile in {DEAL_FILING_PROFILE, QUALITY_PROFILE}:
             reader = direct_queries() if direct_queries_enabled() else None
             if isinstance(reader, SearchQueries):
                 return {"results": reader.projected_summaries(scopes, profile)}
@@ -860,7 +861,7 @@ def customer_count_batch(body: BatchQuery, authorization: Optional[str] = Header
 @app.post('/v1/facts-batch/{profile}')
 def facts_batch(profile:str,body:BatchQuery,authorization:Optional[str]=Header(default=None)):
     authorize(authorization)
-    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE}:raise HTTPException(400,'unsupported facts profile')
+    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE, QUALITY_PROFILE}:raise HTTPException(400,'unsupported facts profile')
     return _query_batch(body,authorization,profile=profile)
 
 

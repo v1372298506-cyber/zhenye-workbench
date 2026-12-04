@@ -279,6 +279,8 @@ export function installDesktopPreview(){
           return {...group,dispatchCustomers,share:dispatchCustomers,details:group.details.map(project=>({...project,share:project.dispatchCustomers}))};
         })};
     }
+    else if(path==='/metrics/customer-quality')payload=scenario==='crm-error'
+      ?{syncStatus:'UNAVAILABLE',rated:null,stars:null}:{syncStatus:'SUCCESS',rated:84,stars:[12,16,32,24,0]};
     else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
       ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};
     else if(path==='/metrics/weekly-report/deal-breakdown')payload=scenario==='crm-error'

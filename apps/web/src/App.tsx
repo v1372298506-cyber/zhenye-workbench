@@ -31,6 +31,7 @@ import { SectionReads,type DataSection } from './features/data-center/section-re
 import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
 import {WeeklyAverageDealCycle} from './features/data-center/WeeklyAverageDealCycle';
 import {WeeklyFiledDealAmount,weeklyFiledDealLabel} from './features/data-center/WeeklyFiledDealAmount';
+import {CustomerQualityRatings} from './features/data-center/CustomerQualityRatings';
 import {WeeklyDispatchCities} from './features/data-center/WeeklyDispatchCities';
 import {periodDispatchCustomerValue} from './features/data-center/weekly-metrics';
 import {WeeklyHistoricalDispatchValue} from './features/data-center/WeeklyHistoricalDispatchValue';
@@ -64,6 +65,7 @@ import {
   ReadOutlined,
   MailOutlined,
   CalendarOutlined,
+  StarOutlined,
   DownOutlined,
   EllipsisOutlined,
   PlusOutlined,
@@ -1723,12 +1725,13 @@ type WeeklyReport={brand:BrandKey;startDate:string;endDate:string;month:string;t
 type WeeklyCore=Omit<WeeklyReport,'monthData'>&{coreOutcomes?:{dispatchDealRate:number|null;averageOrderValue:number|null};summary?:Summary;monthData?:WeeklyReport['monthData'];periodGoals?:{gmv:number|null;firstDispatchCustomers:number|null}};
 type WeeklyMonth=Pick<WeeklyReport,'goals'|'monthData'>;
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
-type DataCenterView = 'WEEK'|'SALES'|'COMPARE';
+type DataCenterView = 'WEEK'|'SALES'|'COMPARE'|'QUALITY';
 function dataCenterView(search:string):DataCenterView|undefined {
   const view=new URLSearchParams(search).get('view');
   if(view==='report')return 'WEEK';
   if(view==='compare')return 'COMPARE';
   if(view==='sales')return 'SALES';
+  if(view==='quality')return 'QUALITY';
 }
 
 export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useWorkspace>;requestedView?:DataCenterView}){
@@ -1743,7 +1746,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const initialUserId=isOperator?data.user?.id:data.members.some(member=>member.id===savedScope.userId&&member.active&&(!initialTeamId||member.teamId===initialTeamId)&&(initialBrand==='ALL'||data.teams.some(team=>team.id===member.teamId&&team.brand===initialBrand)))?savedScope.userId:undefined;
   const savedStart=dayjs(savedScope.start),savedEnd=dayjs(savedScope.end);const initialRange:[dayjs.Dayjs,dayjs.Dayjs]=savedScope.start&&savedScope.end&&savedStart.isValid()&&savedEnd.isValid()&&!savedStart.isAfter(savedEnd)?[savedStart,savedEnd]:defaultWeekRange();
   const [brand,setBrand]=useState<BrandKey>(initialBrand);const [teamId,setTeamId]=useState<string|undefined>(initialTeamId);const [userId,setUserId]=useState<string|undefined>(initialUserId);const [range,setRange]=useState<[dayjs.Dayjs,dayjs.Dayjs]>(initialRange);const [result,setResult]=useState<DataCenterResult>();const [weekly,setWeekly]=useState<WeeklyCore>();const [loading,setLoading]=useState(false);const [weeklyLoading,setWeeklyLoading]=useState(false);const [error,setError]=useState('');const [weeklyError,setWeeklyError]=useState('');
-  const [centerView,setCenterView]=useState<DataCenterView>(requestedView??(savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':'WEEK'));
+  const [centerView,setCenterView]=useState<DataCenterView>(requestedView??(savedScope.view==='SALES'?'SALES':savedScope.view==='COMPARE'?'COMPARE':savedScope.view==='QUALITY'?'QUALITY':'WEEK'));
   const [salesVisited,setSalesVisited]=useState(centerView==='SALES');
   const [salesRefresh,setSalesRefresh]=useState(0);
   useEffect(()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({brand,teamId,userId,start:range[0].format('YYYY-MM-DD'),end:range[1].format('YYYY-MM-DD'),view:centerView}));}catch{/* 浏览器禁止存储时仍可正常使用筛选 */}},[storageKey,brand,teamId,userId,range,centerView]);
@@ -1801,7 +1804,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
     if(parts.includes('month')){setMonthly(undefined);setMonthLoading(true);setMonthError('');}
   };
   const readVisible=(view:typeof centerView)=>{
-    if(view==='COMPARE')return;
+    if(view==='COMPARE'||view==='QUALITY')return;
     if(view==='SALES'){
       void readSection('summary');
       return;
@@ -1816,10 +1819,10 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const baseScope=JSON.stringify([data.user?.id,data.user?.role,data.user?.departmentTeamId,brand,teamId,range[0].valueOf(),range[1].valueOf()]);
   useEffect(()=>{
     clearSections();
-    setLoading(activeView.current!=='COMPARE');
+    setLoading(activeView.current==='WEEK'||activeView.current==='SALES');
     setWeeklyLoading(activeView.current==='WEEK');
     setMonthLoading(activeView.current==='WEEK');
-    if(activeView.current==='COMPARE')return;
+    if(activeView.current==='COMPARE'||activeView.current==='QUALITY')return;
     const timer=window.setTimeout(()=>readVisible(activeView.current),220);
     return()=>window.clearTimeout(timer);
   },[baseScope,userId]);
@@ -1846,7 +1849,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const goalNumber=(value:number|null|undefined,unit:string)=>value==null?'—':`${value.toLocaleString('zh-CN',{maximumFractionDigits:2})}${unit}`;
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
-    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{centerView!=='COMPARE'&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
+    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{(centerView==='WEEK'||centerView==='SALES')&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
     <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'当前对比范围（在下方继续筛选）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&(isAdminRole(data.user?.role)||departmentView)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
       value={teamId??''} style={{minWidth:180}}
       options={[{value:'',label:'当前范围全部团队'},...scopedTeams.map((team)=>({value:team.id,label:team.name}))]}
@@ -1854,10 +1857,10 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
     {centerView!=='COMPARE'&&!isOperator&&<Select allowClear aria-label="筛选成员" placeholder="全部成员" showSearch optionFilterProp="label"
       value={userId??''} style={{minWidth:180}}
       options={[{value:'',label:teamId?'整个团队':'当前范围全部成员'},...members.map((member)=>({value:member.id,label:`${member.name} · ${member.username}`}))]}
-      onChange={(value)=>setUserId(value||undefined)}/>}{centerView!=='COMPARE'&&<RefreshDataButton type="primary" loading={loading||weeklyLoading||monthLoading} onClick={load}>刷新</RefreshDataButton>}</Flex></Card>
+      onChange={(value)=>setUserId(value||undefined)}/>}{(centerView==='WEEK'||centerView==='SALES')&&<RefreshDataButton type="primary" loading={loading||weeklyLoading||monthLoading} onClick={load}>刷新</RefreshDataButton>}</Flex></Card>
     <Segmented block aria-label="数据中心模块" className="data-center-tabs" value={centerView}
       onChange={value=>{
-        if(value==='COMPARE'){
+        if(value==='COMPARE'||value==='QUALITY'){
           sectionReads.current.reset();
           setLoading(false);
           setWeeklyLoading(false);
@@ -1879,8 +1882,10 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
         {label:'周报/月报',value:'WEEK',icon:<CalendarOutlined/>},
         {label:'成员对比',value:'COMPARE',icon:<TeamOutlined/>},
         {label:'成交分析',value:'SALES',icon:<BarChartOutlined/>},
+        {label:'客户质量星级',value:'QUALITY',icon:<StarOutlined/>},
       ]}/>
-    <div hidden={centerView==='COMPARE'}>
+    {centerView==='QUALITY'&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery}/>}
+    <div hidden={centerView==='COMPARE'||centerView==='QUALITY'}>
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
     {centerView==='WEEK'&&weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
     {centerView==='WEEK'&&monthError&&<Card className="panel"><Typography.Text type="warning">{monthError}</Typography.Text></Card>}
