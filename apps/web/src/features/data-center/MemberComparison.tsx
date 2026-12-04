@@ -167,7 +167,6 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page,pages);
   const offset = (currentPage - 1) * pageSize;
-  const defaultPageIds = rowIds(preliminary.slice(offset,offset + pageSize));
   const allIds = sortByDetail ? rowIds(filtered) : '';
   const historyCache=useComparisonCache<History>();
   const breakdownCache=useComparisonCache<DealBreakdown>();
@@ -184,7 +183,9 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     return {...row,[sort.key]:value};
   }),sort.key,sort.descending) : preliminary;
   const visible = sorted.slice(offset,offset + pageSize);
-  const ids = detailsReady ? rowIds(visible) : defaultPageIds;
+  // Existing detail values stay visible while sorting. New detail requests
+  // wait for the final page so they never read a provisional set of rows.
+  const ids = detailsReady ? rowIds(visible) : '';
   const cities = useComparisonDetails('cities',scope,ids,active,detailRevision,groupBy,validCities,enqueue);
   const projects = useComparisonDetails('projects',scope,ids,active,detailRevision,groupBy,validProjects,enqueue);
   const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,detailRevision,groupBy,validDealBreakdown,enqueue,breakdownCache);

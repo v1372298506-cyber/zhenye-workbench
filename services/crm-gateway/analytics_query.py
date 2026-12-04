@@ -39,6 +39,9 @@ FACT_PROFILES={
     'historical_value':['dispatched_customers','deal_gmv_current_channel'],
 }
 DISPATCH_GOAL_PROFILE = 'dispatch_goal'
+MEMBER_PROGRESS_RATE_PROFILE = 'member_progress_rate'
+MEMBER_PROGRESS_RATE_FIELDS = ('first_dispatched_customers', 'total_customers')
+MEMBER_PROGRESS_RATE_MEASURES = {'first_dispatch_customers', 'dispatch_rate_total_customers'}
 
 
 def invalid():

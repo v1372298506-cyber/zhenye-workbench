@@ -1296,7 +1296,7 @@ export class ApiController {
       return {members:contributions};
     }catch{return {error:'CRM_QUERY_FAILED'};}
   }
-  @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('includeRate') includeRate='true') {
+  @Get('metrics/member-progress') async memberProgress(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('includeRate') includeRate='true',@Query('section') section?:string) {
     const actor=currentUser(id);
     const teamId=actor.role==='MANAGER'||actor.role==='OPERATOR'?actor.teamId:requestedTeamId;
     if(actor.role!=='OPERATOR'&&(!teamId||!store.teams.some((team)=>team.id===teamId)))return {error:'INVALID_TEAM'};
@@ -1306,12 +1306,14 @@ export class ApiController {
     const members=actor.role==='OPERATOR'?[actor]:store.members.filter((member)=>member.teamId===teamId&&isCurrentTeamMember(member)&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
     const brand=brandForTeam(store.teams,teamId);
     const scopes=members.map(member=>({startDate,endDate,brand,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true}));
-    const summaries=includeRate==='false'?await this.crm.facts('member_progress_core',scopes,4):await this.crm.memberProgressSummaries(scopes,4);
+    const rateOnly=section==='rate';
+    const summaries=rateOnly?await withCrmPriority('reference',()=>this.crm.facts('member_progress_rate',scopes,4))
+      :includeRate==='false'?await this.crm.facts('member_progress_core',scopes,4):await this.crm.memberProgressSummaries(scopes,4);
     const rows=members.map((member,index)=>{
       const result=summaries[index];
       return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,syncedAt:result.syncedAt,warning:result.warning,bound:!!member.crmEmployeeId};
     });
-    return {teamId:teamId??'',startDate,endDate,rows};
+    return {teamId:teamId??'',startDate,endDate,rows,...(rateOnly?{section:'rate'}:{})};
   }
   @Get('metrics/personal-dashboard') async personalDashboard(@Headers('x-demo-user') id:string|undefined,@Query('date') requestedDate?:string){
     const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};

@@ -205,6 +205,28 @@ it.each([
  }
 });
 
+it('waits for the final sorted page before asking for its projects or regions',async()=>{
+ let finishHistory!:()=>void;
+ vi.mocked(api).mockImplementation(path=>{
+   if(detailQuery(path).get('section')==='history'&&!finishHistory)
+    return new Promise(resolve=>{finishHistory=()=>resolve(fixture(path));}) as any;
+   return Promise.resolve(fixture(path)) as any;
+ });
+ await render();
+ const sort=container.querySelector('select[aria-label="排序指标"]') as HTMLSelectElement;
+ await act(async()=>{sort.value='historyValue';sort.dispatchEvent(new Event('change',{bubbles:true}));});
+ await loadDetails();
+ expect(detailCalls('projects')).toHaveLength(0);
+ expect(detailCalls('cities')).toHaveLength(0);
+ expect(container.textContent).toContain('完成后更新排序');
+ await act(async()=>finishHistory());
+ await loadDetails();
+ expect(container.querySelector('tbody th b')?.textContent).toBe('成员12');
+ expect(detailCalls('projects').map(memberIds)).toHaveLength(1);
+ expect(memberIds(detailCalls('projects')[0])).toContain('m12');
+ expect(memberIds(detailCalls('cities')[0])).toContain('m12');
+});
+
 it('keeps amount breakdown pending when the separately read total differs',async()=>{
  vi.mocked(api).mockImplementation(path=>Promise.resolve(detailQuery(path).get('section')==='deal-breakdown'
    ? {values:memberIds(path).map(memberId=>({memberId,sameMonthFiledGmv:1,otherMonthFiledGmv:2}))}

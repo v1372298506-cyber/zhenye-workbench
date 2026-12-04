@@ -24,7 +24,7 @@ from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClien
 from statistics_query import StatisticsQueries, count_query
 from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
-from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
+from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
 from query_lifecycle import check_cancelled,remaining_budget
 import dispatch_rate
 import analytics_addons
@@ -552,11 +552,12 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
-        if operation == 'dispatch_goal':
+        if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE}:
+            requested = {'first_dispatched_customers'} if operation=='dispatch_goal' else set(MEMBER_PROGRESS_RATE_FIELDS)
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics_enabled:
                 self.analytics.available(deadline)
-                if 'first_dispatched_customers' in self.analytics.supported_metrics:
+                if requested <= self.analytics.supported_metrics:
                     return self._analytics_calculate(operation,scopes,deadline)
             # Missing optional capability is unknown, never a repeat-dispatch
             # substitute or a new full-history scan.
@@ -700,6 +701,8 @@ class SearchQueries(DirectQueries):
             selected = ["dispatched_customers", "filed_dispatched_customers"]
         if operation == 'dispatch_goal':
             selected = ['first_dispatched_customers']
+        elif operation == MEMBER_PROGRESS_RATE_PROFILE:
+            selected = list(MEMBER_PROGRESS_RATE_FIELDS)
         addon_fields = (list(analytics_addons.S01) if operation in {'summary','comparison'} else ['first_dispatched_customers'])+['total_customers']
         if operation=='comparison':
             addon_fields=[field for field in addon_fields if field in self.analytics.supported_metrics]
@@ -713,7 +716,7 @@ class SearchQueries(DirectQueries):
             or set(selected+addon_fields)<=self.analytics.employee_group_metrics)
         if inline_addons:
             selected=list(dict.fromkeys(selected+addon_fields))
-        use_addon_reader=operation=='dispatch_goal' or inline_addons
+        use_addon_reader=operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} or inline_addons
         try:
             self._prefetch_analytics_scope(source, metrics, scopes)
             for index, scope in enumerate(scopes):
@@ -766,7 +769,7 @@ class SearchQueries(DirectQueries):
                 if "error" in value:
                     results[index] = value
                     continue
-                if operation=='dispatch_goal' and value.get('first_dispatch_customers') is None:
+                if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} and value.get('first_dispatch_customers') is None:
                     results[index]={'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_FIRST_DISPATCH_UNAVAILABLE'}}
                     continue
                 if operation == "dispatch_distribution":
@@ -940,7 +943,7 @@ class SearchQueries(DirectQueries):
         """
         read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline)) if addon else (lambda requests:self.analytics.facts(requests,deadline))
         def read_plans(requests, reader):
-            if operation not in {'comparison', 'dispatch_goal'} or len(requests) <= 8:
+            if operation not in {'comparison', 'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} or len(requests) <= 8:
                 return reader(requests)
             # The provider admits only one heavy team batch at a time.
             # Keep each batch under the provider deadline and preserve order.
@@ -990,7 +993,7 @@ class SearchQueries(DirectQueries):
         retry = []
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
             detail = response.get("error", {}).get("detail")
-            if operation == 'dispatch_goal' and detail in {
+            if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} and detail in {
                 'OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE', 'OPEN_PLATFORM_DATA_UNAVAILABLE',
             }:
                 retry.extend(planned for planned, _, _ in chunk)
@@ -1171,7 +1174,7 @@ class SearchQueries(DirectQueries):
         return self._operation("lead_summary", scopes)
 
     def projected_summaries(self, scopes, profile):
-        if profile not in set(FACT_PROFILES)|{'dispatch_goal', DEAL_FILING_PROFILE} or not 1 <= len(scopes) <= 100:
+        if profile not in set(FACT_PROFILES)|{'dispatch_goal', DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE} or not 1 <= len(scopes) <= 100:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_BATCH")
         return self._operation(profile, scopes)
 

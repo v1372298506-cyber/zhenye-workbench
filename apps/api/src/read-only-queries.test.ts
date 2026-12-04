@@ -363,6 +363,20 @@ describe('data center scoped weekly and sales views',()=>{
  });
 });
 
+it('keeps the rate-only progress query inside the manager team and gives it reference priority',async()=>{
+  const api=controller();
+  const capture=(api as any).crm.facts;
+  capture.mockImplementation(async(profile:string,scopes:any[])=>{
+    expect(profile).toBe('member_progress_rate');
+    expect(crmPriority()).toBe('reference');
+    expect(scopes.map(scope=>scope.crmEmployeeIds)).toEqual([[],['123']]);
+    expect(scopes.every(scope=>scope.brand==='ZHENYAN'&&scope.startDate==='2026-10-24'&&scope.endDate==='2026-10-26')).toBe(true);
+    return [{...summary,values:{}},{...summary,values:{first_dispatch_customers:1,rate_total_customers:2}}];
+  });
+  const result=await api.memberProgress('manager','outside','2026-10-24','2026-10-26','true','rate');
+  expect(result).toMatchObject({section:'rate',teamId:'team',rows:[{memberId:'manager',bound:false,values:{}},{memberId:'operator',values:{first_dispatch_customers:1,rate_total_customers:2}}]});
+});
+
 describe('daily dispatch target integration',()=>{
  it('ignores historical lead targets and compares first dispatch, not valid leads or repeat dispatch',async()=>{
   state.store.dailyGoals=[{id:'old',date:'LONG_TERM',userId:'operator',target:99}];

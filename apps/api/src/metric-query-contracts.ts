@@ -19,7 +19,9 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/historical-dispatch-values':body=>record(body)&&array(body.values,history)&&(!body.teamAverage||history(body.teamAverage)),
  '/metrics/brand-summary':body=>record(body)&&summary(body.month)&&summary(body.today),
  '/metrics/sales-board':body=>record(body)&&(body.section==='dispatch-city'?cityCoverage(body):body.section==='dispatch-top'?body.syncStatus==='SUCCESS'&&projects(body.projects):body.section==='summary'?fields(body.summary,['gmv','deal_orders','deal_customers']):body.section==='current'||body.section==='previous'?record(body[body.section])&&fields(body[body.section],['gmv','deal_orders','deal_customers'])&&Array.isArray(body[body.section].dispatch_projects)&&Array.isArray(body[body.section].deal_projects):Array.isArray(body.members)?array(body.members,row=>record(row)&&row.status==='SUCCESS'&&row.previousStatus==='SUCCESS'&&record(row.current)&&record(row.previous)):record(body.current)&&record(body.previous)),
- '/metrics/member-progress':body=>record(body)&&array(body.rows,row=>record(row)&&fields(row.values,['total_customers','valid_leads','dispatch_customers','gmv','deal_orders','dispatch_deal_customers'])),
+ '/metrics/member-progress':body=>record(body)&&array(body.rows,row=>record(row)&&
+   fields(row.values,body.section==='rate'?['first_dispatch_customers','rate_total_customers']:
+     ['total_customers','valid_leads','dispatch_customers','gmv','deal_orders','dispatch_deal_customers'])),
  '/metrics/personal-dashboard':body=>record(body)&&typeof body.syncStatus==='string',
  '/metrics/personal-benchmarks':body=>record(body)&&record(body.benchmark)&&'customerAverage' in body.benchmark,
  '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary)&&!body.summary.funnelWarning:Array.isArray(body.rows)),

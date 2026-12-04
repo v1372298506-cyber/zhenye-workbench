@@ -230,6 +230,25 @@ class GroupedDispatchTest(unittest.TestCase):
         self.assertEqual(requests[1][0]['query']['period']['start'][:10], '2026-10-13')
         self.assertTrue(all(len(item['query']['filters']['employee_ids']) == 1 for batch in requests[1:] for item in batch))
 
+    def test_member_progress_rate_reads_only_atomic_dispatch_and_filing_counts(self):
+        provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        rows=reader.projected_summaries(self.scopes(reader),'member_progress_rate')
+        self.assertTrue(all('rows' in row for row in rows))
+        values=rows[0]['rows'][0]
+        self.assertEqual(values['first_dispatch_customers'],2)
+        self.assertIsInstance(values['dispatch_rate_total_customers'],int)
+        self.assertNotIn('deal_amount',values)
+        self.assertEqual(len(queries(provider)),1)
+        self.assertEqual(set(queries(provider)[0]['metrics']),{'first_dispatched_customers','total_customers'})
+
+    def test_member_progress_rate_route_accepts_only_the_two_dispatch_measures(self):
+        provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
+        body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],measures=['first_dispatch_customers','dispatch_rate_total_customers'],
+            filters=[app.Filter(field='date',op='eq',value='2026-10-13'),app.Filter(field='crm_employee_ids',op='eq',value='1')],limit=1)])
+        with patch.object(app,'authorize'),patch.object(app,'direct_queries_enabled',return_value=True),patch.object(app,'direct_queries',return_value=reader):
+            result=app.facts_batch('member_progress_rate',body)
+        self.assertEqual(result['results'][0]['rows'][0]['first_dispatch_customers'],2)
+
     def test_route_accepts_only_first_dispatch_measure_for_daily_profile(self):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
         body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],measures=['first_dispatch_customers'],filters=[app.Filter(field='date',op='eq',value='2026-10-13'),app.Filter(field='crm_employee_ids',op='eq',value='1')],limit=1)])

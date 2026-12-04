@@ -10,7 +10,7 @@ vi.mock('../../api',()=>({api:vi.fn()}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any}));
 vi.mock('antd',()=>{
   const Box=({children}:any)=><div>{children}</div>;
-  return {Alert:({message}:any)=><div>{message}</div>,Button:({children,onClick}:any)=><button onClick={onClick}>{children}</button>,Card:Box,DatePicker:Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}}),Form:Object.assign(Box,{useForm:()=>[{}],Item:Box}),Input:Box,InputNumber:Box,Modal:Box,Select:Box,Space:Box,Tag:Box,message:{useMessage:()=>[{success:vi.fn(),error:vi.fn()},null]}};
+  return {Alert:({message,action}:any)=><div>{message}{action}</div>,Button:({children,onClick}:any)=><button onClick={onClick}>{children}</button>,Card:Box,DatePicker:Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}}),Form:Object.assign(Box,{useForm:()=>[{}],Item:Box}),Input:Box,InputNumber:Box,Modal:Box,Select:Box,Space:Box,Tag:Box,message:{useMessage:()=>[{success:vi.fn(),error:vi.fn()},null]}};
 });
 vi.mock('../../shared/components/CrmDataStatus',()=>({CrmDataStatus:()=>null}));
 vi.mock('../../shared/components/BoundedTable',()=>({BoundedTable:({dataSource,columns}:any)=><div>{dataSource.map((row:any)=><div key={row.id}>{columns.find((column:any)=>column.title==='历史派单客户价值 · 元').render(null,row)}</div>)}</div>}));
@@ -55,6 +55,7 @@ it('shows core progress before slow dispatch rates and uses the later matching d
   const result={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31',rows:[row]};
   vi.mocked(api).mockImplementation(path=>path.includes('includeRate=false')?Promise.resolve(result) as any:path.startsWith('/metrics/member-progress?')?slow.promise:Promise.resolve({values:[],teamAverage:base}) as any);
   await render();expect(container.textContent).not.toContain('108');expect(container.textContent).toContain('读取中');
+  expect(vi.mocked(api).mock.calls.map(([path])=>path)).toContainEqual(expect.stringContaining('&section=rate'));
   slow.resolve({...result,rows:[{...row,values:{...row.values,total_customers:100,rate_total_customers:102,first_dispatch_customers:68}}]});await flush();
   expect(container.textContent).toContain('66.67 %');expect(container.textContent).toContain('68');expect(container.textContent).not.toContain('108');
 });
@@ -63,4 +64,10 @@ it('keeps core progress when the separately loaded dispatch rate fails',async()=
   const result={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31',rows:[row]};
   vi.mocked(api).mockImplementation(path=>path.includes('includeRate=false')?Promise.resolve(result) as any:path.startsWith('/metrics/member-progress?')?Promise.reject(new Error('timeout')):Promise.resolve({values:[],teamAverage:base}) as any);
   await render();expect(container.textContent).not.toContain('108');expect(container.textContent).toContain('派单率暂时无法读取');
+  expect(container.textContent).toContain('30,000');
+  vi.mocked(api).mockClear().mockResolvedValueOnce({...result,rows:[{...row,values:{first_dispatch_customers:0,rate_total_customers:102}}]});
+  await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='重试派单指标')!.click());
+  await flush();
+  expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual([expect.stringContaining('&section=rate')]);
+  expect(container.textContent).toContain('0 %');expect(container.textContent).toContain('30,000');
 });

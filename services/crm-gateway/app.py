@@ -30,7 +30,7 @@ from direct_query import DirectQueries, direct_queries_enabled
 from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
-from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE
+from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE,MEMBER_PROGRESS_RATE_PROFILE,MEMBER_PROGRESS_RATE_MEASURES
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -765,9 +765,17 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
     authorize(authorization)
     if not 1 <= len(body.queries) <= 100:
         raise HTTPException(400, "invalid batch size")
+    special_measures = {
+        DEAL_FILING_PROFILE: DEAL_FILING_MEASURES,
+        DISPATCH_GOAL_PROFILE: {'first_dispatch_customers'},
+        MEMBER_PROGRESS_RATE_PROFILE: MEMBER_PROGRESS_RATE_MEASURES,
+    }
+    if profile in FACT_PROFILES:
+        allowed_measures = {FACTS[field] for field in FACT_PROFILES[profile]}
+    else:
+        allowed_measures = special_measures.get(profile, {'valid_customers'} if leads_only else ALLOWED_MEASURES)
     scopes = []
     for item in body.queries:
-        allowed_measures = DEAL_FILING_MEASURES if profile == DEAL_FILING_PROFILE else {'first_dispatch_customers'} if profile==DISPATCH_GOAL_PROFILE else {FACTS[field] for field in FACT_PROFILES[profile]} if profile in FACT_PROFILES else {"valid_customers"} if leads_only else ALLOWED_MEASURES
         if item.version != "1.0" or item.dimensions or item.limit != 1 or set(item.measures) != allowed_measures:
             raise HTTPException(400, "unsupported query shape")
         if any(value.op != "eq" or value.field not in ALLOWED_FILTERS for value in item.filters):
@@ -852,7 +860,7 @@ def customer_count_batch(body: BatchQuery, authorization: Optional[str] = Header
 @app.post('/v1/facts-batch/{profile}')
 def facts_batch(profile:str,body:BatchQuery,authorization:Optional[str]=Header(default=None)):
     authorize(authorization)
-    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE}:raise HTTPException(400,'unsupported facts profile')
+    if profile not in set(FACT_PROFILES)|{DISPATCH_GOAL_PROFILE, DEAL_FILING_PROFILE, MEMBER_PROGRESS_RATE_PROFILE}:raise HTTPException(400,'unsupported facts profile')
     return _query_batch(body,authorization,profile=profile)
 
 

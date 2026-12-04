@@ -31,6 +31,21 @@ describe('consumer-specific necessary facts',()=>{
   expect(batches[0].slice(0,30)).toEqual(Array(30).fill(days[3]));
   expect(rows.map(row=>row.values.first_dispatch_customers)).toEqual(scopes.map(item=>Number(item.date.slice(-2))));
  });
+ it('requests only the matched dispatch facts and leaves a missing denominator unknown',async()=>{
+  const row={first_dispatch_customers:12,dispatch_rate_basis:'first-dispatched-v2',dispatch_rate_total_customers:20,total_customers:40,deal_amount:400};
+  const fetch=vi.fn(async(_url:string,options:{body:string})=>{
+   const request=JSON.parse(options.body);
+   expect(request.queries[0].measures).toEqual(['first_dispatch_customers','dispatch_rate_total_customers']);
+   return {ok:true,json:async()=>({results:[
+    {rows:[row]}, {rows:[{...row,first_dispatch_customers:0,dispatch_rate_total_customers:null}]},
+   ]})};
+  });
+  vi.stubGlobal('fetch',fetch);
+  const [complete,partial]=await new CrmGatewayClient().facts('member_progress_rate',[scope,{...scope,crmEmployeeIds:['124']}]);
+  expect(fetch.mock.calls[0][0]).toBe('http://gateway.test/v1/facts-batch/member_progress_rate');
+  expect(complete.values).toEqual({first_dispatch_customers:12,rate_total_customers:20,dispatch_rate:60});
+  expect(partial.values).toEqual({first_dispatch_customers:0});
+ });
  it('daily goals do not substitute actual dispatch or valid leads for missing first dispatch',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})})));
   const [result]=await new CrmGatewayClient().facts('dispatch_goal',[scope]);
