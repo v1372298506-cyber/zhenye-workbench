@@ -68,3 +68,12 @@ it('counts a usable data center summary with unavailable optional metrics as par
   expect(queryDataStatus({...fixtures['weekly-report'] as object,funnelWarning},true,'/metrics/weekly-report')).toBe('partial');
   expect(queryDataStatus({monthData:{gmv:100,firstDispatchCustomers:null}},true,'/metrics/weekly-report')).toBe('partial');
 });
+
+it('records incomplete comparison project rows and pending dispatch history as partial',()=>{
+  expect(queryDataStatus({section:'projects',groupBy:'team',values:[{teamId:'team',status:'UNAVAILABLE',projects:null}]},true,
+    '/metrics/member-comparison')).toBe('partial');
+  expect(queryDataStatus({section:'history',historyRows:[],pendingHistory:0},true,
+    '/metrics/yesterday-lead-completion')).toBe('complete');
+  expect(queryDataStatus({section:'history',historyRows:[{memberId:'person'}],pendingHistory:1},true,
+    '/metrics/yesterday-lead-completion')).toBe('partial');
+});

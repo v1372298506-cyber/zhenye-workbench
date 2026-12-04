@@ -374,6 +374,21 @@ describe('daily dispatch target integration',()=>{
   expect(guidance).toMatchObject({todayActual:2,requiredToday:3,remainingToday:1});
   expect(state.store.dailyGoals[0].target).toBe(99);
  });
+ it('loads yesterday and earlier dates independently with the same team scope',async()=>{
+  const api=controller();
+  const read=(api as any).crm.facts;
+  read.mockImplementation(async(_profile:string,scopes:Array<{date:string}>)=>
+   scopes.map(()=>({...summary,values:{first_dispatch_customers:1}})));
+
+  const daily=await api.yesterdayLeadCompletion('manager',undefined,'yesterday') as any;
+  const history=await api.yesterdayLeadCompletion('manager',undefined,'history') as any;
+
+  expect(daily.rows[0]).toMatchObject({memberId:'operator',status:'BELOW_TARGET',consecutiveMissedDays:null});
+  expect(history.historyRows[0]).toMatchObject({memberId:'operator',consecutiveMissedDays:4});
+  expect(read.mock.calls.map(([,scopes]:any)=>scopes.map((scope:any)=>scope.date)))
+   .toEqual([['2026-10-26'],['2026-10-25','2026-10-24','2026-10-23']]);
+  expect(await api.yesterdayLeadCompletion('operator',undefined,'history')).toEqual({error:'FORBIDDEN'});
+ });
  it('keeps yesterday confirmed when the separate history read expires',async()=>{
   const api=controller();
   const read=(api as any).crm.facts;
@@ -483,8 +498,12 @@ describe('dispatch warning reports and inbox',()=>{
   });
   await api.refreshDispatchWarnings();
   expect(peak).toBe(1);
-  expect(read.mock.calls.some(([,scopes]:any)=>scopes.length===100)).toBe(true);
-  expect(read.mock.calls.every(([,scopes]:any)=>scopes.length<=100)).toBe(true);
+  expect(read.mock.calls[0][1]).toHaveLength(32);
+  const scopeOrder=read.mock.calls.flatMap(([,scopes]:any)=>scopes.filter((scope:any)=>scope.brand==='ZHENYAN').map((scope:any)=>
+   scope.date==='2026-10-26'?0:scope.startDate?1:2));
+  expect(scopeOrder).toEqual([...scopeOrder].sort());
+  expect(scopeOrder).toContain(2);
+  expect(read.mock.calls.every(([,scopes]:any)=>scopes.length<=32)).toBe(true);
   const report=await api.dispatchWarnings('manager') as any;
   expect(report.pendingMembers).toBe(0);
   expect(report.rows.filter((row:any)=>row.memberId.startsWith('extra-')).map((row:any)=>row.memberId).sort())

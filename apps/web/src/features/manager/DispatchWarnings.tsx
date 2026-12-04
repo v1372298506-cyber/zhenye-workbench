@@ -44,7 +44,7 @@ export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=
   scopeKey:string;teamId?:string;compact?:boolean;department?:boolean;personal?:boolean;
 }){
   const nav=useNavigate();
-  const {data}=useDispatchWarnings(scopeKey,teamId);
+  const {data,failed,loading}=useDispatchWarnings(scopeKey,teamId);
   const open=(kind:Kind,scopedTeam=teamId)=>{
     const query=new URLSearchParams({kind});
     if(scopedTeam)query.set('teamId',scopedTeam);
@@ -53,10 +53,11 @@ export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=
   const count=(kind:Kind)=>data?data.rows.filter(row=>row.kinds.includes(kind)).length:null;
   const display=(kind:Kind)=>{
     const total=count(kind);
-    if(total===null)return ' · —';
-    if(!total&&(data?.pendingTeams||data?.pendingMembers))return ' · 待确认';
+    if(total===null)return failed?' · 暂不可用':loading?' · 读取中':' · 待确认';
+    const pending=Boolean(data?.pendingTeams||data?.pendingMembers);
+    if(!total&&pending)return ' · 待确认';
     if(personal)return total?' · 已触发':'';
-    return ` · ${total} 人`;
+    return pending?` · 已确认 ${total} 人`:` · ${total} 人`;
   };
   if(compact)return <Space wrap>
     <Button type="link" onClick={()=>open('LOW_7')}>{labels.LOW_7}{display('LOW_7')}</Button>

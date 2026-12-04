@@ -29,7 +29,7 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
    :body.section==='deal-breakdown'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'
      &&fields(row,['sameMonthFiledGmv','otherMonthFiledGmv']))
    :body.section==='cycle'?body.groupBy==='team'&&array(body.values,row=>record(row)&&typeof row.teamId==='string'&&cycle(row))
-   :body.section==='projects'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'&&(row.status==='SUCCESS'?projects(row.projects):['UNBOUND','UNAVAILABLE'].includes(row.status)&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),
+   :body.section==='projects'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'&&(row.status==='SUCCESS'?projects(row.projects):row.status==='UNBOUND'&&row.projects===null)):Array.isArray(body.teams)&&array(body.rows,row=>record(row)&&typeof row.id==='string'&&typeof row.syncStatus==='string')),
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv'])&&!body.funnelWarning:fields(body.monthData,['gmv','firstDispatchCustomers'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
  '/metrics/weekly-report/cycle':cycle,
@@ -44,7 +44,9 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/manager-dashboard/records':body=>record(body)&&Array.isArray(body.rows),
  '/metrics/manager-dashboard/benchmark':body=>record(body)&&record(body.benchmark)&&typeof body.syncStatus==='string',
  '/metrics/manager-dashboard':body=>record(body)&&Array.isArray(body.rows)&&body.rows.every((row:any)=>row.onLeave||row.crmReadable===true),
- '/metrics/yesterday-lead-completion':body=>record(body)&&Array.isArray(body.rows)&&record(body.summary)&&body.summary.unavailable===0,
+ '/metrics/yesterday-lead-completion':body=>record(body)&&(body.section==='history'
+   ?Array.isArray(body.historyRows)&&body.pendingHistory===0
+   :Array.isArray(body.rows)&&record(body.summary)&&body.summary.unavailable===0),
  '/metrics/dispatch-warnings':body=>record(body)&&typeof body.date==='string'&&typeof body.startDate==='string'
    &&Array.isArray(body.rows)&&Array.isArray(body.teams)&&body.pendingMembers===0&&body.pendingTeams===0,
  '/metrics/admin-yesterday-briefing':body=>record(body)&&typeof body.syncStatus==='string',

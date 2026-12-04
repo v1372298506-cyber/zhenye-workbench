@@ -3,6 +3,7 @@ import dayjs from 'dayjs';
 import {useEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Button,Card,Drawer,Empty,Progress,Segmented,Skeleton,Space,Tag,Typography } from 'antd';
+import {api} from '../../api';
 import type { User, YesterdayLeadCompletion } from '../../types';
 import { readHomeMetric } from '../home/read-home-metric';
 import { DispatchWarningsEntry } from './DispatchWarnings';
@@ -23,6 +24,28 @@ const streakTag=(days:number|null)=>{
 };
 
 type CompletionScope = 'DEPARTMENT'|'OWN_TEAM'|'ACTIVE_TEAM';
+type HistoricalCompletion={
+  section:'history';date:string;
+  historyRows:Array<{memberId:string;history:YesterdayLeadCompletion['rows'][number]['history'];consecutiveMissedDays:number|null}>;
+};
+
+function withDispatchHistory(daily:YesterdayLeadCompletion,earlier:HistoricalCompletion):YesterdayLeadCompletion{
+  if(daily.date!==earlier.date||!Array.isArray(earlier.historyRows))return daily;
+  const byMember=new Map(earlier.historyRows.map(row=>[row.memberId,row]));
+  const rows=daily.rows.map(row=>{
+    const history=byMember.get(row.memberId);
+    if(!history)return row;
+    return {...row,history:[row.history[0],...history.history],
+      consecutiveMissedDays:row.status==='BELOW_TARGET'?history.consecutiveMissedDays:row.consecutiveMissedDays};
+  });
+  const incomplete=rows.filter(row=>row.status==='BELOW_TARGET');
+  return {...daily,rows,summary:{...daily.summary,
+    consecutive2:incomplete.filter(row=>row.consecutiveMissedDays===2).length,
+    consecutive3:incomplete.filter(row=>(row.consecutiveMissedDays??0)>=3).length,
+    consecutive4:incomplete.filter(row=>(row.consecutiveMissedDays??0)>=4).length,
+  }};
+}
+
 
 export function HomeYesterdayLeadCompletion({user,updatedAt}:{user:User;updatedAt?:string|null}) {
   const scopeKey=JSON.stringify([user.id,user.role,user.departmentAdmin,user.ownManagerTeamId,user.departmentTeamId,user.teamId]);
@@ -33,15 +56,34 @@ function ScopedYesterdayLeadCompletion({user,scopeKey,updatedAt}:{user:User;scop
   const departmentHead=Boolean(user.departmentAdmin);
   const [scope,setScope]=useState<CompletionScope>(departmentHead?'DEPARTMENT':'ACTIVE_TEAM');
   const [refresh,setRefresh]=useState(0);
-  const [loaded,setLoaded]=useState<{scope:CompletionScope;refresh:number;data?:YesterdayLeadCompletion;failed?:boolean}>();
+  const [loaded,setLoaded]=useState<{scope:CompletionScope;refresh:number;data?:YesterdayLeadCompletion;
+    failed?:boolean;historyLoading?:boolean}>();
 
   useEffect(()=>{
     const controller=new AbortController();
-    // Display confirmed daily results as soon as the report returns.
-    void readHomeMetric<YesterdayLeadCompletion>(`/metrics/yesterday-lead-completion?scope=${scope}`,controller.signal,
-      data=>data.rows?.some(row=>row.firstDispatchCustomers!=null&&row.status!=='ON_LEAVE')??false)
-      .then(data=>{if(!controller.signal.aborted)setLoaded({scope,refresh,data});})
-      .catch(()=>{if(!controller.signal.aborted)setLoaded({scope,refresh,failed:true});});
+    const path=`/metrics/yesterday-lead-completion?scope=${scope}`;
+    const load=async()=>{
+      let daily:YesterdayLeadCompletion;
+      try{
+        daily=await readHomeMetric<YesterdayLeadCompletion>(`${path}&section=yesterday`,controller.signal,
+          data=>data.rows?.some(row=>row.firstDispatchCustomers!=null&&row.status!=='ON_LEAVE')??false);
+      }catch{
+        if(!controller.signal.aborted)setLoaded({scope,refresh,failed:true});
+        return;
+      }
+      if(controller.signal.aborted)return;
+      const historyLoading=daily.section==='yesterday'&&daily.rows.some(row=>row.firstDispatchCustomers!=null);
+      setLoaded({scope,refresh,data:daily,historyLoading});
+      if(!historyLoading)return;
+      try{
+        const history=await api<HistoricalCompletion>(`${path}&section=history`,
+          {signal:controller.signal,dataLoadFeedback:false});
+        if(!controller.signal.aborted)setLoaded({scope,refresh,data:withDispatchHistory(daily,history)});
+      }catch{
+        if(!controller.signal.aborted)setLoaded({scope,refresh,data:daily});
+      }
+    };
+    void load();
     return ()=>controller.abort();
   },[scope,refresh,updatedAt]);
 
@@ -53,13 +95,13 @@ function ScopedYesterdayLeadCompletion({user,scopeKey,updatedAt}:{user:User;scop
     options={[{value:'DEPARTMENT',label:'整个部门'},{value:'OWN_TEAM',label:'本组'}]}/>
     :departmentView?<Tag color="purple">整个部门</Tag>:undefined;
   return <ManagerYesterdayLeadCompletion key={scope} anchorId="yesterday-dispatch"
-    data={result?.data} loading={!result} departmentView={departmentView} scopeControl={scopeControl}
+    data={result?.data} loading={!result} historyLoading={!!result?.historyLoading} departmentView={departmentView} scopeControl={scopeControl}
     error={result?.failed?'请检查 CRM 连接后重新读取。':undefined} onRetry={()=>setRefresh(value=>value+1)}
     warningEntry={<DispatchWarningsEntry compact scopeKey={scopeKey+':'+scope} teamId={teamId} department={departmentHead}/>}/>;
 }
 
-function ManagerYesterdayLeadCompletion({data,loading,error,onRetry,warningEntry,anchorId,departmentView,scopeControl}:{
-  anchorId:string;data?:YesterdayLeadCompletion;loading:boolean;error?:string;onRetry:()=>void;
+function ManagerYesterdayLeadCompletion({data,loading,historyLoading,error,onRetry,warningEntry,anchorId,departmentView,scopeControl}:{
+  anchorId:string;data?:YesterdayLeadCompletion;loading:boolean;historyLoading:boolean;error?:string;onRetry:()=>void;
   warningEntry:ReactNode;departmentView:boolean;scopeControl?:ReactNode;
 }){
   const rows=data?.rows??[],summary=data?.summary;
@@ -103,7 +145,7 @@ function ManagerYesterdayLeadCompletion({data,loading,error,onRetry,warningEntry
         {detailRows.length?memberDetails:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={detailPending?'暂无已确认的结果':`暂无符合条件的${peopleLabel}`}/>}
       </Drawer>
 
-      {streakPending&&<Typography.Text className="manager-lead-disclaimer" type="secondary">待确认的指标显示「—」，已确认的部分人数显示「≥」。</Typography.Text>}
+      {historyLoading?<Typography.Text className="manager-lead-disclaimer" type="secondary">正在读取前几天的派单数据。</Typography.Text>:streakPending&&<Typography.Text className="manager-lead-disclaimer" type="secondary">待确认的指标显示「—」，已确认的部分人数显示「≥」。</Typography.Text>}
       {summary?.onLeave?<Typography.Text className="manager-lead-disclaimer" type="secondary">昨日排休 {summary.onLeave} 人，已从昨日考核排除。</Typography.Text>:null}
       {summary?.unavailable? <Typography.Text className="manager-lead-disclaimer" type="secondary">{summary.unavailable} 位成员的 CRM 数据待确认，未计入未完成或连续未完成。</Typography.Text>:null}
     </>}
