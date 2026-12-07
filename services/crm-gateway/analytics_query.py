@@ -207,12 +207,24 @@ class AnalyticsQueries:
         finally:
             self._capability_lock.release()
 
-    def _meta(self, meta, requested, resolved_count, batch=False, effective=None):
+    def _meta(self, meta, requested, resolved_count, batch=False, effective=None, *, explicit_batch_scope=False):
         if not isinstance(meta,dict):raise invalid()
         expected={'contract_version':CONTRACT,'basis_group':'channel_current','channel_basis':'customer_current','consistency':'source_snapshot'}
         if any((not batch or key in meta) and meta.get(key)!=value for key,value in expected.items()):raise invalid()
         window(effective if batch else meta.get("effective_period"),requested['period'])
-        if meta.get("resolved_channel_count") != str(resolved_count):
+        filters = requested.get("filters", {})
+        channels = filters.get("channel_ids")
+        # The documented S01 batch omits this count without employee filters.
+        # Trust the provider's whole-batch authorization only for exact explicit
+        # channel lists. Categories and employee intersections need scope evidence.
+        omitted_for_explicit_list = (
+            explicit_batch_scope and batch and "resolved_channel_count" not in meta
+            and meta.get("basis_group") == "channel_current" and meta.get("consistency") == "source_snapshot"
+            and set(filters) == {"channel_ids", "include_disabled"} and filters["include_disabled"] is True
+            and isinstance(channels, list) and len(channels) == resolved_count > 0
+            and len(set(channels)) == resolved_count
+        )
+        if not omitted_for_explicit_list and meta.get("resolved_channel_count") != str(resolved_count):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
         if requested.get('filters',{}).get('employee_ids') and self.employee_filters:
             employee_scope=meta.get('employee_scope')

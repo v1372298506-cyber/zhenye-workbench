@@ -52,6 +52,7 @@ export function DispatchCitiesTopFive({requestPath, active, refreshKey}: {
 }) {
   const [revision, setRevision] = useState(0);
   const [settled, setSettled] = useState<{key: string; report?: DispatchCityReport; error?: string}>();
+  const bypass = useRef({revision:0,refreshKey});
   const completed = useRef<{key: string; report: DispatchCityReport} | undefined>(undefined);
   const key = JSON.stringify([requestPath, refreshKey, revision]);
   const current = settled?.key === key ? settled : undefined;
@@ -64,7 +65,9 @@ export function DispatchCitiesTopFive({requestPath, active, refreshKey}: {
     }
     setSettled(undefined);
     const controller = new AbortController();
-    api<DispatchCityReport>(requestPath, {signal: controller.signal})
+    const force=bypass.current.revision!==revision||bypass.current.refreshKey!==refreshKey;
+    bypass.current={revision,refreshKey};
+    api<DispatchCityReport>(requestPath, {signal:controller.signal,dispatchCityView:force?'refresh':'reuse'})
       .then(report => {
         if (controller.signal.aborted) return;
         if (!['SUCCESS', 'PARTIAL'].includes(report.syncStatus) || !Array.isArray(report.cities)) throw Error('unavailable');

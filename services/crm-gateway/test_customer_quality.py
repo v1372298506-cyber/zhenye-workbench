@@ -60,6 +60,13 @@ class CustomerQualityTest(unittest.TestCase):
                     raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
                 return super().response(body)
 
+            def request(self, method, path, payload):
+                response = super().request(method, path, payload)
+                if path.endswith("/query/batch"):
+                    for item in response["results"]:
+                        item["meta"].pop("resolved_channel_count", None)
+                return response
+
         for reject in (False, True):
             with self.subTest(reject=reject):
                 provider = WindowedProvider()
@@ -72,7 +79,11 @@ class CustomerQualityTest(unittest.TestCase):
                     self.assertFalse(any(path.endswith("/customers/search") for _, path, _ in provider.calls))
                 else:
                     self.assertEqual(result["rows"][0][QUALITY_TOTAL], 16)
-                    valid_parts = [body for _, path, body in provider.calls if path.endswith("/query")][1:]
+                    singles = [body for _, path, body in provider.calls if path.endswith("/query")]
+                    batches = [body for _, path, body in provider.calls if path.endswith("/query/batch")]
+                    self.assertEqual(len(singles), 1)
+                    self.assertEqual(len(batches), 1)
+                    valid_parts = [part["query"] for part in batches[0]["queries"]]
                     self.assertEqual([(part["filters"]["channel_ids"], part["period"]["start"][:10],
                                        part["period"]["end"][:10]) for part in valid_parts], [
                         (["10"], "2026-10-01", "2026-10-08"), (["10"], "2026-10-08", "2026-10-15"),

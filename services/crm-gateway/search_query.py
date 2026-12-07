@@ -539,7 +539,7 @@ class SearchQueries(DirectQueries):
         self._flight_lock = threading.Lock()
         self._flights: dict[str, dict[str, Any]] = {}
         self.scheduler = QueryScheduler()
-        self.statistics = StatisticsQueries(self.request, QueryScheduler(capacity=2))
+        self.statistics = StatisticsQueries(self.request, QueryScheduler(capacity=2), self._coalesce)
         self.analytics = AnalyticsQueries(self.statistics)
         self.analytics_enabled = analytics_enabled
 
@@ -856,22 +856,39 @@ class SearchQueries(DirectQueries):
                 totals[index] = {"first_dispatch_customers": count}
 
     def _read_quality_total_windows(self, fields, parts, start, end, deadline):
-        total = 0
+        plans = []
         # Lifetime-first customers can occur in exactly one time window and
         # one current channel. Require every non-overlapping part to succeed.
         for filters, channel_count in parts:
             low = start
             while low < end:
-                if time.monotonic() >= deadline:
-                    return None
                 high = min(low + timedelta(days=7), end)
                 window = analytics_addons.request(low.isoformat(), (high - timedelta(days=1)).isoformat(), filters, fields)
-                part = analytics_addons.summary(self.analytics, [(window, channel_count)], deadline)[0]
+                plans.append((window, channel_count))
+                low = high
+        total = 0
+        for offset in range(0, len(plans), 4):
+            if time.monotonic() >= deadline:
+                return None
+            chunk = plans[offset:offset + 4]
+            values = analytics_addons.summary(self.analytics, chunk, deadline, explicit_batch_scope=True)
+            if len(values) != len(chunk):
+                return None
+            for plan, part in zip(chunk, values):
                 count = part.get("first_dispatch_customers")
                 if type(count) is not int or count < 0:
-                    return None
+                    detail = part.get("error", {}).get("detail")
+                    if len(chunk) == 1 or detail not in {
+                        "OPEN_PLATFORM_DATA_UNAVAILABLE", "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE",
+                        "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE", "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED",
+                        "OPEN_PLATFORM_QUERY_TIMEOUT",
+                    } or time.monotonic() >= deadline:
+                        return None
+                    single = analytics_addons.summary(self.analytics, [plan], deadline)[0]
+                    count = single.get("first_dispatch_customers")
+                    if type(count) is not int or count < 0:
+                        return None
                 total += count
-                low = high
         return total
 
     @staticmethod

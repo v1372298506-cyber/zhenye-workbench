@@ -1,6 +1,6 @@
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import dayjs from 'dayjs';
-import {useEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
+import {useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Button,Card,Drawer,Empty,Progress,Segmented,Skeleton,Space,Tag,Typography } from 'antd';
 import {api} from '../../api';
@@ -56,12 +56,15 @@ function ScopedYesterdayLeadCompletion({user,scopeKey,updatedAt}:{user:User;scop
   const departmentHead=Boolean(user.departmentAdmin);
   const [scope,setScope]=useState<CompletionScope>(departmentHead?'DEPARTMENT':'ACTIVE_TEAM');
   const [refresh,setRefresh]=useState(0);
+  const attemptedRefresh=useRef(0);
   const [loaded,setLoaded]=useState<{scope:CompletionScope;refresh:number;data?:YesterdayLeadCompletion;
     failed?:boolean;historyLoading?:boolean}>();
 
   useEffect(()=>{
     const controller=new AbortController();
-    const path=`/metrics/yesterday-lead-completion?scope=${scope}`;
+    const manual=attemptedRefresh.current!==refresh;
+    attemptedRefresh.current=refresh;
+    const path=`/metrics/yesterday-lead-completion?scope=${scope}${manual?'&refresh=true':''}`;
     const load=async()=>{
       let daily:YesterdayLeadCompletion;
       try{

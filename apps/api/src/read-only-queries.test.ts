@@ -12,7 +12,7 @@ beforeEach(()=>{
  state.store.departments=[];
  Object.assign(state.store,{members:[{id:'admin',role:'SUPER_ADMIN',active:true},{id:'manager',role:'MANAGER',active:true,teamId:'team',joinedAt:'2026-01-01T00:00:00+08:00'},{id:'operator',role:'OPERATOR',active:true,employmentStatus:'IN_SERVICE',teamId:'team',crmEmployeeId:'123',joinedAt:'2026-01-01T00:00:00+08:00',joinedAtSource:'CRM'}],teams:[{id:'team',brand:'ZHENYAN',name:'Team'}],dailyReports:[{id:'report',userId:'operator',date:'2026-10-26',privateMessages:20,updatedAt:'2026-10-27T08:00:00+08:00',accountDetails:[{account:'fixture',platform:'抖音',status:'NORMAL'}]}],dailyGoals:[],goals:[],tasks:[],learningModules:[],learningProgress:[]});
  const followUp={id:'follow',teamId:'team',memberId:'operator',dimension:'ACCOUNT_COUNT',baselineValue:0,targetValue:1,status:'YELLOW',submissionStatus:'PENDING',dueAt:new Date('2026-10-25T18:00:00+08:00')};
- Object.assign(state.store,{operatingAccounts:vi.fn(async()=>[{id:'account',userId:'operator',platform:'抖音',status:'NORMAL'}]),saveOperatingAccounts:vi.fn(),memberVacations:vi.fn(async()=>[]),managementAlertRules:vi.fn(async()=>[{dimension:'ACCOUNT_COUNT',scopeType:'TEAM',scopeId:'team',benchmarkType:'FIXED',fixedValue:2,yellowRatio:.9,redRatio:.4,minimumSample:0,enabled:true,version:1}]),managementFollowUps:vi.fn(async()=>structuredClone([followUp])),managementAlertStates:vi.fn(async()=>[]),updateManagementFollowUp:vi.fn(async()=>({})),upsertManagementAlertState:vi.fn(async(value:any)=>value),upsertManagementAlertEvent:vi.fn(async()=>({})),effectivenessHistory:vi.fn(async()=>[]),upsertEffectivenessSnapshots:vi.fn(async()=>({})),save:vi.fn(async()=>({}))});
+ Object.assign(state.store,{operatingAccounts:vi.fn(async()=>[{id:'account',userId:'operator',platform:'抖音',status:'NORMAL'}]),saveOperatingAccounts:vi.fn(),memberVacations:vi.fn(async()=>[]),dispatchWarningDays:vi.fn(async()=>[]),managementAlertRules:vi.fn(async()=>[{dimension:'ACCOUNT_COUNT',scopeType:'TEAM',scopeId:'team',benchmarkType:'FIXED',fixedValue:2,yellowRatio:.9,redRatio:.4,minimumSample:0,enabled:true,version:1}]),managementFollowUps:vi.fn(async()=>structuredClone([followUp])),managementAlertStates:vi.fn(async()=>[]),updateManagementFollowUp:vi.fn(async()=>({})),upsertManagementAlertState:vi.fn(async(value:any)=>value),upsertManagementAlertEvent:vi.fn(async()=>({})),effectivenessHistory:vi.fn(async()=>[]),upsertEffectivenessSnapshots:vi.fn(async()=>({})),save:vi.fn(async()=>({}))});
 });
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 const controller=()=>{const value=new ApiController();(value as any).crm={facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])};return value;};
@@ -481,6 +481,26 @@ describe('daily dispatch target integration',()=>{
   expect(read.mock.calls.map(([,scopes]:any)=>scopes.map((scope:any)=>scope.date)))
    .toEqual([['2026-10-26'],['2026-10-25','2026-10-24','2026-10-23']]);
   expect(await api.yesterdayLeadCompletion('operator',undefined,'history')).toEqual({error:'FORBIDDEN'});
+ });
+ it('uses confirmed warning counts after checking membership and binding, and refreshes on demand',async()=>{
+  const api=controller(),read=(api as any).crm.facts;
+  read.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(()=>({...summary,values:{first_dispatch_customers:1}})));
+  state.store.dispatchWarningDays.mockResolvedValue([{
+    teamId:'team',sourceDate:'2026-10-26',rows:[{
+      memberId:'operator',sourceEmployeeId:'123',sourceBrand:'ZHENYAN',
+      history:[
+        {date:'2026-10-26',validLeads:0,reliable:true,target:99},
+        {date:'2026-10-25',validLeads:2,reliable:true,target:99},
+        {date:'2026-10-24',validLeads:0,reliable:false,target:99},
+      ],
+    }],
+  }]);
+  const report=await api.yesterdayLeadCompletion('manager') as any;
+  expect(report.rows[0]).toMatchObject({firstDispatchCustomers:0,target:3});
+  expect(read.mock.calls.map(([,scopes]:any)=>scopes.map((scope:any)=>scope.date))).toEqual([['2026-10-24','2026-10-23']]);
+  expect((await api.yesterdayLeadCompletion('manager',undefined,'yesterday','true') as any).rows[0].firstDispatchCustomers).toBe(1);
+  state.store.members.find((member:any)=>member.id==='operator').crmEmployeeId='456';
+  expect((await api.yesterdayLeadCompletion('manager',undefined,'yesterday') as any).rows[0].firstDispatchCustomers).toBe(1);
  });
  it('keeps yesterday confirmed when the separate history read expires',async()=>{
   const api=controller();

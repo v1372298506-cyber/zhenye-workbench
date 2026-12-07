@@ -27,9 +27,10 @@ def optional(item, amount=False):
     return scalar(item,amount)
 
 
-def summary(analytics, plans, deadline):
+def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
     def parse(response, body, count, batch=False):
-        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'))
+        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
+                        explicit_batch_scope=explicit_batch_scope)
         rows=response.get('rows');paging=response.get('paging',{})
         grouped=body.get('dimensions')==['employee']
         people=set(body['filters'].get('employee_ids',[])) if grouped else set()

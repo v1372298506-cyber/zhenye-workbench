@@ -58,7 +58,7 @@ function DirectionProject({item,cycle,busy}: {item: DirectionItem;cycle?:NamedCy
   </details>;
 }
 
-export function AcquisitionDirectionPage({user}: {user: User}) {
+export function AcquisitionDirectionPage({user, teamBrand}: {user: User; teamBrand?:Brand}) {
   const today=dayjs(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
   const yesterday=today.subtract(1,'day');
   const [range,setRange]=useState<[Dayjs,Dayjs]>(()=>[yesterday.startOf('month'),yesterday]);
@@ -85,6 +85,17 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
     if(teamId)query.set('teamId',teamId);
   }else if (team) query.set('scope','TEAM');
   const requestPath = `/metrics/acquisition-direction?${query}`;
+  // The report and acquisition routes authorize the same groups in these
+  // contexts. Personal and entered-team contexts keep the original route.
+  const reportBrand=selectedBrand??(!user.departmentTeamId
+    ? departmentHead?user.departmentBrand:team?teamBrand:undefined
+    : undefined);
+  const reportTeam=departmentHead?teamId:team&&!selectedBrand?user.teamId:undefined;
+  const cityPath=reportBrand
+    ? `/metrics/sales-board?${new URLSearchParams({section:'dispatch-city',brand:reportBrand,
+      startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),
+      ...(reportTeam?{teamId:reportTeam}:{})})}`
+    : `${requestPath}&section=dispatch-city`;
   const scopeLabel=selectedBrand?brandNames[selectedBrand]:departmentHead
     ? managedTeams?.find(item=>item.id===teamId)?.name??'所辖部门'
     : team?'本组':'个人';
@@ -166,6 +177,6 @@ export function AcquisitionDirectionPage({user}: {user: User}) {
         </Card>
       </Col>;
       })}</Row></>}
-    <DispatchCitiesTopFive active requestPath={`${requestPath}&section=dispatch-city`} refreshKey={JSON.stringify([user.id,user.teamId,retry])}/>
+    <DispatchCitiesTopFive active requestPath={cityPath} refreshKey={JSON.stringify([user.id,user.teamId,retry])}/>
   </main>;
 }

@@ -11,6 +11,7 @@ const store=vi.hoisted(()=>({
   goals:[] as unknown[],
   dailyGoals:[] as unknown[],
   memberVacations:vi.fn(async()=>[]),
+  dispatchWarningDays:vi.fn(async()=>[]),
   metrics:[{code:'valid_leads'}],
   dailyReports:[{id:'report-a',userId:'member-a'},{id:'report-b',userId:'member-b'}],
   updateDailyReport:vi.fn(async(id:string,data:object)=>({id,...data})),

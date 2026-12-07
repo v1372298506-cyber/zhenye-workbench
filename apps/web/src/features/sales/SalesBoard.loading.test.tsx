@@ -95,7 +95,27 @@ it('reuses displayed results when switching tabs and rereads after explicit refr
   await click('刷新');expect(api).toHaveBeenCalledTimes(5);
 });
 it('retries an unavailable summary independently without reloading successful contributions',async()=>{
-  let fail=true;vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?(fail?Promise.reject(Error('unavailable')):Promise.resolve(quick)) as any:Promise.resolve(path.includes('section=members')?{members:[member]}:current) as any);
+  let fail=true;
+  vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?(fail?Promise.reject(Error('unavailable')):Promise.resolve(quick)) as any
+    :path.includes('section=members')?Promise.resolve({members:[member]}) as any:Promise.reject(Error('detail unavailable')));
   await render();await click('成员贡献');expect(container.textContent).toContain('贡献占比待确认');vi.mocked(api).mockClear();fail=false;
   await click('重试成交汇总');expect(api).toHaveBeenCalledTimes(1);expect(vi.mocked(api).mock.calls[0][0]).toContain('section=summary');expect(container.textContent).toContain('30.0%');
+});
+
+
+it('reuses confirmed details for the team contribution denominator when the quick request fails',async()=>{
+  vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?Promise.reject(Error('unavailable'))
+    :Promise.resolve(path.includes('section=members')?{members:[member]}:current) as any);
+  await render();await click('成员贡献');
+  expect(container.textContent).toContain('30.0%');
+  expect(container.textContent).not.toContain('重试成交汇总');
+  expect(vi.mocked(api).mock.calls.filter(([path])=>path.includes('section=summary'))).toHaveLength(1);
+});
+
+it('uses the data center summary without a duplicate sales summary request',async()=>{
+  vi.mocked(api).mockImplementation(()=>Promise.resolve(current) as any);
+  await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10"
+    scopeRange={[current.startDate,current.endDate]} sharedSummary={{...quick,syncStatus:'SUCCESS'}}/>));
+  await flush();
+  expect(vi.mocked(api).mock.calls.map(([path])=>new URLSearchParams(path.split('?')[1]).get('section'))).toEqual(['current']);
 });

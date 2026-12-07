@@ -12,6 +12,8 @@ export type DispatchWarningRow={
   belowTarget:boolean;
   pending?:boolean;
   history?:LeadCompletionDay[];
+  sourceEmployeeId?:string;
+  sourceBrand?:string;
   rollingEligible?:boolean;
   monthCount?:number|null;
 };
@@ -68,4 +70,23 @@ export function dispatchWarningScope(actor:StoredMember,teams:StoredTeam[],depar
 export function confirmedFirstDispatch(result:{syncStatus:string;warning?:string;values:Record<string,number>}|undefined){
   const count=result?.values.first_dispatch_customers;
   return result?.syncStatus==='SUCCESS'&&!result.warning&&typeof count==='number'&&Number.isSafeInteger(count)&&count>=0?count:null;
+}
+
+
+export function confirmedWarningHistory(days:DispatchWarningDay[],members:StoredMember[],sourceDate:string,brandFor:(member:StoredMember)=>string){
+  const byMember=new Map(members.map(member=>[member.id,member]));
+  const counts=new Map<string,number>();
+  for(const day of days){
+    if(day.sourceDate!==sourceDate)continue;
+    for(const row of day.rows){
+      const member=byMember.get(row.memberId);
+      if(!member?.crmEmployeeId||member.teamId!==day.teamId||row.sourceEmployeeId!==member.crmEmployeeId||row.sourceBrand!==brandFor(member))continue;
+      for(const {date,validLeads,reliable} of row.history??[]){
+        if(reliable&&typeof validLeads==='number'&&Number.isSafeInteger(validLeads)&&validLeads>=0){
+          counts.set(member.id+':'+date,validLeads);
+        }
+      }
+    }
+  }
+  return counts;
 }

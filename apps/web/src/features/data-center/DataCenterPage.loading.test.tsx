@@ -250,9 +250,9 @@ it('shows all four stars in one request and supports team and personal compariso
   const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent===label)!.click());
   mock.mockClear();
   await click('客户质量星级');
-  expect(mock).toHaveBeenCalledTimes(1);
+  expect(mock).toHaveBeenCalledTimes(0);
   await act(async()=>[...container.querySelectorAll<HTMLButtonElement>('button.customer-quality-tile')][3].click());
-  expect(mock).toHaveBeenCalledTimes(2);
+  expect(mock).toHaveBeenCalledTimes(1);
   expect(mock.mock.lastCall?.[0]).toContain('groupBy=team');
   expect([...container.querySelectorAll('.customer-quality-table thead th')].map(cell=>cell.textContent?.replace('↕','').trim()))
     .toEqual(['团队','首次派单','1 星','2 星','3 星','4 星']);
@@ -270,17 +270,19 @@ it('shows all four stars in one request and supports team and personal compariso
   expect(mock.mock.lastCall?.[0]).toContain('groupBy=member');
   expect(container.querySelector('.customer-quality-table table')?.getAttribute('aria-label')).toBe('个人星级对比');
   const changeSort=async(label:string)=>act(async()=>container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+  mock.mockClear();
   await act(async()=>state.qualityTeamChange('team-a'));
-  expect(mock.mock.lastCall?.[0]).toContain('teamId=team-a');
+  expect(mock).toHaveBeenCalledTimes(0);
   await changeSort('按 3 星客户人数降序排序');
-  expect(mock.mock.lastCall?.[0]).toContain('sortStar=3');
-  expect(mock.mock.lastCall?.[0]).toContain('sortDirection=desc');
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(mock.mock.lastCall?.[0]).toContain('full=true');
+  expect(mock.mock.lastCall?.[0]).toContain('teamId=team-a');
   expect(container.querySelector('th[aria-sort="descending"]')?.textContent).toContain('3 星');
   await changeSort('按 3 星客户人数升序排序');
-  expect(mock.mock.lastCall?.[0]).toContain('sortDirection=asc');
+  expect(container.querySelector('th[aria-sort="ascending"]')?.textContent).toContain('3 星');
   await click('按占比');
-  expect(mock.mock.lastCall?.[0]).toContain('sortBy=share');
+  expect(mock).toHaveBeenCalledTimes(1);
   await act(async()=>state.qualityTeamChange(undefined));
   expect(mock.mock.lastCall?.[0]).not.toContain('teamId=');
-  expect(mock.mock.lastCall?.[0]).toContain('sortStar=3');
+  expect(mock.mock.lastCall?.[0]).toContain('full=true');
 });

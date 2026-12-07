@@ -300,7 +300,7 @@ export function installDesktopPreview(){
           const sortValue=(row:typeof rows[number])=>row.stars[star]/(q.get('sortBy')==='share'?row.firstDispatchCustomers:1);
           rows.sort((a,b)=>direction*(sortValue(a)-sortValue(b)));
         }
-        payload=drillDown?{section:'breakdown',kind,rows:rows.slice((page-1)*pageSize,page*pageSize),
+        payload=drillDown?{section:'breakdown',kind,rows:q.get('full')==='true'?rows:rows.slice((page-1)*pageSize,page*pageSize),
           total:candidates.length,pageSize,page,syncStatus:'SUCCESS'}:{error:'OUTSIDE_SCOPE'};
       }else{
         const comparisonTeams=drillDown?compareTeams.map(({id,name,brand})=>({id,name,brand})):[];

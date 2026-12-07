@@ -33,7 +33,7 @@ import { alertLight,nextTrendState } from './alert-status';
 import { managerEffectiveStart, rankingSampleLevel, tenureStage } from './management-metrics';
 import { acquisitionDirectionCycles, acquisitionDirections, consistentAverageOrderValue, groupDeepDiveDispatchProjects, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyCrmScope, weeklyRate } from './weekly-report';
 import { yesterdayLeadCompletion } from './yesterday-lead-completion';
-import { confirmedFirstDispatch, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets,
+import { confirmedFirstDispatch, confirmedWarningHistory, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets,
   type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from './dispatch-warnings';
 import { newcomerStatus, onboardingDispatchTarget, dailyDispatchGoal } from './onboarding-lead-target';
 import { normalizeUsername } from './username';
@@ -245,7 +245,10 @@ export class ApiController {
   }
   private async liveHistoricalMemberValues(members:any[],endDate:string) {
     const queried=members.filter(member=>member.crmEmployeeId&&(beijingMemberDate(member.joinedAt)??'2000-01-01')<=endDate);
-    const summaries=await this.crm.historicalValueSummaries(queried.map(member=>({startDate:beijingMemberDate(member.joinedAt)??'2000-01-01',endDate,brand:brandForMember(store.teams,member),crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true})));
+    const summaries=await withCrmPriority('reference',()=>this.crm.historicalValueSummaries(queried.map(member=>({
+      startDate:beijingMemberDate(member.joinedAt)??'2000-01-01',endDate,brand:brandForMember(store.teams,member),
+      crmEmployeeIds:[member.crmEmployeeId],bindingRequired:true,
+    }))));
     const byMember=new Map(queried.map((member,index)=>[member.id,summaries[index]]));
     return members.map(member=>{
       const startDate=beijingMemberDate(member.joinedAt)??'2000-01-01',summary=byMember.get(member.id),required=startDate<=endDate;
@@ -1251,7 +1254,7 @@ export class ApiController {
       if(section==='dispatch-city'){
         const raw=await this.crm.dispatchCities({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
         const partial=scope.bindingRequired&&members.some(hasMissingDispatchBinding);
-        return {section,teamId,brand:effectiveBrand,...period,...dispatchCityCoverage(raw,partial),updatedAt:new Date().toISOString()};
+        return {section,teamId,brand:effectiveBrand,...period,asOf:endDate,...dispatchCityCoverage(raw,partial),updatedAt:new Date().toISOString()};
       }
       if(section==='dispatch-top'){
         const rows=await this.crm.dispatchProjectCounts({...scope,startDate,endDate,crmEmployeeIds:scopeIds});
@@ -1654,9 +1657,10 @@ export class ApiController {
     @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
     @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false',
     @Query('groupBy') groupBy='',@Query('sortStar') sortStar='',
-    @Query('sortBy') sortBy='count',@Query('sortDirection') sortDirection='desc') {
+    @Query('sortBy') sortBy='count',@Query('sortDirection') sortDirection='desc',@Query('full') full='false') {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!['summary','breakdown'].includes(section))return {error:'INVALID_SECTION'};
+    if(!['true','false'].includes(full))return {error:'INVALID_SCOPE'};
     const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId);
     if('error' in selection)return selection;
     const actor=currentUser(id);
@@ -1691,7 +1695,7 @@ export class ApiController {
         :members.map(member=>({id:member.id,name:member.name,teamName:team.name,brand,members:[member]}));
     });
     const offset=(page-1)*pageSize;
-    const selected=sortStar?candidates:candidates.sort(byName).slice(offset,offset+pageSize);
+    const selected=full==='true'?candidates.sort(byName):sortStar?candidates:candidates.sort(byName).slice(offset,offset+pageSize);
     const targets=selected.map(({members,brand:targetBrand,...row})=>{
       const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
       return {row,unbound:!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId),
@@ -1714,7 +1718,7 @@ export class ApiController {
         return direction*(left-right)||byName(a,b);
       });
     }
-    return {section,kind,page,pageSize,total:candidates.length,rows:sortStar?rows.slice(offset,offset+pageSize):rows,
+    return {section,kind,page,pageSize,total:candidates.length,rows:full!=='true'&&sortStar?rows.slice(offset,offset+pageSize):rows,
       syncStatus:rows.some(row=>row.syncStatus==='UNAVAILABLE')?'PARTIAL':'SUCCESS'};
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
@@ -2046,7 +2050,7 @@ export class ApiController {
     return memberIds.length?store.memberVacations({memberIds,startDate:shiftDate(date,-3),endDate:date}):[];
   }
 
-  private async readForegroundDispatchFacts(scopes:GatewayScope[],date:string){
+  private async readForegroundDispatchFacts(scopes:GatewayScope[],date:string,confirmedYesterday=false){
     if(!scopes.length)return [];
     if(!directCrmQueries())return this.crm.facts('dispatch_goal',scopes,1);
     const latest=scopes.filter(scope=>scope.date===date);
@@ -2055,7 +2059,7 @@ export class ApiController {
     const parentSignal=currentQuerySignal();
     const remaining=Math.min(40_000,(currentQueryDeadline()??Infinity)-Date.now()-1_000);
     let earlier:MetricSummary[]=[];
-    if(confirmed.some(result=>confirmedFirstDispatch(result)!==null)&&history.length&&remaining>0&&!parentSignal?.aborted){
+    if((confirmedYesterday||confirmed.some(result=>confirmedFirstDispatch(result)!==null))&&history.length&&remaining>0&&!parentSignal?.aborted){
       // Leave time to send yesterday's results even when the history read expires.
       const timeout=AbortSignal.timeout(remaining);
       const signal=parentSignal?AbortSignal.any([parentSignal,timeout]):timeout;
@@ -2067,7 +2071,7 @@ export class ApiController {
   }
 
   private async readDispatchCompletion(members:StoredMember[],date:string,includeRolling:boolean,
-    latestVacations?:Awaited<ReturnType<WorkbenchStore['memberVacations']>>,section:'full'|'yesterday'|'history'='full') {
+    latestVacations?:Awaited<ReturnType<WorkbenchStore['memberVacations']>>,section:'full'|'yesterday'|'history'='full',reusable:ReadonlyMap<string,number>=new Map()) {
     const historyDates=dispatchCheckDates(date);
     const rollingStart=shiftDate(date,-6);
     const scopesFor=(member:StoredMember)=>({
@@ -2082,18 +2086,20 @@ export class ApiController {
     })):[];
     const tasks=includeRolling?[...historyTasks.filter(task=>task.scope.date===date),...rollingTasks,
       ...historyTasks.filter(task=>task.scope.date!==date)]:historyTasks;
-    const scopes=tasks.map(task=>task.scope);
+    const missing=tasks.filter(task=>!reusable.has(task.key));
+    const scopes=missing.map(task=>task.scope);
+    const confirmedYesterday=members.some(member=>reusable.has(member.id+':'+date));
     const [vacations,results]=await Promise.all([
       latestVacations??this.dispatchVacations(members.map(member=>member.id),date),
-      includeRolling?this.readBatchedDispatchFacts(scopes):section==='full'?this.readForegroundDispatchFacts(scopes,date):
+      includeRolling?this.readBatchedDispatchFacts(scopes):section==='full'?this.readForegroundDispatchFacts(scopes,date,confirmedYesterday):
         section==='history'?withCrmPriority('reference',()=>this.readBatchedDispatchFacts(scopes)):
           this.readBatchedDispatchFacts(scopes),
     ]);
-    const summaries=new Map(tasks.map((task,index)=>[task.key,results[index]]));
+    const summaries=new Map(missing.map((task,index)=>[task.key,results[index]]));
     const rows=members.map(member=>{
       const history=historyDates.map(day=>{
         const summary=summaries.get(member.id+':'+day);
-        const firstDispatchCustomers=confirmedFirstDispatch(summary);
+        const firstDispatchCustomers=reusable.get(member.id+':'+day)??confirmedFirstDispatch(summary);
         const onboarding=onboardingDispatchTarget(member.joinedAt,day);
         const target=memberInPeriod(member,day,day)?Math.max(onboarding.target,dailyDispatchGoal(store.dailyGoals,member.id,day)?.target??0):0;
         const onLeave=vacations.some(item=>item.memberId===member.id&&item.startDate<=day&&item.endDate>=day);
@@ -2117,7 +2123,7 @@ export class ApiController {
     return {rows,dataAsOf:results.find(result=>result?.dataAsOf)?.dataAsOf};
   }
 
-  @Get('metrics/yesterday-lead-completion') async yesterdayLeadCompletion(@Headers('x-demo-user') id?:string,@Query('scope') requestedScope?:string,@Query('section') section='full') {
+  @Get('metrics/yesterday-lead-completion') async yesterdayLeadCompletion(@Headers('x-demo-user') id?:string,@Query('scope') requestedScope?:string,@Query('section') section='full',@Query('refresh') refresh='false') {
     if(section!=='full'&&section!=='yesterday'&&section!=='history')return {error:'INVALID_SECTION'};
     const actor=currentUser(id),account=accountUser(id),department=actor.departmentAccess;
     const scope=requestedScope??(department?'DEPARTMENT':'ACTIVE_TEAM');
@@ -2133,11 +2139,16 @@ export class ApiController {
     const members=store.members.filter(member=>teamIds.has(member.teamId??'')&&
       (member.role==='OPERATOR'||(includeLeaders&&member.role==='MANAGER'))&&memberInPeriod(member,date,date));
     const cacheKey=JSON.stringify([scope,section,date,[...teamNames].sort(),members.map(member=>member.id).sort()]);
-    const vacations=await this.dispatchVacations(members.map(member=>member.id),date);
+    const direct=directCrmQueries();
+    const [vacations,snapshots]=await Promise.all([
+      this.dispatchVacations(members.map(member=>member.id),date),
+      refresh==='true'||!direct?[]:store.dispatchWarningDays(date,[...teamIds]).catch(()=>[]),
+    ]);
     const vacationKey=JSON.stringify(vacations.map(({memberId,startDate,endDate})=>[memberId,startDate,endDate].join(':')).sort());
     const cached=this.yesterdayLeadCompletionCache.get(cacheKey);
-    if(!directCrmQueries()&&cached&&cached.expiresAt>Date.now()&&cached.vacationKey===vacationKey)return cached.value;
-    const {rows,dataAsOf}=await this.readDispatchCompletion(members,date,false,vacations,section);
+    if(refresh!=='true'&&!direct&&cached&&cached.expiresAt>Date.now()&&cached.vacationKey===vacationKey)return cached.value;
+    const reusable=confirmedWarningHistory(snapshots,members,date,member=>brandForTeam(store.teams,member.teamId??''));
+    const {rows,dataAsOf}=await this.readDispatchCompletion(members,date,false,vacations,section,reusable);
     if(section==='history'){
       const historyRows=rows.map(row=>{
         const history=row.history.slice(1);
@@ -2198,6 +2209,7 @@ export class ApiController {
         const teamIds=new Set(targetTeams.map(team=>team.id));
         const selected=members.filter(member=>member.teamId&&teamIds.has(member.teamId));
         const {rows}=await this.readDispatchCompletion(selected,sourceDate,true);
+        const selectedById=new Map(selected.map(member=>[member.id,member]));
         const monthCounts=new Map<string,number>();
         for(const team of targetTeams){
           for(const row of existing.get(team.id)?.rows??[]){
@@ -2214,7 +2226,8 @@ export class ApiController {
             return [{...previous,checkedAt}];
           }
           const warnings=teamRows.map((row):DispatchWarningRow=>({
-            memberId:row.memberId,missedDays:row.consecutiveMissedDays,yesterday:row.firstDispatchCustomers,
+            memberId:row.memberId,sourceEmployeeId:selectedById.get(row.memberId)?.crmEmployeeId??undefined,sourceBrand:brand,
+            missedDays:row.consecutiveMissedDays,yesterday:row.firstDispatchCustomers,
             target:row.target,sevenDayCount:row.sevenDayCount,belowTarget:row.status==='BELOW_TARGET',
             history:row.history.map(day=>({date:day.date,validLeads:day.firstDispatchCustomers,reliable:day.reliable,target:day.target})),
             rollingEligible:row.rollingEligible,monthCount:monthCounts.get(row.memberId)??null,
@@ -2262,7 +2275,7 @@ export class ApiController {
     const dates=dispatchCheckDates(sourceDate),rollingStart=shiftDate(sourceDate,-6),today=shanghaiDate();
     const targets=includeMonth?monthlyDispatchTargets(store.goals,sourceDate):undefined;
     const visible=eligibleRows.map(({team,member,row,checkedAt})=>{
-      const {history,rollingEligible,monthCount,...warning}=dispatchWarningWithSchedule({
+      const {history,rollingEligible,monthCount,sourceEmployeeId,sourceBrand,...warning}=dispatchWarningWithSchedule({
         ...row,rollingEligible:row.rollingEligible??memberInPeriod(member,rollingStart,rollingStart),
       },dates,date=>vacations.some(item=>item.memberId===member.id&&item.startDate<=date&&item.endDate>=date));
       const monthTarget=targets?.get(member.id);

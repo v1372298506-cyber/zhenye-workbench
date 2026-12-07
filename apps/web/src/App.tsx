@@ -31,7 +31,7 @@ import { SectionReads,type DataSection } from './features/data-center/section-re
 import {WeeklyDispatchTopFive} from './features/data-center/WeeklyDispatchTopFive';
 import {WeeklyAverageDealCycle} from './features/data-center/WeeklyAverageDealCycle';
 import {WeeklyFiledDealAmount,weeklyFiledDealLabel} from './features/data-center/WeeklyFiledDealAmount';
-import {CustomerQualityRatings} from './features/data-center/CustomerQualityRatings';
+import {CustomerQualityRatings,useCustomerQualitySummary} from './features/data-center/CustomerQualityRatings';
 import {WeeklyDispatchCities} from './features/data-center/WeeklyDispatchCities';
 import {periodDispatchCustomerValue} from './features/data-center/weekly-metrics';
 import {WeeklyHistoricalDispatchValue} from './features/data-center/WeeklyHistoricalDispatchValue';
@@ -1757,6 +1757,8 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const sameMonthRange=range[0].format('YYYY-MM-DD')===range[1].startOf('month').format('YYYY-MM-DD');
   const weeklyDispatchQuery=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(teamId?{teamId}:{}),...(userId?{userId}:{})}).toString();
   const weeklyDispatchActive=centerView==='WEEK'&&(!!weekly||!!weeklyError);
+  const qualityScope=JSON.stringify([data.user?.id,data.user?.role,data.user?.departmentAdmin,data.user?.teamId,data.user?.departmentTeamId]);
+  const qualitySummary=useCustomerQualitySummary(weeklyDispatchQuery,centerView==='QUALITY'||weeklyDispatchActive,qualityScope);
   const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD')});if(teamId)query.set('teamId',teamId);if(userId)query.set('userId',userId);
     const centerQuery=new URLSearchParams(query);
@@ -1827,6 +1829,17 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
     return()=>window.clearTimeout(timer);
   },[baseScope,userId]);
   useEffect(()=>()=>sectionReads.current.reset(),[]);
+  const salesSummary=result?.summary;
+  const salesFields=salesSummary?.values;
+  const salesQuick=salesSummary?.syncStatus==='SUCCESS'&&salesSummary.source==='CRM_GATEWAY'&&!salesSummary.warning
+    &&salesFields&&[salesFields.gmv,salesFields.deal_orders,salesFields.deal_customers].every(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0)
+    &&result?.brand===brand&&result.startDate===range[0].format('YYYY-MM-DD')&&result.endDate===range[1].format('YYYY-MM-DD')
+    &&(result.teamId??undefined)===teamId&&(result.userId??undefined)===userId
+    ?{startDate:result.startDate,endDate:result.endDate,syncStatus:'SUCCESS' as const,
+      syncedAt:salesSummary.syncedAt??'',updatedAt:salesSummary.syncedAt??'',
+      summary:{gmv:salesFields.gmv,deal_orders:salesFields.deal_orders,deal_customers:salesFields.deal_customers,
+        average_order_value:salesFields.deal_orders?Math.round(salesFields.gmv/salesFields.deal_orders*100)/100:null}}
+    :undefined;
   const exportCsv=()=>{if(!result)return;const values=result.summary.values;const labels=['总客户','有效客户','本期首次派单','派单率','成交客户','成交金额'];const keys=['total_customers','valid_leads','first_dispatch_customers','dispatch_rate','deal_customers','gmv'];const lines=[labels,keys.map(key=>values[key]??'—')].map(row=>row.join(','));const blob=new Blob([`\uFEFF${lines.join('\n')}`],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`经营汇总-${range[0].format('YYYYMMDD')}-${range[1].format('YYYYMMDD')}.csv`;link.click();URL.revokeObjectURL(url);};
   const values=result?.summary.values??{},crmReliable=result?.summary.syncStatus==='SUCCESS'&&!result.summary.warning,week=weekly?.week,weeklyReliable=weekly?.syncStatus==='SUCCESS'&&!weekly.warning,monthReliable=monthly?.monthData?.syncStatus==='SUCCESS'&&!monthly.monthData.warning;
   const progress=(actual:number,target:number)=>target?Math.round(actual/target*10_000)/100:null;
@@ -1842,7 +1855,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const dispatchCustomerValue=weeklyReliable&&week?periodDispatchCustomerValue(week.gmv,week.dispatchCustomers):null;
   type WeeklyMetric=[string,number|null|undefined,string,ReactNode?];
   const backMetrics:WeeklyMetric[]=[['到院人数',week?.arrivalCustomers,'人'],['到院率',week?.arrivalRate,'%'],['到院成交率',week?.arrivalDealRate,'%'],['成交金额',week?.gmv,'元'],
-    [weeklyFiledDealLabel,null,'元',<WeeklyFiledDealAmount query={weeklyDispatchQuery} active={weeklyDispatchActive} refreshKey={weekly?.syncedAt}/>],
+    [weeklyFiledDealLabel,null,'元',<WeeklyFiledDealAmount query={weeklyDispatchQuery} active={weeklyDispatchActive}/>],
     ['成交人数',week?.dealCustomers,'人'],['客单价',projectReliable?weekly?.coreOutcomes?.averageOrderValue:null,'元'],['当月派单客户价值',dispatchCustomerValue,'元/人']];
   const renderMetrics=(metrics:WeeklyMetric[],className='',extra?:ReactNode)=> <Row gutter={[12,12]} className={`weekly-metric-row ${className}`}>{metrics.map(([name,value,unit,content])=><Col xs={12} md={6} xl={4} key={name}>{content??<div className={`weekly-metric ${name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值'?'dispatch-emphasis':''}`}><span>{name}</span><b className={(name==='本期首次派单'||name==='派单率'||name==='当月派单客户价值')&&weeklyReliable&&value!=null?'dispatch-value':undefined}>{weeklyReliable&&value!=null?Number(value).toLocaleString():'—'}<small>{weeklyReliable&&value!=null?unit:''}</small></b></div>}</Col>)}{extra}</Row>;
 
@@ -1884,7 +1897,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
         {label:'成交分析',value:'SALES',icon:<BarChartOutlined/>},
         {label:'客户质量星级',value:'QUALITY',icon:<StarOutlined/>},
       ]}/>
-    {centerView==='QUALITY'&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery}/>}
+    {centerView==='QUALITY'&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery} summary={qualitySummary}/>}
     <div hidden={centerView==='COMPARE'||centerView==='QUALITY'}>
     {error&&<Card className="panel"><FeedbackState kind="error" title="数据暂时无法读取" detail={error} onRetry={()=>void readSection('summary')}/></Card>}
     {centerView==='WEEK'&&weeklyError&&<Card className="panel"><Typography.Text type="warning">{weeklyError}</Typography.Text></Card>}
@@ -1930,15 +1943,15 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
         <h3>前端数据</h3>
         <Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>
         {renderMetrics(frontMetrics)}
-        {weeklyDispatchActive&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery} compact/>}
-        <WeeklyDispatchTopFive active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
-        <WeeklyDispatchCities active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
+        {weeklyDispatchActive&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery} summary={qualitySummary} compact/>}
+        <WeeklyDispatchTopFive active={weeklyDispatchActive} query={weeklyDispatchQuery}/>
+        <WeeklyDispatchCities active={weeklyDispatchActive} query={weeklyDispatchQuery}/>
       </div>
       <div className="weekly-metric-group">
         <h3>后端数据</h3>
         <Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。当月建档成交金额统计所选期间内建档与成交同月的有效成交。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>
         {renderMetrics(backMetrics,'weekly-back-metric-row',<>
-          <Col xs={12} md={6} xl={4}><WeeklyAverageDealCycle query={weeklyDispatchQuery} active={weeklyDispatchActive} refreshKey={weekly?.syncedAt}/></Col>
+          <Col xs={12} md={6} xl={4}><WeeklyAverageDealCycle query={weeklyDispatchQuery} active={weeklyDispatchActive}/></Col>
           <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
         </>)}
       </div>
@@ -1949,7 +1962,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
       {weekly?.warning&&<Typography.Text type="warning">{weekly.warning}</Typography.Text>}
 
     </Card></div>
-    <div hidden={centerView!=='SALES'}>{salesVisited&&<Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard active={centerView==='SALES'} refreshKey={salesRefresh} key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedFilters/></Suspense>}</div>
+    <div hidden={centerView!=='SALES'}>{salesVisited&&<Suspense fallback={<FeedbackState kind="loading" title="正在打开成交看板"/>}><SalesBoard active={centerView==='SALES'} refreshKey={salesRefresh} key={[brand,teamId??'',userId??'',range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')].join(':')} teamId={teamId??''} month={range[1].format('YYYY-MM')} personal={!!userId} scopeUserId={userId} scopeBrand={brand} scopeRange={[range[0].format('YYYY-MM-DD'),range[1].format('YYYY-MM-DD')]} sharedSummary={salesQuick} sharedSummaryPending={loading} sharedFilters/></Suspense>}</div>
   </div>;
 }
 function AdminPlaceholder({ title, kind }: { title: string; kind: string }) {
@@ -2087,7 +2100,7 @@ export default function App() {
           <Suspense fallback={<div className="page"><FeedbackState kind="loading" title="正在打开功能页面" detail="首次打开会加载对应模块"/></div>}>
           <Routes>
             <Route path="/" element={<Home data={data} directions={directions} onOpenDirection={openDirection}/>} />
-            <Route path="/workspace/goals/acquisition" element={<AcquisitionDirectionPage key={data.user.id} user={data.user}/>}/>
+            <Route path="/workspace/goals/acquisition" element={<AcquisitionDirectionPage key={data.user.id} user={data.user} teamBrand={data.teams.find(team=>team.id===data.user?.teamId)?.brand}/>}/>
             <Route path="/apps" element={canViewFeature(data.user,'APPS')?<AppsPage apps={data.apps}/>:<Navigate to="/" replace/>} />
             <Route path="/learning" element={canViewFeature(data.user,'LEARNING')?<LearningPage data={data}/>:<Navigate to="/" replace/>} />
             <Route path="/members/:id" element={<MemberProfilePage data={data}/>} />

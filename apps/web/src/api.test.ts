@@ -28,6 +28,33 @@ describe('在途 GET 隔离',()=>{
   });
 });
 
+it('only reuses confirmed city coverage for the same authenticated report scope',async()=>{
+  const fetchMock=vi.fn().mockImplementation(async()=>new Response(JSON.stringify({syncStatus:'SUCCESS',cities:[]})));
+  vi.stubGlobal('fetch',fetchMock);
+  vi.stubGlobal('sessionStorage',{setItem:vi.fn(),removeItem:vi.fn()});
+  const report='/metrics/sales-board?section=dispatch-city&brand=YEMEI&startDate=2026-11-01&endDate=2026-11-30';
+  const direction='/metrics/sales-board?endDate=2026-11-30&startDate=2026-11-01&brand=YEMEI&section=dispatch-city';
+  try{
+    setAccessToken('test-city-account-a');
+    await api(report,{dispatchCityView:'reuse'});
+    await api(direction,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await api(direction,{dispatchCityView:'refresh'});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    setDepartmentTeam('test-other-team');
+    fetchMock.mockImplementationOnce(async()=>new Response(JSON.stringify({syncStatus:'PARTIAL',cities:[]})));
+    await api(report,{dispatchCityView:'reuse'});
+    await api(report,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    setAccessToken('test-city-account-b');
+    await api(report,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  }finally{
+    setAccessToken(undefined);
+    vi.unstubAllGlobals();
+  }
+});
+
 it('alerts for both failed and partial data reads while leaving active filters and other requests alone',async()=>{
   const updates:DataLoadProblem[]=[];
   const listener=(event:Event)=>updates.push((event as CustomEvent<DataLoadProblem>).detail);

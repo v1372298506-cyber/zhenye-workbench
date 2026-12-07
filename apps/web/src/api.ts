@@ -7,7 +7,11 @@ const tokenExpired=(token:string)=>{try{const encoded=token.split('.')[1].replac
 let accessToken:string|undefined=readLocal('workbenchToken');
 const departmentTeamKey='workbenchDepartmentTeam';
 let departmentTeam=(()=>{try{return sessionStorage.getItem(departmentTeamKey)??undefined;}catch{return undefined;}})();
+const dispatchCityViews=new Map<string,{value:unknown;expiresAt:number}>();
+let dataViewScope=0;
+function invalidateDataViews(){dispatchCityViews.clear();dataViewScope++;}
 export const setDepartmentTeam=(teamId?:string)=>{
+  if(teamId!==departmentTeam)invalidateDataViews();
   if(!teamId)departmentTeam=undefined;
   try{
     if(teamId)sessionStorage.setItem(departmentTeamKey,teamId);
@@ -22,14 +26,32 @@ const scopedHeaders=(token:string|undefined,team:string|undefined)=>({
 });
 const authHeaders=()=>scopedHeaders(accessToken,departmentTeam);
 const deviceId=(()=>{const existing=readLocal('workbenchDeviceId');if(existing)return existing;const created=globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random().toString(36).slice(2)}`;writeLocal('workbenchDeviceId',created);return created;})();
-export const setAccessToken = (token?:string) => { if(!token||!accessToken)setDepartmentTeam(); accessToken = token; writeLocal('workbenchToken',token); };
+export const setAccessToken = (token?:string) => { if(token!==accessToken)invalidateDataViews(); if(!token||!accessToken)setDepartmentTeam(); accessToken = token; writeLocal('workbenchToken',token); };
 export const hasAccessToken = () => {if(accessToken&&tokenExpired(accessToken))setAccessToken();return !!accessToken;};
 const expireSession=()=>{setAccessToken();window.dispatchEvent(new Event('workbench-auth-expired'));};
 const newRequestId=()=>globalThis.crypto?.randomUUID?.()??'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,(char)=>{const value=Math.floor(Math.random()*16);return (char==='x'?value:(value&0x3)|0x8).toString(16);});
 const readInFlight=transientReads();
-type RequestOptions=RequestInit&{dataLoadFeedback?:boolean};
+type RequestOptions=RequestInit&{dataLoadFeedback?:boolean;dispatchCityView?:'reuse'|'refresh'};
 export function api<T>(path:string,options?:RequestOptions):Promise<T>{
-  const {dataLoadFeedback=true,...init}=options??{};
+  const {dataLoadFeedback=true,dispatchCityView,...init}=options??{};
+  if(dispatchCityView&&path.startsWith('/metrics/sales-board?')){
+    const params=new URLSearchParams(path.split('?')[1]);
+    if(params.get('section')==='dispatch-city'){
+      params.sort();
+      const key=params.toString(),found=dispatchCityViews.get(key);
+      if(dispatchCityView==='reuse'&&found&&found.expiresAt>Date.now())return Promise.resolve(found.value as T);
+      if(dispatchCityView==='refresh')dispatchCityViews.delete(key);
+      const scope=dataViewScope;
+      return requestApi<T>(path,init,accessToken,departmentTeam,dataLoadFeedback).then(value=>{
+        const result=value as {syncStatus?:string;cities?:unknown}|null;
+        if(dataViewScope===scope&&!init.signal?.aborted&&result?.syncStatus==='SUCCESS'&&Array.isArray(result.cities)){
+          if(dispatchCityViews.size>=24)dispatchCityViews.delete(dispatchCityViews.keys().next().value!);
+          dispatchCityViews.set(key,{value,expiresAt:Date.now()+30_000});
+        }
+        return value;
+      });
+    }
+  }
   const token=accessToken,team=departmentTeam;
   // Only identical plain GETs share their currently pending response. Token is
   // part of this in-memory key; nothing is retained after completion or logged.

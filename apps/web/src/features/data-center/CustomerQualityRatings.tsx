@@ -1,6 +1,6 @@
 import {BarChartOutlined, RightOutlined, StarFilled} from '@ant-design/icons';
 import {Alert, Button, Card, Drawer, Flex, Pagination, Progress, Segmented, Select, Space, Typography} from 'antd';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {api} from '../../api';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import './customer-quality.css';
@@ -32,48 +32,47 @@ function distribution(value: QualityDistribution): KnownDistribution | undefined
   }
 }
 
-export function CustomerQualityRatings({query, compact=false}: {query: string; compact?: boolean}) {
+export function useCustomerQualitySummary(query: string, active: boolean, scopeKey: string) {
+  const [response,setResponse] = useState<{key:string; value?:QualityResult; error:string}>();
   const [revision, setRevision] = useState(0);
-  const [settled, setSettled] = useState(-1);
-  const [report, setReport] = useState<KnownDistribution>();
-  const [drillDown, setDrillDown] = useState<Level | null>(null);
-  const [comparisonTeams, setComparisonTeams] = useState<ComparisonTeam[]>([]);
-  const [comparisonOpen, setComparisonOpen] = useState(false);
-  const [error, setError] = useState('');
-  const loading = settled !== revision;
-
+  const appliedRefresh = useRef(0);
+  const key = JSON.stringify([scopeKey,query]);
   useEffect(() => {
+    if (!active || (response?.key===key && revision===appliedRefresh.current)) return;
     const controller = new AbortController();
     const params = new URLSearchParams(query);
-    if (revision) params.set('refresh', 'true');
-    api<QualityResult>(`/metrics/customer-quality?${params}`, {signal: controller.signal}).then(result => {
+    if (revision!==appliedRefresh.current) params.set('refresh', 'true');
+    api<QualityResult>(`/metrics/customer-quality?${params}`, {signal:controller.signal}).then(value => {
       if (controller.signal.aborted) return;
-      setDrillDown(result.drillDown);
-      setComparisonTeams(result.comparisonTeams??[]);
-      const data = distribution(result);
-      if (data) {
-        setReport(data);
-        setError('');
-      } else if (result.syncStatus === 'UNBOUND') {
-        setReport(undefined);
-        setError('当前范围有成员未绑定 CRM 员工 ID。');
-      } else {
-        setError('首次派单客户的星级数据待确认，请重试。');
-      }
+      appliedRefresh.current=revision;
+      const error=distribution(value)?'':value.syncStatus==='UNBOUND'
+        ?'当前范围有成员未绑定 CRM 员工 ID。':'首次派单客户的星级数据待确认，请重试。';
+      setResponse(previous=>({key,value:error&&value.syncStatus!=='UNBOUND'&&previous?.key===key&&previous.value?previous.value:value,error}));
     }).catch(() => {
-      if (!controller.signal.aborted) setError('暂时无法读取首次派单客户的星级，请重试。');
-    }).finally(() => {
-      if (!controller.signal.aborted) setSettled(revision);
+      if (controller.signal.aborted) return;
+      appliedRefresh.current=revision;
+      setResponse(previous=>({key,value:previous?.key===key?previous.value:undefined,error:'暂时无法读取首次派单客户的星级，请重试。'}));
     });
     return () => controller.abort();
-  }, [query, revision]);
+  }, [active,key,query,response,revision]);
 
+  const value=response?.key===key?response.value:undefined;
+  return {report:value?distribution(value):undefined,drillDown:value?.drillDown??null,
+    comparisonTeams:value?.comparisonTeams??[],error:response?.key===key?response.error:'',
+    loading:response?.key!==key||revision!==appliedRefresh.current,refresh:()=>setRevision(value=>value+1)};
+}
+
+export function CustomerQualityRatings({query, compact=false, summary}: {
+  query:string; compact?:boolean; summary:ReturnType<typeof useCustomerQualitySummary>;
+}) {
+  const {report,drillDown,comparisonTeams,error,loading,refresh}=summary;
+  const [comparisonOpen, setComparisonOpen] = useState(false);
   return <Card className={compact?'customer-quality customer-quality--compact':'panel customer-quality'}
     size={compact?'small':'default'} title="首次派单客户星级占比"
     extra={<Space size={8} wrap>
       {drillDown && <Button size={compact?'small':'middle'} type="primary" icon={<BarChartOutlined/>}
         onClick={()=>setComparisonOpen(true)}>查看星级对比</Button>}
-      <RefreshDataButton size={compact?'small':'middle'} loading={loading} onClick={() => setRevision(value => value + 1)}>刷新星级</RefreshDataButton>
+      <RefreshDataButton size={compact?'small':'middle'} loading={loading} onClick={refresh}>刷新星级</RefreshDataButton>
     </Space>}>
     <Space direction="vertical" size={14} style={{width: '100%'}} aria-busy={loading}>
       <Typography.Text type="secondary">各星级占比＝同一批首次派单客户中标为该星级的人数 ÷ 本期首次派单客户数。星级取 CRM 当前标记。</Typography.Text>
@@ -121,46 +120,79 @@ function CustomerQualityBreakdown({query, initialLevel, comparisonTeams, onClose
   const [sortMetric, setSortMetric] = useState<SortMetric>('count');
   const [teamPage, setTeamPage] = useState(1);
   const [memberPage, setMemberPage] = useState(1);
-  const [revision, setRevision] = useState(0);
-  const [response, setResponse] = useState<{key: string; value?: QualityPage}>();
-  const page = level==='team'?teamPage:memberPage;
-  const params = new URLSearchParams(query);
+  const [revision,setRevision]=useState(0);
+  const refreshRequested=useRef<string|undefined>(undefined);
+  const comparisons=useRef(new Map<string,QualityPage>());
+  const [response,setResponse]=useState<{key:string; value?:QualityPage}>();
+  const page=level==='team'?teamPage:memberPage;
+  const params=new URLSearchParams(query);
   params.set('section','breakdown');
   params.set('groupBy',level);
-  params.set('page',String(page));
   const memberTeamId=teamId??params.get('teamId')??(initialLevel==='member'?comparisonTeams[0]?.id:undefined);
-  if(level==='member'&&memberTeamId) params.set('teamId',memberTeamId);
-  if(sort){
-    params.set('sortStar',String(sort.star));
-    params.set('sortBy',sortMetric);
-    params.set('sortDirection',sort.direction);
-  }
-  const requestKey=params.toString();
+  if(level==='member'&&memberTeamId)params.set('teamId',memberTeamId);
+  const scope=params.toString();
+  const full=!!sort;
+  const requestKey=`${scope}&${full?'full=true':`page=${page}`}`;
+  const fullKey=`${scope}&full=true`;
   const key=`${requestKey}:${revision}`;
-  const busy=response?.key!==key;
-  const data=busy?undefined:response?.value;
+  const cached=comparisons.current.get(fullKey)??comparisons.current.get(requestKey);
+  const loaded=refreshRequested.current===scope?undefined:cached??(response?.key===key?response.value:undefined);
+  const busy=!loaded&&response?.key!==key;
+  let data=loaded;
+  if(loaded&&loaded.rows.length===loaded.total){
+    const rows=[...loaded.rows];
+    if(sort){
+      const sortValue=(row:QualityRow)=>{
+        const counts=distribution(row);
+        if(!counts)return null;
+        const count=counts.stars[sort.star-1];
+        return sortMetric==='count'?count:counts.firstDispatchCustomers?count/counts.firstDispatchCustomers:null;
+      };
+      rows.sort((left,right)=>{
+        const a=sortValue(left),b=sortValue(right);
+        return a===null||b===null?Number(a===null)-Number(b===null):(sort.direction==='asc'?1:-1)*(a-b);
+      });
+    }
+    data={...loaded,rows:rows.slice((page-1)*loaded.pageSize,page*loaded.pageSize)};
+  }
 
   useEffect(()=>{
+    if(refreshRequested.current!==scope&&(comparisons.current.has(fullKey)||comparisons.current.has(requestKey)))return;
     const controller=new AbortController();
+    const refresh=refreshRequested.current===scope;
     const urlQuery=new URLSearchParams(requestKey);
-    if(revision)urlQuery.set('refresh','true');
+    if(refresh)urlQuery.set('refresh','true');
+    const applied=()=>{
+      if(refreshRequested.current===scope)refreshRequested.current=undefined;
+    };
     api<QualityPage>(`/metrics/customer-quality?${urlQuery}`,{signal:controller.signal}).then(value=>{
-      if(!controller.signal.aborted)setResponse({key,value:value.kind===level&&Array.isArray(value.rows)?value:undefined});
+      if(controller.signal.aborted)return;
+      applied();
+      const valid=value.kind===level&&Array.isArray(value.rows)&&(!full||value.rows.length===value.total);
+      if(valid){
+        if(comparisons.current.size>=40)comparisons.current.delete(comparisons.current.keys().next().value!);
+        comparisons.current.set(requestKey,value);
+      }
+      setResponse({key,value:valid?value:undefined});
     }).catch(()=>{
-      if(!controller.signal.aborted)setResponse({key});
+      if(controller.signal.aborted)return;
+      applied();
+      setResponse({key});
     });
     return ()=>controller.abort();
-  },[key,level,requestKey,revision]);
+  },[key,level,requestKey,full,fullKey,scope]);
 
-  const resetPage = () => {
-    (level==='team'?setTeamPage:setMemberPage)(1);
-    setRevision(0);
+  const refresh=()=>{
+    for(const cachedKey of comparisons.current.keys()){
+      if(cachedKey.startsWith(`${scope}&`))comparisons.current.delete(cachedKey);
+    }
+    refreshRequested.current=scope;
+    setRevision(value=>value+1);
   };
-
-  const selectMemberTeam = (nextTeamId?: string) => {
+  const resetPage=()=> (level==='team'?setTeamPage:setMemberPage)(1);
+  const selectMemberTeam=(nextTeamId?:string)=>{
     setTeamId(nextTeamId);
     setMemberPage(1);
-    setRevision(0);
   };
 
   const switchLevel = (next: Level) => {
@@ -176,7 +208,7 @@ function CustomerQualityBreakdown({query, initialLevel, comparisonTeams, onClose
 
   return <Drawer open width="min(1020px, 100vw)" rootClassName="customer-quality-comparison" onClose={onClose}
     title="首次派单客户星级对比"
-    extra={<RefreshDataButton size="small" loading={busy} onClick={()=>setRevision(value=>value+1)}>刷新对比</RefreshDataButton>}>
+    extra={<RefreshDataButton size="small" loading={busy} onClick={refresh}>刷新对比</RefreshDataButton>}>
     <Space direction="vertical" size={16} style={{width:'100%'}} aria-busy={busy}>
       {initialLevel==='team' && <Segmented aria-label="对比方式" value={level} onChange={switchLevel}
         options={[{label:'团队对比',value:'team'},{label:'个人对比',value:'member'}]}/>}
@@ -235,7 +267,7 @@ function CustomerQualityBreakdown({query, initialLevel, comparisonTeams, onClose
           </table>
         </div>}
       {data && data.total>data.pageSize && <Pagination current={page} pageSize={data.pageSize} total={data.total}
-        showSizeChanger={false} onChange={value=>{(level==='team'?setTeamPage:setMemberPage)(value);setRevision(0);}}/>}
+        showSizeChanger={false} onChange={value=>(level==='team'?setTeamPage:setMemberPage)(value)}/>}
     </Space>
   </Drawer>;
 }
