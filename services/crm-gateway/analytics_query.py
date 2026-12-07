@@ -211,7 +211,8 @@ class AnalyticsQueries:
         if not isinstance(meta,dict):raise invalid()
         expected={'contract_version':CONTRACT,'basis_group':'channel_current','channel_basis':'customer_current','consistency':'source_snapshot'}
         if any((not batch or key in meta) and meta.get(key)!=value for key,value in expected.items()):raise invalid()
-        window(effective if batch else meta.get("effective_period"),requested['period'])
+        effective_period = effective if batch else meta.get("effective_period")
+        window(effective_period, requested['period'])
         filters = requested.get("filters", {})
         channels = filters.get("channel_ids")
         # The documented S01 batch omits this count without employee filters.
@@ -231,14 +232,20 @@ class AnalyticsQueries:
             if not isinstance(employee_scope,dict) or employee_scope.get('basis')!='employee_current_channels' or employee_scope.get('dedup')!='channel_union' or employee_scope.get('requested_employees')!=str(len(set(requested['filters']['employee_ids']))):
                 raise invalid()
         watermark, complete = meta.get("watermark_status"), meta.get("data_complete_through")
-        if watermark not in {"known", "unknown", "stopped"} or (watermark != "known" and complete is not None):
+        if watermark not in ("known", "unknown", "stopped", "verified_refresh"):
             raise invalid()
-        if watermark == "known":
+        if watermark in ("known", "verified_refresh"):
             try:
-                if datetime.fromisoformat(complete).utcoffset() != BEIJING.utcoffset(None):
+                stamp = datetime.fromisoformat(complete)
+                if stamp.utcoffset() != BEIJING.utcoffset(None):
+                    raise ValueError()
+                # This refresh status must confirm the entire effective window.
+                if watermark == "verified_refresh" and stamp < datetime.fromisoformat(effective_period["end"]):
                     raise ValueError()
             except (ValueError, TypeError):
                 raise invalid()
+        elif complete is not None:
+            raise invalid()
         for key in ("credential_channel_count", "scope_fingerprint"):
             if key in meta and (not isinstance(meta[key], str) or not meta[key]):
                 raise invalid()

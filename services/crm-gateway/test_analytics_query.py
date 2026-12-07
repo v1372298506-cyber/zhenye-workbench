@@ -103,6 +103,38 @@ class AnalyticsContractTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError):
             reader.summary("2026-10-13", "2026-10-13", "YEMEI", ["1"])
 
+    def test_verified_refresh_through_window_preserves_single_and_batched_facts(self):
+        provider = AnalyticsProvider()
+        def verified(response, body):
+            if "queries" in body:
+                requested = {item["key"]: item["query"] for item in body["queries"]}
+                for item in response["results"]:
+                    meta = provider.response(requested[item["key"]])["meta"]
+                    meta.update(watermark_status="verified_refresh", data_complete_through=item["effective_period"]["end"])
+                    item["meta"] = meta
+            else:
+                response["meta"].update(watermark_status="verified_refresh", data_complete_through=body["period"]["end"])
+            return response
+        provider.transform = verified
+        reader = self.reader(provider)
+        args = ("2026-10-13", "2026-10-13")
+        self.assertEqual(reader.summary(*args, "ZHENYAN", ["1"])["deal_amount"], .3)
+        scopes = [reader.scope(*args, "ZHENYAN", ["1"]), reader.scope(*args, "YEMEI", ["2"])]
+        results = reader.summaries(scopes)
+        self.assertEqual(results[0]["rows"][0]["deal_amount"], .3)
+        self.assertEqual(results[1]["rows"][0]["total_customers"], 1)
+
+    def test_verified_refresh_requires_beijing_timestamp_covering_effective_window(self):
+        for cutoff in (None, "2026-10-14T00:00:00", "2026-10-14T00:00:00+00:00", "2026-10-13T23:59:59+08:00"):
+            with self.subTest(cutoff=cutoff):
+                provider = AnalyticsProvider()
+                def verified(response, _body):
+                    response["meta"].update(watermark_status="verified_refresh", data_complete_through=cutoff)
+                    return response
+                provider.transform = verified
+                with self.assertRaisesRegex(OpenPlatformError, "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE"):
+                    self.reader(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+
     def test_batch_without_bucket_uses_each_source_window_and_isolates_invalid_item(self):
         provider = AnalyticsProvider()
         def alter(response, body):
