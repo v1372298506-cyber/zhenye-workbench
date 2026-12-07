@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import {rankDispatchProjects} from './dispatch-project-ranking';
 import {dispatchCityCoverage} from './dispatch-city-coverage';
+import {readCustomerQualityComparison,readCustomerQualitySummary} from './customer-quality';
 import {comparisonTeams,comparisonMetrics,validComparisonPeriod} from './member-comparison';
 import {PointsController} from './points/api';
 import {PointsShopController} from './points-shop/api';
@@ -19,7 +20,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
-import { CrmGatewayClient, customerQualityStars, customerQualityTotal, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
+import { CrmGatewayClient, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
 import {currentQueryDeadline,currentQuerySignal,runQueryRequest} from './query-lifecycle';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
@@ -1640,18 +1641,6 @@ export class ApiController {
     const sameMonthFiledGmv=amount?.sameMonthFiledGmv??null;
     return {syncStatus:sameMonthFiledGmv===null?'UNAVAILABLE':'SUCCESS',sameMonthFiledGmv};
   }
-  private qualityDistribution(result?:MetricSummary,unbound=false) {
-    const firstDispatchCustomers=result?.values[customerQualityTotal];
-    const stars=customerQualityStars.map(field=>result?.values[field]);
-    if(result?.syncStatus!=='SUCCESS'||result.warning||typeof firstDispatchCustomers!=='number'
-      ||!Number.isSafeInteger(firstDispatchCustomers)||firstDispatchCustomers<0
-      ||!stars.every((value):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)
-      ||stars.reduce((sum,value)=>sum+value,0)>firstDispatchCustomers) {
-      return {syncStatus:unbound?'UNBOUND' as const:'UNAVAILABLE' as const,firstDispatchCustomers:null,stars:null};
-    }
-    return {syncStatus:'SUCCESS' as const,firstDispatchCustomers,stars};
-  }
-
   @Get('metrics/customer-quality') async customerQuality(@Headers('x-demo-user') id:string|undefined,
     @Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),
     @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
@@ -1670,56 +1659,22 @@ export class ApiController {
     const drillDown=personal||requestedUserId?null:teamId?'member':'team';
     const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)
       &&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
-    const byName=(a:{id:string;name:string},b:{id:string;name:string})=>a.name.localeCompare(b.name,'zh-CN')||a.id.localeCompare(b.id);
     const read=(scopes:GatewayScope[])=>withCrmPriority('reference',()=>this.crm.dispatchQuality(scopes,refresh==='true'));
 
-    if(section==='summary'){
-      const [result]=selection.hasUnbound?[]:await read([selection.scope]);
-      const comparisonTeams=drillDown?scopedTeams.map(({id,name,brand})=>({id,name,brand:brand??'ZHENYAN'})).sort(byName):undefined;
-      return {drillDown,...this.qualityDistribution(result,selection.hasUnbound),...(comparisonTeams?{comparisonTeams}:{})};
-    }
+    if(section==='summary')return readCustomerQualitySummary(selection.scope,selection.hasUnbound,drillDown,scopedTeams,read);
     if(!['','team','member'].includes(groupBy)||!['','1','2','3','4'].includes(sortStar)
       ||!['count','share'].includes(sortBy)||!['asc','desc'].includes(sortDirection))return {error:'INVALID_SCOPE'};
     if(!drillDown||(groupBy==='team'&&drillDown!=='team'))return {error:'OUTSIDE_SCOPE'};
-    const kind=groupBy==='member'?'member':drillDown;
-    const page=Number(requestedPage),pageSize=10;
+    const page=Number(requestedPage);
     if(!Number.isSafeInteger(page)||page<1||page>10000)return {error:'INVALID_SCOPE'};
-    const membersByTeam=new Map(scopedTeams.map(team=>[team.id,[] as typeof store.members]));
-    for(const member of store.members){
-      if(member.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate))
-        membersByTeam.get(member.teamId)?.push(member);
-    }
-    const candidates=scopedTeams.flatMap(team=>{
-      const members=membersByTeam.get(team.id)??[],brand=team.brand??'ZHENYAN';
-      return kind==='team'?[{id:team.id,name:team.name,brand,members}]
-        :members.map(member=>({id:member.id,name:member.name,teamName:team.name,brand,members:[member]}));
-    });
-    const offset=(page-1)*pageSize;
-    const selected=full==='true'?candidates.sort(byName):sortStar?candidates:candidates.sort(byName).slice(offset,offset+pageSize);
-    const targets=selected.map(({members,brand:targetBrand,...row})=>{
-      const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-      return {row,unbound:!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId),
-        scope:{startDate,endDate,brand:targetBrand,crmEmployeeIds,bindingRequired:true} satisfies GatewayScope};
-    });
-    const reportable=targets.filter(target=>!target.unbound);
-    const loaded=reportable.length?await read(reportable.map(target=>target.scope)):[];
-    const results=new Map(reportable.map((target,index)=>[target.row.id,loaded[index]]));
-    const rows=targets.map(({row,unbound})=>({...row,...this.qualityDistribution(results.get(row.id),unbound)}));
-    if(sortStar){
-      const index=Number(sortStar)-1,direction=sortDirection==='asc'?1:-1;
-      const sortValue=(row:typeof rows[number])=>{
-        if(!row.stars)return null;
-        if(sortBy==='count')return row.stars[index];
-        return row.firstDispatchCustomers?row.stars[index]/row.firstDispatchCustomers:null;
-      };
-      rows.sort((a,b)=>{
-        const left=sortValue(a),right=sortValue(b);
-        if(left===null||right===null)return Number(left===null)-Number(right===null)||byName(a,b);
-        return direction*(left-right)||byName(a,b);
-      });
-    }
-    return {section,kind,page,pageSize,total:candidates.length,rows:full!=='true'&&sortStar?rows.slice(offset,offset+pageSize):rows,
-      syncStatus:rows.some(row=>row.syncStatus==='UNAVAILABLE')?'PARTIAL':'SUCCESS'};
+    const scopedTeamIds=new Set(scopedTeams.map(team=>team.id));
+    const members=store.members.filter(member=>member.teamId&&scopedTeamIds.has(member.teamId)
+      &&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate));
+    return readCustomerQualityComparison(scopedTeams,members,{
+      kind:groupBy==='member'?'member':drillDown,
+      startDate,endDate,page,full:full==='true',
+      sort:sortStar?{starIndex:Number(sortStar)-1,byCount:sortBy==='count',direction:sortDirection==='asc'?1:-1}:undefined,
+    },read);
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};

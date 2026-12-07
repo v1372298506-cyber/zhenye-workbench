@@ -352,6 +352,20 @@ describe('data center scoped weekly and sales views',()=>{
   ])});
   expect(await api.customerQuality('manager','ALL',start,end,'other-team',undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
  });
+ it('keeps confirmed zero distinct from unknown and conflicting star counts',async()=>{
+  const api=controller();
+  const stars=(counts:number[])=>Object.fromEntries(customerQualityStars.map((field,index)=>[field,counts[index]]));
+  const zero={...summary,values:{...stars([0,0,0,0]),[customerQualityTotal]:0}};
+  const conflict={...summary,values:{...stars([2,0,0,0]),[customerQualityTotal]:1}};
+  const read=vi.fn().mockResolvedValueOnce([zero]).mockResolvedValueOnce([undefined]).mockResolvedValueOnce([conflict]);
+  (api as any).crm.dispatchQuality=read;
+  const params=['manager','ALL','2026-10-20','2026-10-26',undefined,'operator'] as const;
+  expect(await api.customerQuality(...params))
+    .toEqual({syncStatus:'SUCCESS',drillDown:null,firstDispatchCustomers:0,stars:[0,0,0,0]});
+  const unknown={syncStatus:'UNAVAILABLE',drillDown:null,firstDispatchCustomers:null,stars:null};
+  expect(await api.customerQuality(...params)).toEqual(unknown);
+  expect(await api.customerQuality(...params)).toEqual(unknown);
+ });
  it('loads only a page by default and sorts all permitted star counts or shares before pagination',async()=>{
   const api=controller(),read=vi.fn();
   (api as any).crm.dispatchQuality=read;
@@ -376,6 +390,11 @@ describe('data center scoped weekly and sales views',()=>{
   expect(ids(await query('2','1'))).toEqual(['member-02','member-01','member-13']);
   expect(ids(await query('1','1','share'))?.[0]).toBe('member-01');
   expect(ids(await query('2','1','count','asc'))).toEqual(['member-11','member-12','member-13']);
+  const full=await api.customerQuality('admin','ZHENYAN',start,end,'team',undefined,'breakdown','1','false','member','','count','desc','true');
+  expect(full).toMatchObject({kind:'member',page:1,pageSize:10,total:13});
+  expect('rows' in full?full.rows?.map(row=>row.id):[]).toEqual(
+    Array.from({length:13},(_,index)=>`member-${String(index+1).padStart(2,'0')}`));
+  expect(read.mock.lastCall?.[0]).toHaveLength(12);
   expect(await query('1','5')).toEqual({error:'INVALID_SCOPE'});
  });
  it('reads same-month filed deal amounts for the exact selected interval and allowed scope',async()=>{
