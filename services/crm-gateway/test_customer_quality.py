@@ -1,69 +1,80 @@
+from datetime import date
 import unittest
 
-from analytics_query import QUALITY_FIELDS, QUALITY_RATED, QUALITY_STARS
-from search_query import SearchQueries
+from open_platform import OpenPlatformError
+
+from search_query import QUALITY_STARS, QUALITY_TOTAL, SearchQueries
 from test_analytics_addons import AddonProvider
 from test_analytics_query import metric
 
 
 class QualityProvider(AddonProvider):
-    def __init__(self, counts):
+    def __init__(self, total=4):
         super().__init__()
-        self.catalog_metrics.update(QUALITY_FIELDS)
-        self.counts = counts
+        self.total = total
+        for row, rating, day, first_id in zip(self.datasets["customers"],
+                [4, 2, 1, 5], ["2026-10-13", "2026-10-13", "2026-10-12", "2026-10-13"], [201, 202, 200, 203]):
+            row.update(quality_rating=rating, first_dispatch_id=first_id, first_dispatch_time=day + " 09:00:00")
 
     def response(self, body):
-        if set(body["metrics"]) != set(QUALITY_FIELDS):
-            return super().response(body)
-        result = super().response({**body, "metrics": ["total_customers"]})
-        result["rows"][0]["metrics"] = dict(zip(QUALITY_FIELDS, map(metric, self.counts)))
-        result["meta"]["current_state_metrics"] = list(QUALITY_FIELDS)
-        people = body["filters"].get("employee_ids")
-        if people:
-            result["meta"]["employee_scope"] = {
-                "requested_employees": str(len(people)),
-                "basis": "employee_current_channels",
-                "dedup": "channel_union",
-            }
+        result = super().response(body)
+        result["rows"][0]["metrics"]["first_dispatched_customers"] = metric(self.total)
         return result
 
 
 class CustomerQualityTest(unittest.TestCase):
-    def test_reads_only_the_six_quality_metrics_for_the_requested_employee(self):
-        provider = QualityProvider([0, 1, 2, 3, 0, 6])
+    def read(self, provider):
         reader = SearchQueries(provider, analytics_enabled=True)
         scope = reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        return reader.projected_summaries([scope], "customer_quality")[0]
 
-        result = reader.projected_summaries([scope], "customer_quality")[0]["rows"][0]
-
-        self.assertEqual([result[key] for key in QUALITY_STARS], [0, 1, 2, 3, 0])
-        self.assertEqual(result[QUALITY_RATED], 6)
+    def test_uses_native_first_dispatch_total_and_filters_rated_customers_once(self):
+        provider = QualityProvider()
+        result = self.read(provider)["rows"][0]
+        self.assertEqual(result[QUALITY_TOTAL], 4)
+        self.assertEqual([result[field] for field in QUALITY_STARS], [0, 1, 0, 1])
         queries = [body for _, path, body in provider.calls if path.endswith("/query")]
-        self.assertEqual(len(queries), 1)
-        self.assertEqual(set(queries[0]["metrics"]), set(QUALITY_FIELDS))
-        self.assertEqual(queries[0]["filters"]["employee_ids"], ["1"])
-        self.assertFalse(any("/customers/" in path for _, path, _ in provider.calls))
+        self.assertEqual(queries[0]["metrics"], ["first_dispatched_customers"])
+        customer_reads = [body for _, path, body in provider.calls if path.endswith("/customers/search")]
+        self.assertEqual(len(customer_reads), 1)
+        self.assertEqual(customer_reads[0]["quality_rating"], [1, 2, 3, 4])
+        self.assertEqual(customer_reads[0]["channel_id"], ["10"])
+        self.assertFalse(any("/dispatches/search" in path for _, path, _ in provider.calls))
 
-    def test_distinguishes_zero_from_conflict_and_upstream_unavailability(self):
-        for counts, error in (
-            ([0, 0, 0, 0, 0, 0], None),
-            ([0, 0, 0, 0, 0, 1], "OPEN_PLATFORM_QUERY_STATS_CONFLICT"),
-            ([0, 0, 0, 0, 0, 0], "OPEN_PLATFORM_QUERY_STATS_SOURCE_CONFLICT"),
-        ):
-            with self.subTest(error=error):
-                provider = QualityProvider(counts)
-                if error and error.endswith("SOURCE_CONFLICT"):
-                    def unavailable(response, _body):
-                        response["rows"][0]["metrics"][QUALITY_RATED] = {
-                            "status": "unavailable", "value": None, "reason": "source_conflict",
-                        }
-                        return response
-                    provider.transform = unavailable
+    def test_confirmed_zero_needs_no_customer_search_and_inconsistent_totals_are_unknown(self):
+        zero = QualityProvider(0)
+        self.assertEqual(self.read(zero)["rows"][0][QUALITY_TOTAL], 0)
+        self.assertFalse(any("/customers/search" in path for _, path, _ in zero.calls))
+        self.assertEqual(self.read(QualityProvider(1))["error"]["detail"], "OPEN_PLATFORM_QUERY_STATS_CONFLICT")
+
+
+    def test_recovers_combined_month_with_complete_disjoint_channel_and_time_slices(self):
+        class WindowedProvider(QualityProvider):
+            reject_second_week = False
+
+            def response(self, body):
+                start, end = (date.fromisoformat(body["period"][key][:10]) for key in ("start", "end"))
+                if (end - start).days > 7 or len(body["filters"]["channel_ids"]) > 1:
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
+                if self.reject_second_week and start.day == 8:
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
+                return super().response(body)
+
+        for reject in (False, True):
+            with self.subTest(reject=reject):
+                provider = WindowedProvider()
+                provider.reject_second_week = reject
                 reader = SearchQueries(provider, analytics_enabled=True)
-                scope = reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", [])
+                scope = reader.scope("2026-10-01", "2026-10-14", "ALL", [])
                 result = reader.projected_summaries([scope], "customer_quality")[0]
-                if error:
-                    self.assertEqual(result["error"]["detail"], error)
-                    self.assertNotIn("rows", result)
+                if reject:
+                    self.assertIn("error", result)
+                    self.assertFalse(any(path.endswith("/customers/search") for _, path, _ in provider.calls))
                 else:
-                    self.assertEqual(result["rows"][0][QUALITY_RATED], 0)
+                    self.assertEqual(result["rows"][0][QUALITY_TOTAL], 16)
+                    valid_parts = [body for _, path, body in provider.calls if path.endswith("/query")][1:]
+                    self.assertEqual([(part["filters"]["channel_ids"], part["period"]["start"][:10],
+                                       part["period"]["end"][:10]) for part in valid_parts], [
+                        (["10"], "2026-10-01", "2026-10-08"), (["10"], "2026-10-08", "2026-10-15"),
+                        (["20"], "2026-10-01", "2026-10-08"), (["20"], "2026-10-08", "2026-10-15"),
+                    ])

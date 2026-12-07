@@ -1755,7 +1755,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
   const activeView=useRef(centerView);
   activeView.current=centerView;
   const sameMonthRange=range[0].format('YYYY-MM-DD')===range[1].startOf('month').format('YYYY-MM-DD');
-  const weeklyDispatchQuery=new URLSearchParams({teamId:teamId??'',brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(userId?{userId}:{})}).toString();
+  const weeklyDispatchQuery=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD'),...(teamId?{teamId}:{}),...(userId?{userId}:{})}).toString();
   const weeklyDispatchActive=centerView==='WEEK'&&(!!weekly||!!weeklyError);
   const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams({brand,startDate:range[0].format('YYYY-MM-DD'),endDate:range[1].format('YYYY-MM-DD')});if(teamId)query.set('teamId',teamId);if(userId)query.set('userId',userId);
@@ -1930,6 +1930,7 @@ export function DataCenterPage({data,requestedView}:{data:ReturnType<typeof useW
         <h3>前端数据</h3>
         <Typography.Paragraph type="secondary">获客、客户质量和派单表现。微信通过率按所选期间建档客户的当前通过状态统计。</Typography.Paragraph>
         {renderMetrics(frontMetrics)}
+        {weeklyDispatchActive&&<CustomerQualityRatings key={JSON.stringify([baseScope,userId])} query={weeklyDispatchQuery} compact/>}
         <WeeklyDispatchTopFive active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
         <WeeklyDispatchCities active={weeklyDispatchActive} refreshKey={weekly?.syncedAt} query={weeklyDispatchQuery}/>
       </div>

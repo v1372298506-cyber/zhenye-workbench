@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { diskStorage } from 'multer';
 import { company, DailyAccount, Role } from './data';
-import { CrmGatewayClient, customerQualityRated, customerQualityStars, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
+import { CrmGatewayClient, customerQualityStars, customerQualityTotal, directCrmQueries, type GatewayScope, type MetricSummary } from './crm-gateway';
 import {currentQueryDeadline,currentQuerySignal,runQueryRequest} from './query-lifecycle';
 import { crmRoutePriority, withCrmPriority } from './crm-priority';
 import { personalBenchmark } from './personal-benchmark';
@@ -1637,19 +1637,61 @@ export class ApiController {
     const sameMonthFiledGmv=amount?.sameMonthFiledGmv??null;
     return {syncStatus:sameMonthFiledGmv===null?'UNAVAILABLE':'SUCCESS',sameMonthFiledGmv};
   }
+  private qualityDistribution(result?:MetricSummary,unbound=false) {
+    const firstDispatchCustomers=result?.values[customerQualityTotal];
+    const stars=customerQualityStars.map(field=>result?.values[field]);
+    if(result?.syncStatus!=='SUCCESS'||result.warning||typeof firstDispatchCustomers!=='number'
+      ||!Number.isSafeInteger(firstDispatchCustomers)||firstDispatchCustomers<0
+      ||!stars.every((value):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)
+      ||stars.reduce((sum,value)=>sum+value,0)>firstDispatchCustomers) {
+      return {syncStatus:unbound?'UNBOUND' as const:'UNAVAILABLE' as const,firstDispatchCustomers:null,stars:null};
+    }
+    return {syncStatus:'SUCCESS' as const,firstDispatchCustomers,stars};
+  }
+
   @Get('metrics/customer-quality') async customerQuality(@Headers('x-demo-user') id:string|undefined,
     @Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),
-    @Query('endDate') endDate=shanghaiDate(),@Query('teamId') teamId?:string,@Query('userId') userId?:string) {
+    @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
+    @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false') {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
-    const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,teamId,userId);
+    if(!['summary','breakdown'].includes(section))return {error:'INVALID_SECTION'};
+    const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId);
     if('error' in selection)return selection;
-    if(selection.hasUnbound)return {syncStatus:'UNBOUND',rated:null,stars:null,warning:'所选范围有成员未绑定 CRM 员工 ID。'};
-    const [result]=await withCrmPriority('reference',()=>this.crm.facts('customer_quality',[selection.scope]));
-    const rated=result?.values[customerQualityRated];
-    const stars=customerQualityStars.map(field=>result?.values[field]);
-    if(result?.syncStatus!=='SUCCESS'||result.warning||!Number.isSafeInteger(rated)||stars.some(value=>!Number.isSafeInteger(value)))
-      return {syncStatus:'UNAVAILABLE',rated:null,stars:null,warning:result?.warning};
-    return {syncStatus:'SUCCESS',rated,stars};
+    const actor=currentUser(id);
+    const {teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    if((requestedTeamId&&requestedTeamId!==teamId)||(fixedBrand&&brand!=='ALL'&&brand!==fixedBrand))
+      return {error:'OUTSIDE_SCOPE'};
+    const drillDown=personal||requestedUserId?null:teamId?'member':'team';
+    const read=(scopes:GatewayScope[])=>withCrmPriority('reference',()=>this.crm.dispatchQuality(scopes,refresh==='true'));
+
+    if(section==='summary'){
+      const [result]=selection.hasUnbound?[]:await read([selection.scope]);
+      return {drillDown,...this.qualityDistribution(result,selection.hasUnbound)};
+    }
+    if(!drillDown)return {error:'OUTSIDE_SCOPE'};
+    const page=Number(requestedPage),pageSize=10;
+    if(!Number.isSafeInteger(page)||page<1||page>10000)return {error:'INVALID_SCOPE'};
+    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
+    const membersByTeam=new Map(scopedTeams.map(team=>[team.id,[] as typeof store.members]));
+    for(const member of store.members){
+      if(member.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate))
+        membersByTeam.get(member.teamId)?.push(member);
+    }
+    const candidates=drillDown==='team'
+      ? scopedTeams.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN',members:membersByTeam.get(team.id)??[]}))
+      : (membersByTeam.get(teamId??'')??[]).map(member=>({id:member.id,name:member.name,brand:selection.scope.brand,members:[member]}));
+    candidates.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')||a.id.localeCompare(b.id));
+    const targets=candidates.slice((page-1)*pageSize,page*pageSize).map(({members,brand:targetBrand,...row})=>{
+      const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+      return {row,unbound:!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId),
+        scope:{startDate,endDate,brand:targetBrand,crmEmployeeIds,bindingRequired:true} satisfies GatewayScope};
+    });
+    const reportable=targets.filter(target=>!target.unbound);
+    const loaded=reportable.length?await read(reportable.map(target=>target.scope)):[];
+    const results=new Map(reportable.map((target,index)=>[target.row.id,loaded[index]]));
+    const rows=targets.map(({row,unbound})=>({...row,...this.qualityDistribution(results.get(row.id),unbound)}));
+    return {section,kind:drillDown,page,pageSize,total:candidates.length,rows,
+      syncStatus:rows.some(row=>row.syncStatus==='UNAVAILABLE')?'PARTIAL':'SUCCESS'};
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
     if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};

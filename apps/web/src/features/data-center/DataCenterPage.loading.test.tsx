@@ -13,7 +13,7 @@ vi.mock('./WeeklyAverageDealCycle',()=>({WeeklyAverageDealCycle:(props:any)=><di
 vi.mock('./WeeklyFiledDealAmount',()=>({weeklyFiledDealLabel:'当月建档成交金额',WeeklyFiledDealAmount:(props:any)=><div data-testid="weekly-filed-deal" data-query={props.query} data-active={String(props.active)}>当月建档成交金额</div>}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
-vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:Box,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
+vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra,className}:any)=><section className={className}><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Pagination:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
   if(placeholder==='全部成员')state.memberChange=onChange;
   if(placeholder==='当前范围全部团队')state.teamChange=onChange;
   return <select aria-label={placeholder} value={value??''} onChange={event=>onChange(event.target.value)}>
@@ -29,7 +29,9 @@ const data={user:{id:'manager-a',role:'MANAGER',teamId:'team-a'},teams:[{id:'tea
 let container:HTMLDivElement,root:Root;
 beforeEach(()=>{sessionStorage.clear();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-19T06:00:00Z'));vi.mocked(api).mockReset();container=document.createElement('div');document.body.append(container);root=createRoot(container);});
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();});
+const coreCalls=()=>vi.mocked(api).mock.calls.filter(([path])=>!path.includes('/customer-quality'));
 const fallback=(path:string)=>{
+  if(path.includes('/customer-quality'))return {syncStatus:'SUCCESS',firstDispatchCustomers:12,stars:[1,2,3,4],drillDown:null};
   const query=new URL(path,'http://localhost').searchParams;
   if(query.get('section')==='month')return month;
   if(query.get('section')!=='week')return summary;
@@ -38,9 +40,9 @@ const fallback=(path:string)=>{
     ...(query.get('startDate')===dayjs(query.get('endDate')).startOf('month').format('YYYY-MM-DD')?month:{})};
 };
 const render=async()=>{await act(async()=>root.render(<DataCenterPage data={data}/>));await act(async()=>vi.advanceTimersByTime(220));await flush();};
-it('loads weekly and sales without project or member-detail requests',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(container.textContent).toContain('4,200');expect(container.querySelector('[data-testid="sales"]')).toBeNull();expect(container.textContent).not.toContain('成员经营明细');expect(container.textContent).not.toContain('派单项目占比');expect(vi.mocked(api).mock.calls).toHaveLength(2);expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('/projects')||path.includes('rowsOnly'))).toBe(false);});
-it('member selection refreshes week and month for that person and passes identical scope to sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(vi.mocked(api).mock.calls).toHaveLength(2);expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('userId=member-a'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('成交看板:member-a:team-a:YEMEI');});
-it('date changes are shared with weekly and sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(vi.mocked(api).mock.calls).toHaveLength(1);expect(vi.mocked(api).mock.calls[0][0]).toContain('includeSummary=true');expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('2026-10-01~2026-10-17');});
+it('loads weekly and sales without project or member-detail requests',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(container.textContent).toContain('4,200');expect(container.querySelector('[data-testid="sales"]')).toBeNull();expect(container.textContent).not.toContain('成员经营明细');expect(container.textContent).not.toContain('派单项目占比');expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('/projects')||path.includes('rowsOnly'))).toBe(false);});
+it('member selection refreshes week and month for that person and passes identical scope to sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('userId=member-a'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('成交看板:member-a:team-a:YEMEI');});
+it('date changes are shared with weekly and sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(1);expect(coreCalls()[0][0]).toContain('includeSummary=true');expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('2026-10-01~2026-10-17');});
 it('discard stale weekly results when changing member',async()=>{const old=deferred<unknown>();vi.mocked(api).mockImplementation(path=>path.includes('section=week')&&!path.includes('userId=')?old.promise as any:Promise.resolve(fallback(path)) as any);await render();await act(async()=>state.memberChange('member-a'));old.resolve({...week,week:{...week.week,gmv:99999}});await flush();expect(container.textContent).not.toContain('99,999');await act(async()=>vi.advanceTimersByTime(220));await flush();expect(container.textContent).toContain('4,200');});
 
 it('separates the requested front and back metrics and marks missing new data without fabricating zeroes',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();const sections=[...container.querySelectorAll('.weekly-metric-group')];expect(sections).toHaveLength(2);expect(sections[0].textContent).toContain('微信通过率');expect(sections[0].textContent).toContain('本期首次派单');expect(sections[1].textContent).toContain('到院人数');expect(sections[1].textContent).toContain('到院成交率');for(const name of ['微信通过率','到院人数','到院率','到院成交率']){const card=[...container.querySelectorAll('.weekly-metric')].find(element=>element.textContent?.includes(name));expect(card?.textContent).toContain('—');}expect(container.textContent).toContain('首次派单、微信通过率、到院待确认');});
@@ -85,7 +87,7 @@ it('returns from a person to the whole team through an explicit option and persi
   });
   await act(async()=>vi.advanceTimersByTime(220));
   await flush();
-  expect(vi.mocked(api).mock.calls).toHaveLength(2);
+  expect(coreCalls()).toHaveLength(2);
   for(const [path] of vi.mocked(api).mock.calls){
     const query=new URL(path,'http://localhost').searchParams;
     expect(query.get('teamId')).toBe('team-a');
@@ -119,7 +121,7 @@ it('admin can return to all authorized teams and switching teams clears the chos
   });
   await act(async()=>vi.advanceTimersByTime(220));
   await flush();
-  expect(vi.mocked(api).mock.calls).toHaveLength(2);
+  expect(coreCalls()).toHaveLength(2);
   expect(vi.mocked(api).mock.calls.every(([path])=>{
     const query=new URL(path,'http://localhost').searchParams;
     return !query.has('teamId')&&!query.has('userId');
@@ -150,7 +152,7 @@ it('places city coverage directly after the top-five row and passes the same rep
 it('computes the overall dispatch customer value from the same selected-period summary without another request',async()=>{
   vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=week')?{...fallback(path),week:{...week.week,gmv:1000,dispatchCustomers:7,firstDispatchCustomers:2}}:fallback(path)) as any);
   await render();const card=[...container.querySelectorAll('.weekly-metric')].find(row=>row.textContent?.startsWith('当月派单客户价值'))!;
-  expect(card.textContent).toBe('当月派单客户价值142.86元/人');expect(vi.mocked(api).mock.calls).toHaveLength(2);
+  expect(card.textContent).toBe('当月派单客户价值142.86元/人');expect(coreCalls()).toHaveLength(2);
   expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('historical'))).toBe(false);
 });
 
@@ -225,30 +227,34 @@ it('opens a specific review shortcut instead of the previously saved tab',async(
   expect(vi.mocked(api).mock.calls.every(([path])=>!path.includes('/member-comparison')&&!path.includes('/weekly-report'))).toBe(true);
 });
 
-it('loads stars only in their tab, uses its filters, and adds five stars only when returned',async()=>{
+it('uses first dispatch as the denominator and loads the matching team and member pages only after clicks',async()=>{
   const mock=vi.mocked(api);
-  mock.mockImplementation(path=>Promise.resolve(path.includes('/customer-quality')
-    ? {syncStatus:'SUCCESS',rated:12,stars:[1,2,3,6,0]}
-    : fallback(path)) as any);
-  await render();
-  expect(mock.mock.calls.some(([path])=>path.includes('/customer-quality'))).toBe(false);
-  mock.mockClear();
+  const quality={syncStatus:'SUCCESS',firstDispatchCustomers:20,stars:[1,2,3,4],drillDown:'team'};
+  mock.mockImplementation(path=>{
+    if(!path.includes('/customer-quality'))return Promise.resolve(fallback(path)) as any;
+    const query=new URL(path,'http://localhost').searchParams;
+    if(query.get('section')!=='breakdown')return Promise.resolve(quality) as any;
+    const team=!!query.get('teamId');
+    return Promise.resolve({kind:team?'member':'team',total:1,pageSize:10,
+      rows:[{...quality,firstDispatchCustomers:10,id:team?'member-a':'team-a',name:team?'组员样例':'团队样例'}]}) as any;
+  });
+  const admin={...data,user:{id:'admin',role:'SUPER_ADMIN'}};
+  await act(async()=>root.render(<DataCenterPage data={admin}/>));
+  await act(async()=>vi.advanceTimersByTime(220));await flush();
+  expect(container.querySelector('.weekly-metric-group .customer-quality')?.textContent).toContain('4 星20%');
+  expect(mock.mock.calls.some(([path])=>path.includes('section=breakdown'))).toBe(false);
   const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent===label)!.click());
+  mock.mockClear();
   await click('客户质量星级');
   expect(mock).toHaveBeenCalledTimes(1);
-  expect(container.textContent).toContain('已评级客户:12');
-  expect(container.textContent).toContain('4 星50%');
-  expect(container.textContent).not.toContain('5 星');
-  mock.mockResolvedValueOnce({syncStatus:'SUCCESS',rated:0,stars:[0,0,0,0,0]});
-  await act(async()=>state.memberChange('member-a'));
-  expect(mock.mock.lastCall?.[0]).toContain('userId=member-a');
-  expect(container.textContent).toContain('所选范围暂无已评级客户。');
-  expect(container.textContent).toContain('4 星—');
-  mock.mockResolvedValueOnce({syncStatus:'SUCCESS',rated:3,stars:[0,0,0,2,1]});
-  await click('刷新星级');
-  expect(container.textContent).toContain('5 星33.33%');
-  mock.mockResolvedValueOnce({syncStatus:'UNAVAILABLE',rated:null,stars:null});
-  await click('刷新星级');
-  expect(container.textContent).toContain('上次成功加载的数据');
-  expect(container.textContent).toContain('5 星33.33%');
+  await act(async()=>[...container.querySelectorAll<HTMLButtonElement>('button.customer-quality-tile')][3].click());
+  expect(mock.mock.lastCall?.[0]).toContain('section=breakdown');
+  expect(container.textContent).toContain('团队样例10 人4 人40%');
+  const calls=mock.mock.calls.length;
+  await click('2 星');
+  expect(mock).toHaveBeenCalledTimes(calls);
+  expect(container.textContent).toContain('团队样例10 人2 人20%');
+  await click('团队样例');
+  expect(mock.mock.lastCall?.[0]).toContain('teamId=team-a');
+  expect(container.textContent).toContain('组员样例10 人2 人20%');
 });

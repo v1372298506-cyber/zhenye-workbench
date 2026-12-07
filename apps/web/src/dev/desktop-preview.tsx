@@ -280,7 +280,8 @@ export function installDesktopPreview(){
         })};
     }
     else if(path==='/metrics/customer-quality')payload=scenario==='crm-error'
-      ?{syncStatus:'UNAVAILABLE',rated:null,stars:null}:{syncStatus:'SUCCESS',rated:84,stars:[12,16,32,24,0]};
+      ?{syncStatus:'UNAVAILABLE',firstDispatchCustomers:null,stars:null,drillDown:null}
+      :{syncStatus:'SUCCESS',firstDispatchCustomers:120,stars:[12,16,32,24],drillDown:null};
     else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
       ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};
     else if(path==='/metrics/weekly-report/deal-breakdown')payload=scenario==='crm-error'

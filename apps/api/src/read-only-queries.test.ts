@@ -4,7 +4,7 @@ vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 import {ApiController} from './main';
 import {crmPriority} from './crm-priority';
-import {customerQualityRated,customerQualityStars} from './crm-gateway';
+import {customerQualityStars,customerQualityTotal} from './crm-gateway';
 import {departmentContext} from './department-access';
 const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
@@ -300,20 +300,38 @@ describe('data center scoped weekly and sales views',()=>{
   expect(await api.weeklyReportCycle('operator','ALL','2026-10-20','2026-10-30')).toEqual({error:'INVALID_DATE_RANGE'});
   expect(read).toHaveBeenCalledTimes(1);
  });
- it('uses permitted team member and date filters for stars, and preserves zero',async()=>{
-  const api=controller(),read=(api as any).crm.facts;
-  const values=Object.fromEntries([...customerQualityStars,customerQualityRated].map(field=>[field,0]));
+ it('shares first-dispatch stars across permitted scopes and denies drilldown outside them',async()=>{
+  const api=controller(),read=vi.fn();
+  state.store.members[1].name='组长';state.store.members[2].name='组员';
+  (api as any).crm.dispatchQuality=read;
+  const values=Object.fromEntries([...customerQualityStars,customerQualityTotal].map((field,index)=>[field,[1,2,3,4,20][index]]));
   read.mockResolvedValue([{...summary,values}]);
   const start='2026-10-20',end='2026-10-26';
   expect(await api.customerQuality('manager','ALL',start,end,undefined,'operator'))
-    .toEqual({syncStatus:'SUCCESS',rated:0,stars:[0,0,0,0,0]});
-  expect(read).toHaveBeenCalledExactlyOnceWith('customer_quality',[{
-    startDate:start,endDate:end,brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true,
-  }]);
-  expect(await api.customerQuality('manager','ALL',start,end,undefined,'other-user')).toEqual({error:'OUTSIDE_SCOPE'});
-  state.store.members[2].crmEmployeeId=null;
-  expect(await api.customerQuality('operator','ALL',start,end)).toMatchObject({syncStatus:'UNBOUND',rated:null,stars:null});
-  expect(read).toHaveBeenCalledTimes(1);
+    .toEqual({syncStatus:'SUCCESS',firstDispatchCustomers:20,stars:[1,2,3,4],drillDown:null});
+  const scope={startDate:start,endDate:end,brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true};
+  expect(read).toHaveBeenCalledExactlyOnceWith([scope],false);
+  expect(await api.customerQuality('manager','YEMEI',start,end)).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.customerQuality('manager','ALL',start,end,'outside')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.customerQuality('operator','ALL',start,end,undefined,undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
+  const breakdown=await api.customerQuality('manager','ALL',start,end,'team',undefined,'breakdown','1','true');
+  expect(breakdown).toMatchObject({kind:'member',rows:expect.arrayContaining([
+    expect.objectContaining({id:'operator',firstDispatchCustomers:20,stars:[1,2,3,4]}),
+    expect.objectContaining({id:'manager',syncStatus:'UNBOUND',stars:null}),
+  ])});
+  expect(read).toHaveBeenLastCalledWith([scope],true);
+  expect(read).toHaveBeenCalledTimes(2);
+
+  state.store.teams[0].departmentId='dep';
+  state.store.teams.push({id:'sibling',name:'同部门小组',brand:'ZHENYAN',departmentId:'dep'});
+  state.store.departments=[{id:'dep',brand:'ZHENYAN',headMemberId:'manager'}];
+  state.store.members.push({id:'brand-admin',role:'YEMEI_ADMIN',active:true});
+  const queryTeams=(actor:string)=>api.customerQuality(actor,'ALL',start,end,undefined,undefined,'breakdown');
+  const visibleIds=(report:Awaited<ReturnType<typeof queryTeams>>)=>'rows' in report?report.rows?.map(row=>row.id).sort():[];
+  expect(visibleIds(await queryTeams('manager'))).toEqual(['sibling','team']);
+  expect(visibleIds(await queryTeams('brand-admin'))).toEqual(['other-team']);
+  expect(visibleIds(await queryTeams('admin'))).toEqual(['other-team','sibling','team']);
+  expect(await api.customerQuality('manager','ALL',start,end,'other-team',undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
  });
  it('reads same-month filed deal amounts for the exact selected interval and allowed scope',async()=>{
   const api=controller(),read=vi.fn().mockResolvedValue([{sameMonthFiledGmv:0,otherMonthFiledGmv:998}]);

@@ -12,6 +12,12 @@ const cityCoverage=(body:any,coverageOnly=false)=>body.syncStatus==='SUCCESS'&&f
 const history=(value:unknown)=>record(value)&&'dispatchCustomerValue' in value&&(value.dispatchCustomerValue===null||fields(value,['dispatchCustomerValue']));
 const cycle=(value:unknown)=>record(value)&&value.syncStatus==='SUCCESS'&&Number.isSafeInteger(value.samples)
   &&(value.samples===0?value.days===null:value.samples>0&&fields(value,['days']));
+const qualityDistribution=(body:unknown):boolean=>record(body)&&body.syncStatus==='SUCCESS'
+  &&typeof body.firstDispatchCustomers==='number'&&Number.isSafeInteger(body.firstDispatchCustomers)&&body.firstDispatchCustomers>=0
+  &&Array.isArray(body.stars)&&body.stars.length===4
+  &&body.stars.every((value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)
+  &&body.stars.reduce((sum:number,value:number)=>sum+value,0)<=body.firstDispatchCustomers;
+
 export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/daily-guidance':body=>fields(body,['todayActual','requiredToday']),
  '/metrics/summary':summary,
@@ -35,9 +41,9 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
  '/metrics/weekly-report':body=>record(body)&&(body.week?fields(body.week,['totalCustomers','validLeads','dispatchCustomers','gmv'])&&!body.funnelWarning:fields(body.monthData,['gmv','firstDispatchCustomers'])),
  '/metrics/weekly-report/projects':body=>record(body)&&typeof body.projectSyncStatus==='string'&&Array.isArray(body.projects),
  '/metrics/weekly-report/cycle':cycle,
- '/metrics/customer-quality':body=>record(body)&&body.syncStatus==='SUCCESS'&&Number.isSafeInteger(body.rated)
-   &&Array.isArray(body.stars)&&body.stars.length===5&&body.stars.every((value:unknown)=>Number.isSafeInteger(value))
-   &&body.stars.reduce((sum:number,value:number)=>sum+value,0)===body.rated,
+ '/metrics/customer-quality':body=>record(body)&&(body.section==='breakdown'
+   ?body.syncStatus==='SUCCESS'&&array(body.rows,row=>record(row)&&(row.syncStatus==='UNBOUND'||qualityDistribution(row)))
+   :qualityDistribution(body)),
  '/metrics/weekly-report/deal-breakdown':body=>record(body)&&body.syncStatus==='SUCCESS'&&fields(body,['sameMonthFiledGmv']),
  '/metrics/deep-dive':body=>record(body)&&fields(body,['gmv','deal_orders'])&&Array.isArray(body.dispatch_projects),
  '/metrics/acquisition-direction':body=>record(body)&&(body.section==='dispatch-city'?cityCoverage(body)

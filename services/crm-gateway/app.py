@@ -27,10 +27,10 @@ from pydantic import BaseModel
 
 from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
-from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, SearchQueries
+from search_query import DEAL_FILING_MEASURES, DEAL_FILING_PROFILE, QUALITY_FIELDS, QUALITY_PROFILE, SearchQueries
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
-from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE,MEMBER_PROGRESS_RATE_PROFILE,MEMBER_PROGRESS_RATE_MEASURES,QUALITY_PROFILE,QUALITY_FIELDS
+from analytics_query import FACTS,FACT_PROFILES,DISPATCH_GOAL_PROFILE,MEMBER_PROGRESS_RATE_PROFILE,MEMBER_PROGRESS_RATE_MEASURES
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

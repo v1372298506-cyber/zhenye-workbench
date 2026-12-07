@@ -24,7 +24,7 @@ from open_platform import BEIJING, OBJECTS, OBJECT_PROPERTIES, OpenPlatformClien
 from statistics_query import StatisticsQueries, count_query
 from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
-from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, QUALITY_PROFILE, QUALITY_FIELDS, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
+from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
 from query_lifecycle import check_cancelled,remaining_budget
 import dispatch_rate
 import analytics_addons
@@ -38,6 +38,11 @@ REQUIRED_FIELDS = {
     "deal_items": {"item_id", "deal_id", "customer_id", "data_id", "data_name", "amount", "deal_date", "deal_status", "transaction_type", "update_time", "del_flag"},
 }
 
+
+QUALITY_PROFILE = "customer_quality"
+QUALITY_STARS = tuple(f"first_dispatch_quality_{star}_customers" for star in range(1, 5))
+QUALITY_TOTAL = "first_dispatch_quality_total_customers"
+QUALITY_FIELDS = (*QUALITY_STARS, QUALITY_TOTAL)
 
 DEAL_FILING_PROFILE = "deal_filing_breakdown"
 DEAL_FILING_MEASURES = {"same_month_filed_deal_amount", "other_month_filed_deal_amount"}
@@ -86,6 +91,7 @@ class SearchSource:
         self.history_only = history_only
         self.include_details = include_details
         self.dispatch_only = False
+        self.include_quality = False
         self.pages = 0
         self.start = min(scope["date_from"] for scope in scopes)
         self.end = max(scope["date_to"] for scope in scopes)
@@ -172,6 +178,11 @@ class SearchSource:
                         if not isinstance(linked, list) or any(not isinstance(item, dict) or not str(item.get(identity, "")).isdigit() for item in linked):
                             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
                         row[collection] = [{identity: str(item[identity])} for item in linked]
+                if kind == "customers" and self.include_quality:
+                    rating = raw.get("quality_rating")
+                    if type(rating) is not int or rating not in (1, 2, 3, 4):
+                        raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_QUALITY_UNAVAILABLE")
+                    row["quality_rating"] = rating
                 for condition in conditions:
                     field = condition["field"]
                     if field not in row:
@@ -381,6 +392,16 @@ class SearchSource:
         customers = self.customer_index_by_ids({str(row["customer_id"]) for row in rows})
         return [row for row in rows if str(customers.get(str(row["customer_id"]), {}).get("channel_id")) in channel_ids and live(customers[str(row["customer_id"])])]
 
+    def rated_dispatch_candidates(self, channels: set[str]):
+        self.include_quality = True
+        customers = {}
+        for batch in chunks(channels):
+            rows = self.search("customers", [
+                id_filter("channel_id", batch), {"field": "quality_rating", "op": "in", "values": [1, 2, 3, 4]},
+            ])
+            self._merge(customers, "customers", rows)
+        return [row for row in customers.values() if live(row)]
+
     def customer_index_in_range(self, channel_ids: set[str], start: str, end: str) -> dict[str, dict[str, Any]]:
         from app import in_range
         # All member/day scopes use the union date range, sharing one request-
@@ -552,15 +573,8 @@ class SearchQueries(DirectQueries):
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
-        if operation == QUALITY_PROFILE:
-            deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
-            if self.analytics_enabled:
-                self.analytics.available(deadline)
-                if set(QUALITY_FIELDS) <= self.analytics.supported_metrics:
-                    return self._analytics_calculate(operation,scopes,deadline)
-            return [{'error':{'status':503,'detail':'OPEN_PLATFORM_QUERY_REQUIRED'}} for _ in scopes]
-        if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE}:
-            requested = {'first_dispatched_customers'} if operation=='dispatch_goal' else set(MEMBER_PROGRESS_RATE_FIELDS)
+        if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE, QUALITY_PROFILE}:
+            requested = set(MEMBER_PROGRESS_RATE_FIELDS) if operation == MEMBER_PROGRESS_RATE_PROFILE else {'first_dispatched_customers'}
             deadline=time.monotonic()+(self.budget_seconds if budget_seconds is None else budget_seconds)
             if self.analytics_enabled:
                 self.analytics.available(deadline)
@@ -706,12 +720,10 @@ class SearchQueries(DirectQueries):
             selected = FACT_PROFILES[operation]
         if operation == "dispatch_distribution":
             selected = ["dispatched_customers", "filed_dispatched_customers"]
-        if operation == 'dispatch_goal':
+        if operation in {'dispatch_goal', QUALITY_PROFILE}:
             selected = ['first_dispatched_customers']
         elif operation == MEMBER_PROGRESS_RATE_PROFILE:
             selected = list(MEMBER_PROGRESS_RATE_FIELDS)
-        elif operation == QUALITY_PROFILE:
-            selected = list(QUALITY_FIELDS)
         addon_fields = (list(analytics_addons.S01) if operation in {'summary','comparison'} else ['first_dispatched_customers'])+['total_customers']
         if operation=='comparison':
             addon_fields=[field for field in addon_fields if field in self.analytics.supported_metrics]
@@ -748,11 +760,14 @@ class SearchQueries(DirectQueries):
                 except OpenPlatformError as error:
                     results[index] = {"error": {"status": error.status, "detail": error.detail}}
             record_stage('scopePlanningMs', (time.monotonic()-started)*1000)
+            query_operation = 'dispatch_goal' if operation == QUALITY_PROFILE else operation
+            queried, native_groups = self._analytics_scope_facts(query_operation, scopes, owners, plans, metrics, deadline,
+                addon=use_addon_reader)
             if operation == QUALITY_PROFILE:
-                queried = self.analytics.quality_facts(plans, deadline)
-            else:
-                queried, native_groups = self._analytics_scope_facts(operation, scopes, owners, plans, metrics, deadline,
-                    addon=use_addon_reader)
+                all_brand_channels = {plan: channels for index, plan, channels, _ in owners
+                                      if scopes[index]["brand"] == "ALL" and not scopes[index]["crm_employee_ids"]}
+                self._recover_quality_totals(plans, queried, all_brand_channels, metrics, deadline)
+                return self._quality_distributions(scopes, owners, queried, source, results)
             if operation=='comparison' and inline_addons:
                 queried=self._recover_comparison_core(scopes,owners,queried,metrics,deadline)
             addon_values={}
@@ -812,6 +827,98 @@ class SearchQueries(DirectQueries):
             "directoryPages": source.pages, "durationMs": round((time.monotonic()-started)*1000, 1),
             "sourceTimings": source_timings(), "stageTimings": stage_timings(), "successfulItems": sum("rows" in result for result in results),
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
+        return results
+
+    def _recover_quality_totals(self, plans, totals, all_brand_channels, metrics, deadline):
+        recoverable = {"OPEN_PLATFORM_DATA_UNAVAILABLE", "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE",
+                       "OPEN_PLATFORM_QUERY_TIMEOUT"}
+        for index, (body, channel_count) in enumerate(plans):
+            if totals[index].get("error", {}).get("detail") not in recoverable or time.monotonic() >= deadline:
+                continue
+            start = datetime.fromisoformat(body["period"]["start"]).date()
+            end = datetime.fromisoformat(body["period"]["end"]).date()
+            parts = [(body["filters"], channel_count)]
+            if index in all_brand_channels:
+                channels = all_brand_channels[index]
+                first_brand, _ = metrics.channel_scope("ZHENYAN", [])
+                first = channels & first_brand
+                second = channels - first
+                if first and second:
+                    # CRM assigns one current channel per customer. Disjoint
+                    # channel sets partition the original scope, even when
+                    # both workbench brand labels match a channel.
+                    parts = [(self._analytics_channel_filter(metrics, part), len(part))
+                             for part in (first, second)]
+            if (end - start).days <= 7 and len(parts) == 1:
+                continue
+            count = self._read_quality_total_windows(body["metrics"], parts, start, end, deadline)
+            if count is not None:
+                totals[index] = {"first_dispatch_customers": count}
+
+    def _read_quality_total_windows(self, fields, parts, start, end, deadline):
+        total = 0
+        # Lifetime-first customers can occur in exactly one time window and
+        # one current channel. Require every non-overlapping part to succeed.
+        for filters, channel_count in parts:
+            low = start
+            while low < end:
+                if time.monotonic() >= deadline:
+                    return None
+                high = min(low + timedelta(days=7), end)
+                window = analytics_addons.request(low.isoformat(), (high - timedelta(days=1)).isoformat(), filters, fields)
+                part = analytics_addons.summary(self.analytics, [(window, channel_count)], deadline)[0]
+                count = part.get("first_dispatch_customers")
+                if type(count) is not int or count < 0:
+                    return None
+                total += count
+                low = high
+        return total
+
+    @staticmethod
+    def _quality_distributions(scopes, owners, totals, source, results):
+        # The provider validates lifetime-first data across the whole scope.
+        # Only fetch customers rated 1–4, once for the union of this batch.
+        channels = set().union(*(channels for _, plan, channels, _ in owners
+                                 if type(total := totals[plan].get("first_dispatch_customers")) is int and total > 0))
+        candidate_error = None
+        rated_by_channel = {}
+        if channels:
+            try:
+                for customer in source.rated_dispatch_candidates(channels):
+                    day = customer.get("first_dispatch_time")
+                    first_id = customer.get("first_dispatch_id")
+                    if "first_dispatch_time" not in customer or "first_dispatch_id" not in customer:
+                        raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_FIELDS_REQUIRED")
+                    if day is None and first_id is None:
+                        continue
+                    if day is None or not str(first_id).isdigit() or int(first_id) <= 0:
+                        raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
+                    dispatch_day = dispatch_rate.timestamp(day).date().isoformat()
+                    rated_by_channel.setdefault(str(customer["channel_id"]), []).append(
+                        (dispatch_day, customer["quality_rating"]))
+            except OpenPlatformError as error:
+                candidate_error = {"error": {"status": error.status, "detail": error.detail}}
+        for index, plan, channels, _ in owners:
+            value = totals[plan]
+            total = value.get("first_dispatch_customers")
+            if "error" in value:
+                results[index] = value
+            elif type(total) is not int or total < 0:
+                results[index] = {"error": {"status": 503, "detail": "OPEN_PLATFORM_QUERY_FIRST_DISPATCH_UNAVAILABLE"}}
+            elif total and candidate_error:
+                results[index] = candidate_error
+            else:
+                counts = dict.fromkeys(QUALITY_STARS, 0)
+                if total:
+                    start, end = scopes[index]["date_from"], scopes[index]["date_to"]
+                    for channel in channels:
+                        for day, rating in rated_by_channel.get(channel, []):
+                            if start <= day <= end:
+                                counts[QUALITY_STARS[rating - 1]] += 1
+                if sum(counts.values()) > total:
+                    results[index] = {"error": {"status": 502, "detail": "OPEN_PLATFORM_QUERY_STATS_CONFLICT"}}
+                else:
+                    results[index] = {"rows": [{**counts, QUALITY_TOTAL: total, "metric_source": "WORKBENCH_DERIVED"}]}
         return results
 
     def _recover_comparison_core(self, scopes, owners, queried, metrics, deadline):

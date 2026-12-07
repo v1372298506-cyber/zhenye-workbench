@@ -56,9 +56,9 @@ export type MemberProgressSummary=Omit<MetricSummary,'values'>&{values:Partial<R
 export type HistoricalValueSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<'dispatch_customers'|'gmv',number>>};
 type SummaryProfile='comparison'|'customer_quality'|'deal_filing_breakdown'|'dispatch_goal'|'member_progress'|'member_progress_core'|'member_progress_rate'|'summary_core'|'sales_core'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend';
 const dealFilingFields = {same_month_filed_deal_amount:'sameMonthFiledGmv',other_month_filed_deal_amount:'otherMonthFiledGmv'} as const;
-export const customerQualityStars=['filed_quality_rating_1_customers','filed_quality_rating_2_customers','filed_quality_rating_3_customers','filed_quality_rating_4_customers','filed_quality_rating_5_customers'] as const;
-export const customerQualityRated='filed_quality_rated_customers';
-const qualityFields=Object.fromEntries([...customerQualityStars,customerQualityRated].map(field=>[field,field]));
+export const customerQualityStars=['first_dispatch_quality_1_customers','first_dispatch_quality_2_customers','first_dispatch_quality_3_customers','first_dispatch_quality_4_customers'] as const;
+export const customerQualityTotal='first_dispatch_quality_total_customers';
+const qualityFields=Object.fromEntries([...customerQualityStars,customerQualityTotal].map(field=>[field,field]));
 const projectedFields={customer_quality:qualityFields,comparison:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},deal_filing_breakdown:dealFilingFields,dispatch_goal:{first_dispatch_customers:'first_dispatch_customers'},
   member_progress_rate:{first_dispatch_customers:'first_dispatch_customers',dispatch_rate_total_customers:'rate_total_customers'},
   member_progress:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},member_progress_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},summary_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',new_customer_dispatch_customers:'new_customer_dispatch_customers',dispatch_organizations:'dispatch_organizations',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders',deal_organizations:'deal_organizations',dispatch_deal_customers:'dispatch_deal_customers'},sales_core:{deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},historical_value:{dispatch_customers:'dispatch_customers',deal_amount:'gmv'},customer_count:{total_customers:'total_customers'},management:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers'},performance:{valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv'},ranking:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv'},trend:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',dispatch_deal_customers:'dispatch_deal_customers'}} as const;
@@ -361,6 +361,31 @@ export class CrmGatewayClient {
   async customerSummaries(scopes:GatewayScope[]):Promise<MetricSummary[]> {
     return this.projectedSummaries(scopes,'customer_count',1);
   }
+  private readonly qualityCache = new Map<string,{value:MetricSummary;expiresAt:number}>();
+
+  async dispatchQuality(scopes:GatewayScope[], refresh=false) {
+    const keys=scopes.map(scope=>summaryScopeKey(scope));
+    const now=Date.now();
+    const values=keys.map(key=>!refresh&&((this.qualityCache.get(key)?.expiresAt??0)>now)
+      ? this.qualityCache.get(key)?.value : undefined);
+    const pending=scopes.flatMap((scope,index)=>values[index]?[]:[{scope,index}]);
+    if (!pending.length) return values;
+    const loaded=await this.facts('customer_quality',pending.map(item=>item.scope));
+    for (const [offset,{index}] of pending.entries()) {
+      const value=loaded[offset];
+      values[index]=value;
+      const key=keys[index];
+      if (value?.syncStatus!=='SUCCESS'||value.warning||!Number.isSafeInteger(value.values[customerQualityTotal])) {
+        if (refresh) this.qualityCache.delete(key);
+        continue;
+      }
+      this.qualityCache.delete(key);
+      this.qualityCache.set(key,{value,expiresAt:Date.now()+60_000});
+      if(this.qualityCache.size>128) this.qualityCache.delete(this.qualityCache.keys().next().value!);
+    }
+    return values;
+  }
+
   facts(profile:SummaryProfile,scopes:GatewayScope[],seed=1){return this.projectedSummaries(scopes,profile,seed);}
   reader(profile:SummaryProfile){return {
     summary:(scope:GatewayScope,seed=1)=>this.facts(profile,[scope],seed).then(rows=>rows[0]),
@@ -434,7 +459,7 @@ export class CrmGatewayClient {
             if(['comparison','member_progress','ranking','trend','management'].includes(profile))Object.assign(result.values,dispatchRateFacts(row));
             if(profile==='comparison')Object.assign(result.values,funnelFacts(row));
           }
-          if(profile==='customer_quality'&&customerQualityStars.reduce((total,field)=>total+result.values[field],0)!==result.values[customerQualityRated]){
+          if(profile==='customer_quality'&&customerQualityStars.reduce((total,field)=>total+result.values[field],0)>result.values[customerQualityTotal]){
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_STATS_CONFLICT')));
             continue;
           }
