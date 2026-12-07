@@ -1,4 +1,5 @@
 from datetime import date
+from threading import Event
 import unittest
 
 from open_platform import OpenPlatformError
@@ -89,3 +90,42 @@ class CustomerQualityTest(unittest.TestCase):
                         (["10"], "2026-10-01", "2026-10-08"), (["10"], "2026-10-08", "2026-10-15"),
                         (["20"], "2026-10-01", "2026-10-08"), (["20"], "2026-10-08", "2026-10-15"),
                     ])
+
+
+    def test_monthly_rating_fetch_overlaps_later_batches_without_publishing_partial_totals(self):
+        class OverlapProvider(QualityProvider):
+            def __init__(self, fail_later):
+                super().__init__()
+                self.fail_later = fail_later
+                self.batches = 0
+                self.ratings_started = Event()
+                self.overlapped = False
+
+            def request(self, method, path, payload):
+                if path.endswith("/customers/search"):
+                    self.ratings_started.set()
+                if path.endswith("/query/batch"):
+                    self.batches += 1
+                    if self.batches == 2:
+                        self.overlapped = self.ratings_started.wait(1)
+                return super().request(method, path, payload)
+
+            def response(self, body):
+                start, end = (date.fromisoformat(body["period"][key][:10]) for key in ("start", "end"))
+                if (end - start).days > 7 or (self.fail_later and start.day == 29):
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_DATA_UNAVAILABLE")
+                return super().response(body)
+
+        for fail_later in (False, True):
+            with self.subTest(fail_later=fail_later):
+                provider = OverlapProvider(fail_later)
+                reader = SearchQueries(provider, analytics_enabled=True)
+                scope = reader.scope("2026-10-01", "2026-10-31", "ALL", [])
+                result = reader.projected_summaries([scope], "customer_quality")[0]
+                self.assertTrue(provider.overlapped)
+                if fail_later:
+                    self.assertNotIn("rows", result)
+                    self.assertEqual(result["error"]["detail"], "OPEN_PLATFORM_DATA_UNAVAILABLE")
+                else:
+                    self.assertEqual(result["rows"][0][QUALITY_TOTAL], 40)
+                    self.assertEqual(sum(path.endswith("/customers/search") for _, path, _ in provider.calls), 1)

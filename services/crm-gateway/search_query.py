@@ -12,6 +12,8 @@ import os
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -766,6 +768,11 @@ class SearchQueries(DirectQueries):
             if operation == QUALITY_PROFILE:
                 all_brand_channels = {plan: channels for index, plan, channels, _ in owners
                                       if scopes[index]["brand"] == "ALL" and not scopes[index]["crm_employee_ids"]}
+                if len(scopes) == 1 and 0 in all_brand_channels and "error" in queried[0]:
+                    with self.scheduler.try_admit(query_priority.get()) as borrowed:
+                        if borrowed:
+                            return self._quality_with_prefetch(scopes, owners, plans, queried, all_brand_channels,
+                                                               metrics, source, results, deadline)
                 self._recover_quality_totals(plans, queried, all_brand_channels, metrics, deadline)
                 return self._quality_distributions(scopes, owners, queried, source, results)
             if operation=='comparison' and inline_addons:
@@ -829,7 +836,37 @@ class SearchQueries(DirectQueries):
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
         return results
 
-    def _recover_quality_totals(self, plans, totals, all_brand_channels, metrics, deadline):
+    def _quality_with_prefetch(self, scopes, owners, plans, totals, channels, metrics, source, results, deadline):
+        # The caller has already verified the one exact authorization scope.
+        # Borrow only an idle lane and discard the rated data if any partition
+        # fails. The reader keeps its own page state and the original deadline.
+        cancelled = threading.Event()
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="crm-quality") as pool:
+            candidate_read = None
+
+            def prefetch():
+                nonlocal candidate_read
+                if candidate_read is not None:
+                    return
+                remaining = max(0, source.page_limit - source.pages)
+                reader = SearchSource(self, scopes, max(0, deadline-time.monotonic()), remaining,
+                                      include_details=False)
+                reader.deadline, reader._cancelled = deadline, cancelled
+                candidate_read = pool.submit(copy_context().run, self._rated_quality, reader, channels[0])
+
+            try:
+                self._recover_quality_totals(plans, totals, channels, metrics, deadline, on_positive=prefetch)
+                total = totals[0].get("first_dispatch_customers")
+                if candidate_read is not None and type(total) is int and total > 0:
+                    candidates = candidate_read.result()
+                else:
+                    cancelled.set()
+                    candidates = None
+                return self._quality_distributions(scopes, owners, totals, source, results, candidates)
+            finally:
+                cancelled.set()
+
+    def _recover_quality_totals(self, plans, totals, all_brand_channels, metrics, deadline, *, on_positive=None):
         recoverable = {"OPEN_PLATFORM_DATA_UNAVAILABLE", "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE",
                        "OPEN_PLATFORM_QUERY_TIMEOUT"}
         for index, (body, channel_count) in enumerate(plans):
@@ -851,11 +888,11 @@ class SearchQueries(DirectQueries):
                              for part in (first, second)]
             if (end - start).days <= 7 and len(parts) == 1:
                 continue
-            count = self._read_quality_total_windows(body["metrics"], parts, start, end, deadline)
+            count = self._read_quality_total_windows(body["metrics"], parts, start, end, deadline, on_positive=on_positive)
             if count is not None:
                 totals[index] = {"first_dispatch_customers": count}
 
-    def _read_quality_total_windows(self, fields, parts, start, end, deadline):
+    def _read_quality_total_windows(self, fields, parts, start, end, deadline, *, on_positive=None):
         plans = []
         # Lifetime-first customers can occur in exactly one time window and
         # one current channel. Require every non-overlapping part to succeed.
@@ -889,32 +926,36 @@ class SearchQueries(DirectQueries):
                     if type(count) is not int or count < 0:
                         return None
                 total += count
+            if on_positive is not None and total > 0 and offset + len(chunk) < len(plans):
+                on_positive()
         return total
 
     @staticmethod
-    def _quality_distributions(scopes, owners, totals, source, results):
+    def _rated_quality(source, channels):
+        rated_by_channel = {}
+        try:
+            for customer in source.rated_dispatch_candidates(channels):
+                day = customer.get("first_dispatch_time")
+                first_id = customer.get("first_dispatch_id")
+                if "first_dispatch_time" not in customer or "first_dispatch_id" not in customer:
+                    raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_FIELDS_REQUIRED")
+                if day is None and first_id is None:
+                    continue
+                if day is None or not str(first_id).isdigit() or int(first_id) <= 0:
+                    raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
+                dispatch_day = dispatch_rate.timestamp(day).date().isoformat()
+                rated_by_channel.setdefault(str(customer["channel_id"]), []).append((dispatch_day, customer["quality_rating"]))
+        except OpenPlatformError as error:
+            return {}, {"error": {"status": error.status, "detail": error.detail}}
+        return rated_by_channel, None
+
+    def _quality_distributions(self, scopes, owners, totals, source, results, candidates=None):
         # The provider validates lifetime-first data across the whole scope.
         # Only fetch customers rated 1–4, once for the union of this batch.
         channels = set().union(*(channels for _, plan, channels, _ in owners
                                  if type(total := totals[plan].get("first_dispatch_customers")) is int and total > 0))
-        candidate_error = None
-        rated_by_channel = {}
-        if channels:
-            try:
-                for customer in source.rated_dispatch_candidates(channels):
-                    day = customer.get("first_dispatch_time")
-                    first_id = customer.get("first_dispatch_id")
-                    if "first_dispatch_time" not in customer or "first_dispatch_id" not in customer:
-                        raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_FIELDS_REQUIRED")
-                    if day is None and first_id is None:
-                        continue
-                    if day is None or not str(first_id).isdigit() or int(first_id) <= 0:
-                        raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
-                    dispatch_day = dispatch_rate.timestamp(day).date().isoformat()
-                    rated_by_channel.setdefault(str(customer["channel_id"]), []).append(
-                        (dispatch_day, customer["quality_rating"]))
-            except OpenPlatformError as error:
-                candidate_error = {"error": {"status": error.status, "detail": error.detail}}
+        rated_by_channel, candidate_error = candidates if candidates is not None else (
+            self._rated_quality(source, channels) if channels else ({}, None))
         for index, plan, channels, _ in owners:
             value = totals[plan]
             total = value.get("first_dispatch_customers")
