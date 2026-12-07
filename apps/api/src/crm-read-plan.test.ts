@@ -36,9 +36,9 @@ describe('scoped CRM read plans',()=>{
     expect(needsBrandCrm([{...brand,dimension:'ACCOUNT_COUNT'}])).toBe(false);
   });
   it('wires brand and today range reads through the planner',()=>{
-    const source=readFileSync('src/main.ts','utf8');
-    for(const [first,next] of [['brand-summary','sales-board'],['today','team-ranking']]){
-      const route=source.split(`@Get('metrics/${first}')`)[1].split(`@Get('metrics/${next}')`)[0];
+    const source=readFileSync('src/home/home.controller.ts','utf8');
+    for(const first of ['brand-summary','today']){
+      const route=source.split(`@Get('metrics/${first}')`)[1].split(/\n  @(?:Get|Post|Patch)\(/)[0];
       expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
     }
   });
@@ -78,12 +78,12 @@ describe('scoped CRM read plans',()=>{
     expect(summaries).toHaveBeenCalledTimes(1);expect(summary).not.toHaveBeenCalled();
   });
   it('plans cross-team comparisons and intervention reads once while preserving independent scope results',()=>{
-    const source=readFileSync('src/main.ts','utf8');
     for(const name of ['team-overview','intervention-effects']){
+      const source=readFileSync(name==='team-overview'?'src/home/home.controller.ts':'src/management/manager.controller.ts','utf8');
       const route=source.split(`@Get('metrics/${name}')`)[1].split(/\n  @(?:Get|Post|Patch)\(/)[0];
       expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('await this.crm.summary(');
     }
-    const effect=source.split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
+    const effect=readFileSync('src/management/effectiveness.controller.ts','utf8').split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
     expect(effect.match(/this\.crm\.facts\('performance'/g)).toHaveLength(1);
     expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(readyTeams'));
   });

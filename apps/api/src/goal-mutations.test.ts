@@ -1,5 +1,5 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
-import {ApiController} from './main';
+import { createTestControllers } from './test-support/controllers';
 
 const store=vi.hoisted(()=>({
   members:[] as Array<{id:string;role:string;teamId:string|null;active:boolean}>,
@@ -32,7 +32,7 @@ beforeEach(()=>{
 
 describe('monthly goal writes',()=>{
   it('lets a leader read the team goal and upsert personal goals, and rejects every team mutation',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(api.listGoals('leader','2026-11')).toEqual([monthlyTeam]);
     expect(await api.createGoal('leader',teamBatch)).toMatchObject({error:'TEAM_GOAL_ADMIN_REQUIRED'});
     expect(await api.updateGoal('leader',monthlyTeam.id,{target:99})).toEqual({error:'FORBIDDEN'});
@@ -43,7 +43,7 @@ describe('monthly goal writes',()=>{
   });
 
   it('upserts both targets and rejects mixed-brand writes before making any change',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const mixed={...teamBatch,targetIds:['frame-team','other-team']};
     expect(await api.createGoal('frame-admin',mixed)).toEqual({error:'OUTSIDE_SCOPE'});
     expect(await api.updateGoal('other-admin',monthlyTeam.id,{target:90})).toEqual({error:'OUTSIDE_SCOPE'});
@@ -60,7 +60,7 @@ describe('monthly goal writes',()=>{
 });
 
 it('retains old lead goals and refuses to reuse them as new dispatch goals',async()=>{
- const api=new ApiController();store.goals.push({...monthlyTeam,id:'old-lead',metricCode:'valid_leads',target:7346});
+ const api=createTestControllers();store.goals.push({...monthlyTeam,id:'old-lead',metricCode:'valid_leads',target:7346});
  expect(await api.createGoal('frame-admin',{...teamBatch,metricTargets:[{metricCode:'valid_leads',target:4}]})).toEqual({error:'INVALID_GOAL_BATCH'});
  expect(await api.updateGoal('frame-admin','old-lead',{target:8})).toEqual({error:'HISTORICAL_GOAL_READ_ONLY'});
  await api.createGoal('frame-admin',teamBatch);

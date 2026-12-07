@@ -4,7 +4,8 @@ import unittest
 
 from open_platform import OpenPlatformError
 
-from search_query import QUALITY_STARS, QUALITY_TOTAL, SearchQueries
+from customer_quality_query import QUALITY_STARS, QUALITY_TOTAL
+from search_query import SearchQueries
 from test_analytics_addons import AddonProvider
 from test_analytics_query import metric
 

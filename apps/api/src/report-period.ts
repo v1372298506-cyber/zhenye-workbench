@@ -17,3 +17,6 @@ export const hasMissingDispatchBinding = (member:StoredMember) => !member.crmEmp
   member.leftAt && beijingMemberDate(member.joinedAt)===beijingMemberDate(member.leftAt)
 );
 export const isCurrentTeamMember = (member:{active:boolean;employmentStatus?:string|null}) => member.active && member.employmentStatus !== 'LEFT';
+
+export const monthEnd = (month: string) => shiftDate(`${shiftMonth(month, 1)}-01`, -1);
+export const snapshotCacheMs = (endDate:string) => endDate<shanghaiDate()?Math.max(300_000,new Date(`${shiftDate(shanghaiDate(),1)}T00:05:00+08:00`).getTime()-Date.now()):undefined;

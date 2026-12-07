@@ -3,7 +3,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {Alert,Button,Card,Col,DatePicker,Drawer,Empty,Flex,Form,Input,InputNumber,Modal,Row,Segmented,Select,Space,Statistic,Switch,Tag,Timeline,Typography,message} from 'antd';
 import dayjs from 'dayjs';
-import type {WorkspaceData} from '../../App';
+import type {WorkspaceData} from '../../app/useWorkspace';
 import type {FollowUpCenter,ManagementAlertRule,ManagerManagementRanking,ManagerManagementRankingResult} from '../../types';
 import {api,downloadEvidence} from '../../api';
 import {BoundedTable as Table} from '../../shared/components/BoundedTable';

@@ -5,7 +5,7 @@ import {Alert,Button,Card,Col,DatePicker,Empty,Flex,Form,Input,InputNumber,Modal
 import {DeleteOutlined,SearchOutlined} from '@ant-design/icons';
 import {useSearchParams} from 'react-router-dom';
 import {api,downloadEvidence,uploadEvidence} from '../../api';
-import type {WorkspaceData} from '../../App';
+import type {WorkspaceData} from '../../app/useWorkspace';
 import type {DailyReport,DailyAccount,MemberVacation,Role} from '../../types';
 import {BoundedTable as Table} from '../../shared/components/BoundedTable';
 import {NewcomerTag} from '../../shared/components/NewcomerTag';

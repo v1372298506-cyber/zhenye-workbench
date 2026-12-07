@@ -239,7 +239,7 @@ class SourcePacingClientTest(unittest.TestCase):
     def test_verified_search_configuration_enables_pacing_without_new_io_or_capacity(self):
         from search_query import SearchQueries
         for raw, interval, total in ((".3", .3, 200), (".1", .3, 200), ("2", 2, 30)):
-            with self.subTest(interval=raw), patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS":raw}, clear=True), patch("search_query.OpenPlatformSettings.from_env", return_value=self.settings(False)), patch("open_platform.CrmMirror") as mirror, patch.object(OpenPlatformClient, "_urlopen") as transport:
+            with self.subTest(interval=raw), patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS":raw}, clear=True), patch("search_query.OpenPlatformSettings.from_env", return_value=self.settings(False)), patch("legacy_mirror.CrmMirror") as mirror, patch.object(OpenPlatformClient, "_urlopen") as transport:
                 reader = SearchQueries.configured()
                 self.assertTrue(reader.client.settings.per_path_pacing)
                 self.assertEqual(reader.client.settings.request_interval_seconds, interval)

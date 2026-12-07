@@ -25,8 +25,8 @@ it('does not retry source failure or turn a warning into zero projects',async()=
   await expect(new CrmGatewayClient().dispatchDistribution(scope)).rejects.toThrow('冲突');expect(fetch).toHaveBeenCalledTimes(1);
 });
 it('wires acquisition direction to the count-only route',()=>{
-  const code=readFileSync('src/main.ts','utf8');
-  const direction=code.split("@Get('metrics/acquisition-direction')")[1].split("@Get('metrics/effectiveness')")[0];
+  const code=readFileSync('src/data-center/data-center.controller.ts','utf8');
+  const direction=code.split("@Get('metrics/acquisition-direction')")[1].split(/\n  private /)[0];
   expect(direction).not.toContain('this.crm.deepDive');
   expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(1);
 });

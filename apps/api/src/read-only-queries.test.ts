@@ -2,11 +2,11 @@ import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest';
 const state=vi.hoisted(()=>({store:{} as any}));
 vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}}));
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
-import {ApiController} from './main';
+import { createTestControllers } from './test-support/controllers';
 import {crmPriority} from './crm-priority';
 import {customerQualityStars,customerQualityTotal} from './crm-gateway';
 import {departmentContext} from './department-access';
-const summary={syncStatus:'SUCCESS',source:'CRM_GATEWAY',syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
+const summary={syncStatus:'SUCCESS' as const,source:'CRM_GATEWAY' as const,syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-10-27T10:00:00+08:00'));vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('SESSION_SECRET','test-internal-only');
  state.store.departments=[];
@@ -15,7 +15,7 @@ beforeEach(()=>{
  Object.assign(state.store,{operatingAccounts:vi.fn(async()=>[{id:'account',userId:'operator',platform:'抖音',status:'NORMAL'}]),saveOperatingAccounts:vi.fn(),memberVacations:vi.fn(async()=>[]),dispatchWarningDays:vi.fn(async()=>[]),managementAlertRules:vi.fn(async()=>[{dimension:'ACCOUNT_COUNT',scopeType:'TEAM',scopeId:'team',benchmarkType:'FIXED',fixedValue:2,yellowRatio:.9,redRatio:.4,minimumSample:0,enabled:true,version:1}]),managementFollowUps:vi.fn(async()=>structuredClone([followUp])),managementAlertStates:vi.fn(async()=>[]),updateManagementFollowUp:vi.fn(async()=>({})),upsertManagementAlertState:vi.fn(async(value:any)=>value),upsertManagementAlertEvent:vi.fn(async()=>({})),effectivenessHistory:vi.fn(async()=>[]),upsertEffectivenessSnapshots:vi.fn(async()=>({})),save:vi.fn(async()=>({}))});
 });
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
-const controller=()=>{const value=new ApiController();(value as any).crm={facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])};return value;};
+const controller=()=>createTestControllers({facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])});
 describe('production GET write separation',()=>{
  it('filters learning library modules before limiting results and keeps the brand restriction',async()=>{
   Object.assign(state.store,{libraryResources:vi.fn(async()=>[]),

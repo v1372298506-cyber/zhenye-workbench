@@ -1,6 +1,7 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {randomUUID,scryptSync} from 'node:crypto';
-import {ApiController,AuthMiddleware} from './main';
+import { AuthMiddleware } from './auth/auth-middleware';
+import { createTestControllers } from './test-support/controllers';
 import type {StoredLeaveRequest,StoredMember,StoredTeam} from './store';
 
 const store=vi.hoisted(()=>({
@@ -57,7 +58,7 @@ async function sessionStatus(token:string){
 
 describe('global administrator offboarding',()=>{
   it('requires explicit confirmation and leaves non-global roles on their usual workflow',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(await api.confirmMemberLeave('brand-admin','staff',confirm)).toEqual({error:'FORBIDDEN'});
     expect(await api.confirmMemberLeave('leader','staff',confirm)).toEqual({error:'FORBIDDEN'});
     expect(await api.confirmMemberLeave('global','staff',{leaveDate:date,confirmed:'true'})).toEqual({error:'LEAVE_CONFIRMATION_REQUIRED'});
@@ -67,7 +68,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('offboards a group leader across brands and preserves their record and roster entry',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const result=await api.confirmMemberLeave('global','other-leader',confirm);
     expect(result).toMatchObject({requestedBy:'global',reviewerId:'global',status:'APPROVED',teamId:'b',leaveDate:date,member:{
       id:'other-leader',role:'MANAGER',teamId:'b',active:false,employmentStatus:'LEFT',leftAt:'2026-10-19T16:00:00.000Z',
@@ -82,7 +83,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('completes an existing request once and keeps the original requester',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     await api.createLeaveRequest('leader','staff',{leaveDate:date});
     const original=store.leaveRequests[0];
     expect(await api.confirmMemberLeave('global','staff',{...confirm,leaveDate:'2026-10-21'})).toMatchObject({
@@ -93,7 +94,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('continues to allow a brand administrator to review a group leader’s application',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     await api.createLeaveRequest('leader','staff',{leaveDate:date});
     const request=store.leaveRequests[0];
     expect(request).toMatchObject({status:'PENDING',requestedBy:'leader'});
@@ -103,7 +104,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('rejects new logins and an existing session for a legacy account marked as departed but still enabled',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const {staff,credentials}=staffCredentials();
     const {token}=await api.login(credentials);
     expect(token).toBeTypeOf('string');
@@ -116,7 +117,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('revokes access after a successful approval and restores the state on a failed write',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const {staff,credentials}=staffCredentials();
     const {token}=await api.login(credentials);
     await api.createLeaveRequest('leader','staff',{leaveDate:date});
@@ -134,7 +135,7 @@ describe('global administrator offboarding',()=>{
   });
 
   it('rejects invalid dates and restores the roster when saving fails',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(await api.confirmMemberLeave('global','staff',{...confirm,leaveDate:'2026-02-30'})).toEqual({error:'INVALID_LEAVE_DATE'});
     expect(await api.confirmMemberLeave('global','staff',{...confirm,leaveDate:'2025-12-31'})).toEqual({error:'LEAVE_BEFORE_JOINED'});
     expect(await api.confirmMemberLeave('global','staff',{...confirm,leaveDate:'2099-12-31'})).toEqual({error:'LEAVE_DATE_IN_FUTURE'});

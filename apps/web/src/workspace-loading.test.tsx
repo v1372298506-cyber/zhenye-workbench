@@ -3,7 +3,7 @@ import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {MemoryRouter,useNavigate} from 'react-router-dom';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {useWorkspace} from './App';
+import {useWorkspace} from './app/useWorkspace';
 import {api} from './api';
 
 vi.mock('./api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));

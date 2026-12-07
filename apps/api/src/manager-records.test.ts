@@ -11,7 +11,7 @@ describe('manager workbench records before CRM',()=>{
     expect(JSON.stringify(result)).not.toContain('outsider');expect(result.rows.every(row=>!('light' in row))).toBe(true);
   });
   it('keeps the records route CRM-free, permission-scoped, and without alert writes',()=>{
-    const source=readFileSync('src/main.ts','utf8'),route=source.split("@Get('metrics/manager-dashboard/records')")[1].split("@Get('metrics/manager-dashboard/benchmark')")[0];
+    const source=readFileSync('src/management/manager.controller.ts','utf8'),route=source.split("@Get('metrics/manager-dashboard/records')")[1].split("@Get('metrics/manager-dashboard/benchmark')")[0];
     expect(route).toContain("actor.role==='OPERATOR'");expect(route).toContain('canAccessTeamScope(actor,teamId)');
     expect(route).toContain('memberInPeriod(member,date,date)');expect(route).not.toContain('this.crm');expect(route).not.toContain('upsert');
   });

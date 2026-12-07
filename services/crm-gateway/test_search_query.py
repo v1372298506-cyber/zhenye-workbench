@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import app
 from open_platform import OpenPlatformError
-from search_query import DEAL_FILING_PROFILE, SearchQueries, SearchSource, uncovered_ranges
+from search_query import DEAL_FILING_PROFILE, SearchQueries
+from search_source import SearchSource, uncovered_ranges
 
 
 class Provider:

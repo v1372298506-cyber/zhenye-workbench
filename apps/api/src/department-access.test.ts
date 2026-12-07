@@ -1,6 +1,7 @@
 import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest';
 import {SignJWT} from 'jose';
-import {ApiController,AuthMiddleware} from './main';
+import { AuthMiddleware } from './auth/auth-middleware';
+import { createTestControllers } from './test-support/controllers';
 import type {StoredDepartment,StoredTeam} from './store';
 
 const store=vi.hoisted(()=>({
@@ -66,7 +67,7 @@ async function scoped(id:string,teamId:string,operation:()=>unknown){
 
 describe('department organization',()=>{
   it('validates the full move before changing any existing group and preserves group IDs on rename',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(await api.createDepartment('brand-admin',{name:'新部门',teamIds:['a','other-brand']})).toEqual({error:'INVALID_DEPARTMENT_TEAMS'});
     expect(await api.updateTeam('brand-admin','a',{departmentId:'other'})).toEqual({error:'INVALID_TEAM_DEPARTMENT'});
     expect(await api.createDepartment('brand-admin',{name:'新部门',headMemberId:'other-member'})).toEqual({error:'INVALID_DEPARTMENT_HEAD'});
@@ -81,7 +82,7 @@ describe('department organization',()=>{
   });
 
   it('delegates daily review with real identity and isolates the selected group',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(api.listManagedDepartmentTeams('head').map(team=>team.id)).toEqual(['a','b']);
     expect(api.listManagedDepartmentTeams('ordinary')).toEqual([]);
     expect((await scoped('head','b',async()=>{
@@ -98,7 +99,7 @@ describe('department organization',()=>{
   });
 
   it('administers only assigned departments and protects role assignments and booked CRM IDs',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     expect(api.listTeams('head').map(team=>team.id)).toEqual(['a','b']);
     expect(api.listTeams('head-three').map(team=>team.id)).toEqual(['outside']);
     expect(api.listMembers('head').map(member=>member.id)).not.toContain('member-three');
@@ -120,7 +121,7 @@ describe('department organization',()=>{
   });
 
   it('defaults yesterday completion to the managed department even when another team context is selected',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const facts=vi.fn(async(_profile:string,scopes:Array<{crmEmployeeIds:string[]}>)=>
       scopes.map(()=>({syncStatus:'SUCCESS',values:{first_dispatch_customers:3}})));
     (api as any).crm.facts=facts;
@@ -143,7 +144,7 @@ describe('department organization',()=>{
 
   it('allows a department-only operator to read the department without exposing an own-team scope',async()=>{
     store.members.find(member=>member.id==='head')!.role='OPERATOR';
-    const api=new ApiController();
+    const api=createTestControllers();
     const facts=vi.fn(async(_profile:string,scopes:unknown[])=>scopes.map(()=>({syncStatus:'STALE',values:{}})));
     (api as any).crm.facts=facts;
     expect(api.me('head')).toMatchObject({departmentAdmin:true,ownManagerTeamId:null});
@@ -152,7 +153,7 @@ describe('department organization',()=>{
   });
 
   it('sends only assigned employees to CRM for department-wide totals and filters',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const summary=vi.fn(async()=>({values:{},syncStatus:'SUCCESS'}));
     (api as any).crm.summary=summary;
     const dates=['2026-10-01','2026-10-10'] as const;
@@ -169,7 +170,7 @@ describe('department organization',()=>{
   });
 
   it('allows department-scoped leave approval with a traceable reviewer',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     store.leaveRequests=[
       {id:'leave-b',memberId:'member-b',teamId:'b',requestedBy:'ordinary',leaveDate:'2026-10-12',status:'PENDING'},
       {id:'leave-three',memberId:'member-three',teamId:'outside',requestedBy:'head-three',leaveDate:'2026-10-12',status:'PENDING'},
@@ -194,7 +195,7 @@ describe('department organization',()=>{
   });
 
   it('keeps the same department head’s daily reviews separate for each group',async()=>{
-    const api=new ApiController();
+    const api=createTestControllers();
     const review={issueSummary:'问题',actions:'已跟进',tomorrowPlan:'复查'};
     await scoped('head','a',()=>api.saveManagementReview('head',review));
     await scoped('head','b',()=>api.saveManagementReview('head',review));

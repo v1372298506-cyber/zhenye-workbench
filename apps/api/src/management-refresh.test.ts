@@ -21,7 +21,7 @@ describe('independent management assessment',()=>{
     expect((await refresh.read('actor','2026-10-21',['c'],async()=>({rows:[{onLeave:true}]}))).syncStatus).toBe('SUCCESS');
   });
   it('records GET does not refresh CRM; separate refresh retains backend authorization and original assessment',()=>{
-    const source=readFileSync('src/main.ts','utf8');
+    const source=readFileSync('src/management/manager.controller.ts','utf8');
     const records=source.split("@Get('management-follow-ups/center')")[1].split("@Post('management-follow-ups/refresh')")[0];
     expect(records).not.toContain('this.managerDashboard');expect(records).not.toContain('this.crm');expect(records).toContain('store.managementFollowUps');expect(records).toContain('canAccessTeamScope(actor,teamId)');
     const refresh=source.split("@Post('management-follow-ups/refresh')")[1].split("@Get('management-follow-ups/manager-ranking')")[0];

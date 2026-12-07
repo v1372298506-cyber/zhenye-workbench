@@ -18,14 +18,6 @@ const { RangePicker } = DatePicker;
 const SalesBoard=lazy(()=>import('../sales/SalesBoard').then(({SalesBoard})=>({default:SalesBoard})));
 
 const defaultWeekRange=()=>{const end=dayjs().subtract(1,'day'),offset=(end.day()+6)%7;return [end.subtract(offset,'day'),end] as [dayjs.Dayjs,dayjs.Dayjs];};
-export function dataCenterView(search:string):DataCenterView|undefined {
-  const view=new URLSearchParams(search).get('view');
-  if(view==='report')return 'WEEK';
-  if(view==='compare')return 'COMPARE';
-  if(view==='sales')return 'SALES';
-  if(view==='quality')return 'QUALITY';
-}
-
 export function DataCenterPage({data,requestedView}:{data:{user?:User; teams:Team[]; members:User[]};requestedView?:DataCenterView}){
   const managerBrand=data.teams.find((team)=>team.id===data.user?.teamId)?.brand;const fixedBrand=data.user?.departmentBrand??roleBrand(data.user?.role);
   const departmentView=!!data.user?.departmentAdmin&&!data.user.departmentTeamId;

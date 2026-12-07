@@ -4,7 +4,7 @@ import type {ColumnsType} from 'antd/es/table';
 import {useSearchParams} from 'react-router-dom';
 import dayjs from 'dayjs';
 import {api} from '../../api';
-import type {WorkspaceData} from '../../App';
+import type {WorkspaceData} from '../../app/useWorkspace';
 import type {Task} from '../../types';
 import {BoundedTable} from '../../shared/components/BoundedTable';
 import {filterTasks,taskLabel,taskOverdue,type TaskView} from './task-view';

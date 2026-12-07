@@ -17,10 +17,10 @@ describe('personal core and optional benchmarks',()=>{
     expect(personalBenchmark([{id:'a'}],[],[],'2026-10-14',{...summary,values:{total_customers:0}}).customerAverage).toBe(0);
   });
   it('the personal controller queries only self; wide references are separate and authorized',()=>{
-    const source=readFileSync('src/main.ts','utf8');
+    const source=readFileSync('src/home/home.controller.ts','utf8');
     const core=source.split("@Get('metrics/personal-dashboard')")[1].split("@Get('metrics/personal-benchmarks')")[0];
     expect(core.match(/this\.crm\.summary\(/g)).toHaveLength(1);expect(core).toContain('actor.crmEmployeeId?[actor.crmEmployeeId]:[]');expect(core).not.toContain('brandMembers');expect(core).not.toContain('teamSummary');
-    const history=source.split("@Get('metrics/historical-dispatch-value')")[1].split("@Get('metrics/historical-dispatch-values')")[0];
+    const history=readFileSync('src/data-center/data-center.controller.ts','utf8').split("@Get('metrics/historical-dispatch-value')")[1].split("@Get('metrics/historical-dispatch-values')")[0];
     expect(history.indexOf("if(reference!=='TEAM'&&reference!=='BRAND')return")).toBeLessThan(history.indexOf('const brandMembers='));
     expect(history).toContain('canAccessTeamScope(actor,requestedTeamId)');expect(history).toContain("withCrmPriority('reference'");
   });

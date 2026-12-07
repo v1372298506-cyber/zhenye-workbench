@@ -12,7 +12,8 @@ import argparse
 import json
 import sys
 
-from open_platform import CrmMirror, OpenPlatformClient, OpenPlatformError
+from legacy_mirror import CrmMirror
+from open_platform import OpenPlatformClient, OpenPlatformError
 from direct_query import direct_queries_enabled
 
 

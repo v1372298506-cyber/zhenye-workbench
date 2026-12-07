@@ -85,3 +85,11 @@ export type WeeklyCore = ReportScope & {
 
 export type WeeklyMonth = {goals: Goals; monthData: MonthData};
 export type DataCenterView = 'WEEK' | 'SALES' | 'COMPARE' | 'QUALITY';
+
+export function dataCenterView(search:string):DataCenterView|undefined {
+  const view=new URLSearchParams(search).get('view');
+  if(view==='report')return 'WEEK';
+  if(view==='compare')return 'COMPARE';
+  if(view==='sales')return 'SALES';
+  if(view==='quality')return 'QUALITY';
+}

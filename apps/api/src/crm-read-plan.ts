@@ -28,3 +28,9 @@ const defaults=[{dimension:'ACCOUNT_COUNT',benchmarkType:'TEAM_AVERAGE',fixedVal
 export function resolvedManagerRules(stored:Array<any>,teamId:string,brand:string){
   return defaults.map(item=>stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='TEAM'&&rule.scopeId===teamId)??stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='BRAND'&&rule.scopeId===brand)??stored.find(rule=>rule.dimension===item.dimension&&rule.scopeType==='GLOBAL')??item);
 }
+
+export const mapWithCrmConcurrency = async <T,R>(items:T[],load:(item:T)=>Promise<R>,limit=3):Promise<R[]> => {
+  const results:R[]=[];
+  for(let index=0;index<items.length;index+=limit) results.push(...await Promise.all(items.slice(index,index+limit).map(load)));
+  return results;
+};
