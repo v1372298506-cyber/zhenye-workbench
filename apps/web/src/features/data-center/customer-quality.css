@@ -95,3 +95,18 @@ button.customer-quality-tile:focus-visible { outline: 2px solid #6d55df; outline
   .customer-quality-star-cell strong { font-size: 12px; }
   .customer-quality-star-cell > span, .customer-quality-team-name { font-size: 10px; }
 }
+
+.customer-quality-team-filter { width: min(210px, 100%); }
+.customer-quality-sort {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.customer-quality-sort > span:last-child { color: #766693; }
+.customer-quality-table th[aria-sort] { background: #e9dffb; }
+.customer-quality-table th[aria-sort] .customer-quality-sort > span:last-child { color: #5033a1; }
+.customer-quality-sort:focus-visible { outline: 2px solid #6d55df; outline-offset: 3px; }

@@ -1653,7 +1653,8 @@ export class ApiController {
     @Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),
     @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
     @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false',
-    @Query('groupBy') groupBy='') {
+    @Query('groupBy') groupBy='',@Query('sortStar') sortStar='',
+    @Query('sortBy') sortBy='count',@Query('sortDirection') sortDirection='desc') {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!['summary','breakdown'].includes(section))return {error:'INVALID_SECTION'};
     const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId);
@@ -1663,18 +1664,22 @@ export class ApiController {
     if((requestedTeamId&&requestedTeamId!==teamId)||(fixedBrand&&brand!=='ALL'&&brand!==fixedBrand))
       return {error:'OUTSIDE_SCOPE'};
     const drillDown=personal||requestedUserId?null:teamId?'member':'team';
+    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)
+      &&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
+    const byName=(a:{id:string;name:string},b:{id:string;name:string})=>a.name.localeCompare(b.name,'zh-CN')||a.id.localeCompare(b.id);
     const read=(scopes:GatewayScope[])=>withCrmPriority('reference',()=>this.crm.dispatchQuality(scopes,refresh==='true'));
 
     if(section==='summary'){
       const [result]=selection.hasUnbound?[]:await read([selection.scope]);
-      return {drillDown,...this.qualityDistribution(result,selection.hasUnbound)};
+      const comparisonTeams=drillDown?scopedTeams.map(({id,name,brand})=>({id,name,brand:brand??'ZHENYAN'})).sort(byName):undefined;
+      return {drillDown,...this.qualityDistribution(result,selection.hasUnbound),...(comparisonTeams?{comparisonTeams}:{})};
     }
-    if(!['','team','member'].includes(groupBy))return {error:'INVALID_SCOPE'};
+    if(!['','team','member'].includes(groupBy)||!['','1','2','3','4'].includes(sortStar)
+      ||!['count','share'].includes(sortBy)||!['asc','desc'].includes(sortDirection))return {error:'INVALID_SCOPE'};
     if(!drillDown||(groupBy==='team'&&drillDown!=='team'))return {error:'OUTSIDE_SCOPE'};
     const kind=groupBy==='member'?'member':drillDown;
     const page=Number(requestedPage),pageSize=10;
     if(!Number.isSafeInteger(page)||page<1||page>10000)return {error:'INVALID_SCOPE'};
-    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
     const membersByTeam=new Map(scopedTeams.map(team=>[team.id,[] as typeof store.members]));
     for(const member of store.members){
       if(member.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate))
@@ -1685,8 +1690,9 @@ export class ApiController {
       return kind==='team'?[{id:team.id,name:team.name,brand,members}]
         :members.map(member=>({id:member.id,name:member.name,teamName:team.name,brand,members:[member]}));
     });
-    candidates.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')||a.id.localeCompare(b.id));
-    const targets=candidates.slice((page-1)*pageSize,page*pageSize).map(({members,brand:targetBrand,...row})=>{
+    const offset=(page-1)*pageSize;
+    const selected=sortStar?candidates:candidates.sort(byName).slice(offset,offset+pageSize);
+    const targets=selected.map(({members,brand:targetBrand,...row})=>{
       const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
       return {row,unbound:!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId),
         scope:{startDate,endDate,brand:targetBrand,crmEmployeeIds,bindingRequired:true} satisfies GatewayScope};
@@ -1695,7 +1701,20 @@ export class ApiController {
     const loaded=reportable.length?await read(reportable.map(target=>target.scope)):[];
     const results=new Map(reportable.map((target,index)=>[target.row.id,loaded[index]]));
     const rows=targets.map(({row,unbound})=>({...row,...this.qualityDistribution(results.get(row.id),unbound)}));
-    return {section,kind,page,pageSize,total:candidates.length,rows,
+    if(sortStar){
+      const index=Number(sortStar)-1,direction=sortDirection==='asc'?1:-1;
+      const sortValue=(row:typeof rows[number])=>{
+        if(!row.stars)return null;
+        if(sortBy==='count')return row.stars[index];
+        return row.firstDispatchCustomers?row.stars[index]/row.firstDispatchCustomers:null;
+      };
+      rows.sort((a,b)=>{
+        const left=sortValue(a),right=sortValue(b);
+        if(left===null||right===null)return Number(left===null)-Number(right===null)||byName(a,b);
+        return direction*(left-right)||byName(a,b);
+      });
+    }
+    return {section,kind,page,pageSize,total:candidates.length,rows:sortStar?rows.slice(offset,offset+pageSize):rows,
       syncStatus:rows.some(row=>row.syncStatus==='UNAVAILABLE')?'PARTIAL':'SUCCESS'};
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {

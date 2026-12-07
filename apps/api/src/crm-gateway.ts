@@ -381,7 +381,7 @@ export class CrmGatewayClient {
       }
       this.qualityCache.delete(key);
       this.qualityCache.set(key,{value,expiresAt:Date.now()+60_000});
-      if(this.qualityCache.size>128) this.qualityCache.delete(this.qualityCache.keys().next().value!);
+      if(this.qualityCache.size>512) this.qualityCache.delete(this.qualityCache.keys().next().value!);
     }
     return values;
   }

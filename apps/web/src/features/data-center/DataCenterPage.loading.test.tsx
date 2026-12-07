@@ -12,10 +12,11 @@ vi.mock('./WeeklyDispatchCities',()=>({WeeklyDispatchCities:(props:any)=><div da
 vi.mock('./WeeklyAverageDealCycle',()=>({WeeklyAverageDealCycle:(props:any)=><div data-testid="weekly-cycle" data-query={props.query} data-active={String(props.active)}>平均成交周期</div>}));
 vi.mock('./WeeklyFiledDealAmount',()=>({weeklyFiledDealLabel:'当月建档成交金额',WeeklyFiledDealAmount:(props:any)=><div data-testid="weekly-filed-deal" data-query={props.query} data-active={String(props.active)}>当月建档成交金额</div>}));
 vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
-const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any}));
+const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any,qualityTeamChange:undefined as any}));
 vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra,className}:any)=><section className={className}><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Pagination:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
   if(placeholder==='全部成员')state.memberChange=onChange;
   if(placeholder==='当前范围全部团队')state.teamChange=onChange;
+  if(placeholder==='全部可见小组')state.qualityTeamChange=onChange;
   return <select aria-label={placeholder} value={value??''} onChange={event=>onChange(event.target.value)}>
     {options?.map((option:any)=><option key={option.value} value={option.value}>{option.label}</option>)}
   </select>;
@@ -229,7 +230,8 @@ it('opens a specific review shortcut instead of the previously saved tab',async(
 
 it('shows all four stars in one request and supports team and personal comparison',async()=>{
   const mock=vi.mocked(api);
-  const quality={syncStatus:'SUCCESS',firstDispatchCustomers:20,stars:[1,2,3,4],drillDown:'team'};
+  const quality={syncStatus:'SUCCESS',firstDispatchCustomers:20,stars:[1,2,3,4],drillDown:'team',
+    comparisonTeams:[{id:'team-a',name:'团队样例',brand:'YEMEI'}]};
   mock.mockImplementation(path=>{
     if(!path.includes('/customer-quality'))return Promise.resolve(fallback(path)) as any;
     const query=new URL(path,'http://localhost').searchParams;
@@ -252,7 +254,7 @@ it('shows all four stars in one request and supports team and personal compariso
   await act(async()=>[...container.querySelectorAll<HTMLButtonElement>('button.customer-quality-tile')][3].click());
   expect(mock).toHaveBeenCalledTimes(2);
   expect(mock.mock.lastCall?.[0]).toContain('groupBy=team');
-  expect([...container.querySelectorAll('.customer-quality-table thead th')].map(cell=>cell.textContent?.trim()))
+  expect([...container.querySelectorAll('.customer-quality-table thead th')].map(cell=>cell.textContent?.replace('↕','').trim()))
     .toEqual(['团队','首次派单','1 星','2 星','3 星','4 星']);
   expect([...container.querySelectorAll('.customer-quality-star-cell')].map(cell=>cell.textContent))
     .toEqual(['10%1 人','20%2 人','30%3 人','40%4 人']);
@@ -267,4 +269,18 @@ it('shows all four stars in one request and supports team and personal compariso
   await click('个人对比');
   expect(mock.mock.lastCall?.[0]).toContain('groupBy=member');
   expect(container.querySelector('.customer-quality-table table')?.getAttribute('aria-label')).toBe('个人星级对比');
+  const changeSort=async(label:string)=>act(async()=>container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+  await act(async()=>state.qualityTeamChange('team-a'));
+  expect(mock.mock.lastCall?.[0]).toContain('teamId=team-a');
+  await changeSort('按 3 星客户人数降序排序');
+  expect(mock.mock.lastCall?.[0]).toContain('sortStar=3');
+  expect(mock.mock.lastCall?.[0]).toContain('sortDirection=desc');
+  expect(container.querySelector('th[aria-sort="descending"]')?.textContent).toContain('3 星');
+  await changeSort('按 3 星客户人数升序排序');
+  expect(mock.mock.lastCall?.[0]).toContain('sortDirection=asc');
+  await click('按占比');
+  expect(mock.mock.lastCall?.[0]).toContain('sortBy=share');
+  await act(async()=>state.qualityTeamChange(undefined));
+  expect(mock.mock.lastCall?.[0]).not.toContain('teamId=');
+  expect(mock.mock.lastCall?.[0]).toContain('sortStar=3');
 });

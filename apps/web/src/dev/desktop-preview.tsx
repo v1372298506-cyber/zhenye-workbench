@@ -290,14 +290,24 @@ export function installDesktopPreview(){
         const candidates=kind==='team'?compareTeams:compareTeams.flatMap(team=>allowedMembers
           .filter(member=>member.teamId===team.id).map(member=>({...member,teamName:team.name})));
         const page=Number(q.get('page')??'1'),pageSize=10;
-        const rows=candidates.slice((page-1)*pageSize,page*pageSize).map((item,index)=>({
+        const rows=candidates.map((item,index)=>({
           id:item.id,name:item.name,teamName:'teamName' in item?item.teamName:undefined,
           syncStatus:'SUCCESS',firstDispatchCustomers:(kind==='team'?95:18)+index*3,stars:[8,4+(index%4),2+(index%2),index%3],
         }));
-        payload=drillDown?{section:'breakdown',kind,rows,total:candidates.length,pageSize,page,syncStatus:'SUCCESS'}:{error:'OUTSIDE_SCOPE'};
-      }else payload=scenario==='crm-error'
-        ?{syncStatus:'UNAVAILABLE',firstDispatchCustomers:null,stars:null,drillDown}
-        :{syncStatus:'SUCCESS',firstDispatchCustomers:120,stars:[12,16,32,24],drillDown};
+        const star=Number(q.get('sortStar'))-1;
+        if(star>=0&&star<4){
+          const direction=q.get('sortDirection')==='asc'?1:-1;
+          const sortValue=(row:typeof rows[number])=>row.stars[star]/(q.get('sortBy')==='share'?row.firstDispatchCustomers:1);
+          rows.sort((a,b)=>direction*(sortValue(a)-sortValue(b)));
+        }
+        payload=drillDown?{section:'breakdown',kind,rows:rows.slice((page-1)*pageSize,page*pageSize),
+          total:candidates.length,pageSize,page,syncStatus:'SUCCESS'}:{error:'OUTSIDE_SCOPE'};
+      }else{
+        const comparisonTeams=drillDown?compareTeams.map(({id,name,brand})=>({id,name,brand})):[];
+        payload=scenario==='crm-error'
+          ?{syncStatus:'UNAVAILABLE',firstDispatchCustomers:null,stars:null,drillDown,comparisonTeams}
+          :{syncStatus:'SUCCESS',firstDispatchCustomers:120,stars:[12,16,32,24],drillDown,comparisonTeams};
+      }
     }
     else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
       ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};

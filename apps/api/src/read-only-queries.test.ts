@@ -331,6 +331,14 @@ describe('data center scoped weekly and sales views',()=>{
   const visibleIds=(report:Awaited<ReturnType<typeof queryTeams>>)=>'rows' in report?report.rows?.map(row=>row.id).sort():[];
   expect(visibleIds(await queryTeams('manager'))).toEqual(['sibling','team']);
   expect(visibleIds(await queryTeams('brand-admin'))).toEqual(['other-team']);
+  expect(await api.customerQuality('brand-admin','ALL',start,end)).toMatchObject({
+    comparisonTeams:[{id:'other-team',name:'Other',brand:'YEMEI'}],
+  });
+  expect(await api.customerQuality('manager','ALL',start,end)).toMatchObject({
+    comparisonTeams:expect.arrayContaining([{id:'sibling',name:'同部门小组',brand:'ZHENYAN'}]),
+  });
+  expect(await api.customerQuality('manager','ALL',start,end,'other-team',undefined,'breakdown','1','false','member','2'))
+    .toEqual({error:'OUTSIDE_SCOPE'});
   expect(visibleIds(await queryTeams('admin'))).toEqual(['other-team','sibling','team']);
   state.store.members.find((member:{id:string})=>member.id==='other-user').name='野美组员';
   state.store.members.push({...state.store.members[2],id:'department-member',name:'同部门组员',teamId:'sibling',crmEmployeeId:'789'});
@@ -343,6 +351,32 @@ describe('data center scoped weekly and sales views',()=>{
     expect.objectContaining({id:'other-user',teamName:'Other'}),
   ])});
   expect(await api.customerQuality('manager','ALL',start,end,'other-team',undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
+ });
+ it('loads only a page by default and sorts all permitted star counts or shares before pagination',async()=>{
+  const api=controller(),read=vi.fn();
+  (api as any).crm.dispatchQuality=read;
+  const baseline=state.store.members[2];
+  state.store.members=[state.store.members[0],...Array.from({length:13},(_,index)=>({
+    ...baseline,id:`member-${String(index+1).padStart(2,'0')}`,name:`成员${String(index+1).padStart(2,'0')}`,
+    crmEmployeeId:index===12?null:String(100+index+1),
+  })),{...baseline,id:'outside',name:'外组成员',teamId:'other-team',crmEmployeeId:'999'}];
+  read.mockImplementation(async(scopes: Array<{crmEmployeeIds:string[]}>)=>scopes.map(({crmEmployeeIds:[id]})=>{
+    const count=Number(id)-100;
+    return {...summary,values:{...Object.fromEntries(customerQualityStars.map((field,index)=>[field,index===0?count:0])),
+      [customerQualityTotal]:count*count+1}};
+  }));
+  const start='2026-10-20',end='2026-10-26';
+  const query=(page:string,star='',sort='count',direction='desc')=>
+    api.customerQuality('admin','ZHENYAN',start,end,'team',undefined,'breakdown',page,'false','member',star,sort,direction);
+  const ids=(result:Awaited<ReturnType<typeof query>>)=>'rows' in result?result.rows?.map(row=>row.id):[];
+  expect(ids(await query('1'))?.[0]).toBe('member-01');
+  expect(read.mock.lastCall?.[0]).toHaveLength(10);
+  expect(ids(await query('1','1'))?.[0]).toBe('member-12');
+  expect(read.mock.lastCall?.[0]).toHaveLength(12);
+  expect(ids(await query('2','1'))).toEqual(['member-02','member-01','member-13']);
+  expect(ids(await query('1','1','share'))?.[0]).toBe('member-01');
+  expect(ids(await query('2','1','count','asc'))).toEqual(['member-11','member-12','member-13']);
+  expect(await query('1','5')).toEqual({error:'INVALID_SCOPE'});
  });
  it('reads same-month filed deal amounts for the exact selected interval and allowed scope',async()=>{
   const api=controller(),read=vi.fn().mockResolvedValue([{sameMonthFiledGmv:0,otherMonthFiledGmv:998}]);

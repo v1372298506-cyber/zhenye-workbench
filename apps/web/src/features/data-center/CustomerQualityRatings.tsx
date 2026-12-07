@@ -1,17 +1,20 @@
 import {BarChartOutlined, RightOutlined, StarFilled} from '@ant-design/icons';
-import {Alert, Button, Card, Drawer, Flex, Pagination, Progress, Segmented, Space, Typography} from 'antd';
+import {Alert, Button, Card, Drawer, Flex, Pagination, Progress, Segmented, Select, Space, Typography} from 'antd';
 import {useEffect, useState} from 'react';
 import {api} from '../../api';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import './customer-quality.css';
 
 type Level = 'team' | 'member';
+type SortMetric = 'count' | 'share';
+type StarSort = {star: number; direction: 'asc' | 'desc'};
+type ComparisonTeam = {id: string; name: string; brand: 'ZHENYAN' | 'YEMEI'};
 type QualityDistribution = {
   syncStatus: 'SUCCESS' | 'UNBOUND' | 'UNAVAILABLE';
   firstDispatchCustomers: number | null;
   stars: number[] | null;
 };
-type QualityResult = QualityDistribution & {drillDown: Level | null};
+type QualityResult = QualityDistribution & {drillDown: Level | null; comparisonTeams?: ComparisonTeam[]};
 type QualityRow = QualityDistribution & {id: string; name: string; teamName?: string};
 type QualityPage = {kind: Level; total: number; pageSize: number; rows: QualityRow[]};
 type KnownDistribution = {firstDispatchCustomers: number; stars: number[]};
@@ -34,6 +37,7 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
   const [settled, setSettled] = useState(-1);
   const [report, setReport] = useState<KnownDistribution>();
   const [drillDown, setDrillDown] = useState<Level | null>(null);
+  const [comparisonTeams, setComparisonTeams] = useState<ComparisonTeam[]>([]);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [error, setError] = useState('');
   const loading = settled !== revision;
@@ -45,6 +49,7 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
     api<QualityResult>(`/metrics/customer-quality?${params}`, {signal: controller.signal}).then(result => {
       if (controller.signal.aborted) return;
       setDrillDown(result.drillDown);
+      setComparisonTeams(result.comparisonTeams??[]);
       const data = distribution(result);
       if (data) {
         setReport(data);
@@ -102,16 +107,18 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
         {report.firstDispatchCustomers===0 && <Typography.Text type="secondary">所选范围暂无首次派单客户。</Typography.Text>}
       </>}
     </Space>
-    {comparisonOpen && drillDown && <CustomerQualityBreakdown query={query} initialLevel={drillDown}
+    {comparisonOpen && drillDown && <CustomerQualityBreakdown query={query} initialLevel={drillDown} comparisonTeams={comparisonTeams}
       onClose={()=>setComparisonOpen(false)}/>}
   </Card>;
 }
 
-function CustomerQualityBreakdown({query, initialLevel, onClose}: {
-  query: string; initialLevel: Level; onClose: () => void;
+function CustomerQualityBreakdown({query, initialLevel, comparisonTeams, onClose}: {
+  query: string; initialLevel: Level; comparisonTeams: ComparisonTeam[]; onClose: () => void;
 }) {
   const [level, setLevel] = useState(initialLevel);
-  const [team, setTeam] = useState<QualityRow>();
+  const [teamId, setTeamId] = useState<string>();
+  const [sort, setSort] = useState<StarSort>();
+  const [sortMetric, setSortMetric] = useState<SortMetric>('count');
   const [teamPage, setTeamPage] = useState(1);
   const [memberPage, setMemberPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -121,7 +128,13 @@ function CustomerQualityBreakdown({query, initialLevel, onClose}: {
   params.set('section','breakdown');
   params.set('groupBy',level);
   params.set('page',String(page));
-  if(team) params.set('teamId',team.id);
+  const memberTeamId=teamId??params.get('teamId')??(initialLevel==='member'?comparisonTeams[0]?.id:undefined);
+  if(level==='member'&&memberTeamId) params.set('teamId',memberTeamId);
+  if(sort){
+    params.set('sortStar',String(sort.star));
+    params.set('sortBy',sortMetric);
+    params.set('sortDirection',sort.direction);
+  }
   const requestKey=params.toString();
   const key=`${requestKey}:${revision}`;
   const busy=response?.key!==key;
@@ -139,11 +152,26 @@ function CustomerQualityBreakdown({query, initialLevel, onClose}: {
     return ()=>controller.abort();
   },[key,level,requestKey,revision]);
 
-  const switchLevel = (next: Level) => {
-    setLevel(next);
-    setTeam(undefined);
+  const resetPage = () => {
+    (level==='team'?setTeamPage:setMemberPage)(1);
+    setRevision(0);
+  };
+
+  const selectMemberTeam = (nextTeamId?: string) => {
+    setTeamId(nextTeamId);
     setMemberPage(1);
     setRevision(0);
+  };
+
+  const switchLevel = (next: Level) => {
+    setLevel(next);
+    setSort(undefined);
+    selectMemberTeam();
+  };
+
+  const orderByStar = (star: number) => {
+    setSort(previous=>({star,direction:previous?.star===star&&previous.direction==='desc'?'asc':'desc'}));
+    resetPage();
   };
 
   return <Drawer open width="min(1020px, 100vw)" rootClassName="customer-quality-comparison" onClose={onClose}
@@ -152,10 +180,16 @@ function CustomerQualityBreakdown({query, initialLevel, onClose}: {
     <Space direction="vertical" size={16} style={{width:'100%'}} aria-busy={busy}>
       {initialLevel==='team' && <Segmented aria-label="对比方式" value={level} onChange={switchLevel}
         options={[{label:'团队对比',value:'team'},{label:'个人对比',value:'member'}]}/>}
-      {team && <Flex align="center" gap={12} wrap="wrap">
-        <Typography.Text strong>{team.name}</Typography.Text>
-        <Button type="link" size="small" onClick={()=>switchLevel('member')}>查看全部个人</Button>
-      </Flex>}
+      <Flex align="center" gap={12} wrap="wrap">
+        {level==='member' && comparisonTeams.length>0 && <Select<string> aria-label="筛选小组" placeholder="全部可见小组"
+          className="customer-quality-team-filter" value={memberTeamId} disabled={initialLevel==='member'}
+          allowClear={initialLevel==='team'} showSearch optionFilterProp="label" onChange={selectMemberTeam}
+          options={comparisonTeams.map(({id,name})=>({label:name,value:id}))}/>}
+        <Segmented<SortMetric> aria-label="星级排序依据" size="small" value={sortMetric} onChange={metric=>{setSortMetric(metric);if(sort)resetPage();}}
+          options={[{label:'按人数',value:'count'},{label:'按占比',value:'share'}]}/>
+      </Flex>
+      {initialLevel==='team' && level==='member' && teamId &&
+        <Button type="link" size="small" onClick={()=>selectMemberTeam()}>查看全部个人</Button>}
       <Typography.Text type="secondary">各星级占比按该行的首次派单人数计算。</Typography.Text>
       {busy?<Typography.Text type="secondary" role="status">正在加载{level==='team'?'团队':'个人'}对比…</Typography.Text>
         :!data?<Alert type="error" showIcon message="暂时无法读取星级对比，请重试。"/>
@@ -165,16 +199,24 @@ function CustomerQualityBreakdown({query, initialLevel, onClose}: {
             <thead><tr>
               <th scope="col">{level==='team'?'团队':'成员'}</th>
               <th scope="col">首次派单</th>
-              {starLevels.map(star=><th scope="col" key={star}><StarFilled aria-hidden/> {star} 星</th>)}
+              {starLevels.map(star=>{
+                const order=sort?.star===star?sort.direction:undefined;
+                return <th scope="col" key={star} aria-sort={order==='asc'?'ascending':order==='desc'?'descending':undefined}>
+                  <button type="button" className="customer-quality-sort" onClick={()=>orderByStar(star)}
+                    aria-label={`按 ${star} 星客户${sortMetric==='count'?'人数':'占比'}${order==='desc'?'升序':'降序'}排序`}>
+                    <StarFilled aria-hidden/> {star} 星 <span aria-hidden>{order==='asc'?'↑':order==='desc'?'↓':'↕'}</span>
+                  </button>
+                </th>;
+              })}
             </tr></thead>
             <tbody>{data.rows.map(row=>{
               const counts=distribution(row);
               return <tr key={row.id}>
                 <th scope="row">{level==='team'
-                  ?<Button type="link" onClick={()=>{setTeam(row);setLevel('member');setMemberPage(1);setRevision(0);}}>
+                  ?<Button type="link" onClick={()=>{setLevel('member');setSort(undefined);selectMemberTeam(row.id);}}>
                     {row.name}<RightOutlined aria-hidden/>
                   </Button>
-                  :<><span>{row.name}</span>{!team && row.teamName &&
+                  :<><span>{row.name}</span>{!memberTeamId && row.teamName &&
                     <span className="customer-quality-team-name">{row.teamName}</span>}</>}</th>
                 {counts?<><td className="customer-quality-denominator">{format.format(counts.firstDispatchCustomers)} 人</td>
                   {counts.stars.map((count,index)=>{
