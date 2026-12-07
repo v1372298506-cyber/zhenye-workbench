@@ -1652,7 +1652,8 @@ export class ApiController {
   @Get('metrics/customer-quality') async customerQuality(@Headers('x-demo-user') id:string|undefined,
     @Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),
     @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
-    @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false') {
+    @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false',
+    @Query('groupBy') groupBy='') {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!['summary','breakdown'].includes(section))return {error:'INVALID_SECTION'};
     const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId);
@@ -1668,7 +1669,9 @@ export class ApiController {
       const [result]=selection.hasUnbound?[]:await read([selection.scope]);
       return {drillDown,...this.qualityDistribution(result,selection.hasUnbound)};
     }
-    if(!drillDown)return {error:'OUTSIDE_SCOPE'};
+    if(!['','team','member'].includes(groupBy))return {error:'INVALID_SCOPE'};
+    if(!drillDown||(groupBy==='team'&&drillDown!=='team'))return {error:'OUTSIDE_SCOPE'};
+    const kind=groupBy==='member'?'member':drillDown;
     const page=Number(requestedPage),pageSize=10;
     if(!Number.isSafeInteger(page)||page<1||page>10000)return {error:'INVALID_SCOPE'};
     const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
@@ -1677,9 +1680,11 @@ export class ApiController {
       if(member.teamId&&member.role!=='SUPER_ADMIN'&&memberInPeriod(member,startDate,endDate))
         membersByTeam.get(member.teamId)?.push(member);
     }
-    const candidates=drillDown==='team'
-      ? scopedTeams.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN',members:membersByTeam.get(team.id)??[]}))
-      : (membersByTeam.get(teamId??'')??[]).map(member=>({id:member.id,name:member.name,brand:selection.scope.brand,members:[member]}));
+    const candidates=scopedTeams.flatMap(team=>{
+      const members=membersByTeam.get(team.id)??[],brand=team.brand??'ZHENYAN';
+      return kind==='team'?[{id:team.id,name:team.name,brand,members}]
+        :members.map(member=>({id:member.id,name:member.name,teamName:team.name,brand,members:[member]}));
+    });
     candidates.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')||a.id.localeCompare(b.id));
     const targets=candidates.slice((page-1)*pageSize,page*pageSize).map(({members,brand:targetBrand,...row})=>{
       const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
@@ -1690,7 +1695,7 @@ export class ApiController {
     const loaded=reportable.length?await read(reportable.map(target=>target.scope)):[];
     const results=new Map(reportable.map((target,index)=>[target.row.id,loaded[index]]));
     const rows=targets.map(({row,unbound})=>({...row,...this.qualityDistribution(results.get(row.id),unbound)}));
-    return {section,kind:drillDown,page,pageSize,total:candidates.length,rows,
+    return {section,kind,page,pageSize,total:candidates.length,rows,
       syncStatus:rows.some(row=>row.syncStatus==='UNAVAILABLE')?'PARTIAL':'SUCCESS'};
   }
   private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {

@@ -279,9 +279,26 @@ export function installDesktopPreview(){
           return {...group,dispatchCustomers,share:dispatchCustomers,details:group.details.map(project=>({...project,share:project.dispatchCustomers}))};
         })};
     }
-    else if(path==='/metrics/customer-quality')payload=scenario==='crm-error'
-      ?{syncStatus:'UNAVAILABLE',firstDispatchCustomers:null,stars:null,drillDown:null}
-      :{syncStatus:'SUCCESS',firstDispatchCustomers:120,stars:[12,16,32,24],drillDown:null};
+    else if(path==='/metrics/customer-quality'){
+      const roleTeam=role==='MANAGER'&&!user.departmentAdmin?user.teamId:null;
+      const selectedTeam=q.get('teamId')||roleTeam;
+      const drillDown=role==='OPERATOR'||q.get('userId')?null:selectedTeam?'member':'team';
+      const compareTeams=allowedTeams.filter(team=>(!selectedTeam||team.id===selectedTeam)
+        &&(!q.get('brand')||q.get('brand')==='ALL'||team.brand===q.get('brand')));
+      if(q.get('section')==='breakdown'){
+        const kind=drillDown==='member'||q.get('groupBy')==='member'?'member':'team';
+        const candidates=kind==='team'?compareTeams:compareTeams.flatMap(team=>allowedMembers
+          .filter(member=>member.teamId===team.id).map(member=>({...member,teamName:team.name})));
+        const page=Number(q.get('page')??'1'),pageSize=10;
+        const rows=candidates.slice((page-1)*pageSize,page*pageSize).map((item,index)=>({
+          id:item.id,name:item.name,teamName:'teamName' in item?item.teamName:undefined,
+          syncStatus:'SUCCESS',firstDispatchCustomers:(kind==='team'?95:18)+index*3,stars:[8,4+(index%4),2+(index%2),index%3],
+        }));
+        payload=drillDown?{section:'breakdown',kind,rows,total:candidates.length,pageSize,page,syncStatus:'SUCCESS'}:{error:'OUTSIDE_SCOPE'};
+      }else payload=scenario==='crm-error'
+        ?{syncStatus:'UNAVAILABLE',firstDispatchCustomers:null,stars:null,drillDown}
+        :{syncStatus:'SUCCESS',firstDispatchCustomers:120,stars:[12,16,32,24],drillDown};
+    }
     else if(path==='/metrics/weekly-report/cycle')payload=scenario==='crm-error'
       ?{syncStatus:'UNAVAILABLE',days:null,samples:null}:{syncStatus:'SUCCESS',days:6.4,samples:10};
     else if(path==='/metrics/weekly-report/deal-breakdown')payload=scenario==='crm-error'

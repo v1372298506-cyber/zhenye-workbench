@@ -313,7 +313,8 @@ describe('data center scoped weekly and sales views',()=>{
   expect(read).toHaveBeenCalledExactlyOnceWith([scope],false);
   expect(await api.customerQuality('manager','YEMEI',start,end)).toEqual({error:'OUTSIDE_SCOPE'});
   expect(await api.customerQuality('manager','ALL',start,end,'outside')).toEqual({error:'OUTSIDE_SCOPE'});
-  expect(await api.customerQuality('operator','ALL',start,end,undefined,undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.customerQuality('operator','ALL',start,end,undefined,undefined,'breakdown','1','false','member')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.customerQuality('manager','ALL',start,end,undefined,undefined,'breakdown','1','false','team')).toEqual({error:'OUTSIDE_SCOPE'});
   const breakdown=await api.customerQuality('manager','ALL',start,end,'team',undefined,'breakdown','1','true');
   expect(breakdown).toMatchObject({kind:'member',rows:expect.arrayContaining([
     expect.objectContaining({id:'operator',firstDispatchCustomers:20,stars:[1,2,3,4]}),
@@ -331,6 +332,16 @@ describe('data center scoped weekly and sales views',()=>{
   expect(visibleIds(await queryTeams('manager'))).toEqual(['sibling','team']);
   expect(visibleIds(await queryTeams('brand-admin'))).toEqual(['other-team']);
   expect(visibleIds(await queryTeams('admin'))).toEqual(['other-team','sibling','team']);
+  state.store.members.find((member:{id:string})=>member.id==='other-user').name='野美组员';
+  state.store.members.push({...state.store.members[2],id:'department-member',name:'同部门组员',teamId:'sibling',crmEmployeeId:'789'});
+  read.mockImplementation(async(scopes)=>scopes.map(()=>({...summary,values})));
+  const queryPeople=(actor:string)=>api.customerQuality(actor,'ALL',start,end,undefined,undefined,'breakdown','1','false','member');
+  expect(visibleIds(await queryPeople('manager'))).toEqual(['department-member','manager','operator']);
+  expect(visibleIds(await queryPeople('brand-admin'))).toEqual(['other-user']);
+  expect(await queryPeople('admin')).toMatchObject({kind:'member',rows:expect.arrayContaining([
+    expect.objectContaining({id:'department-member',teamName:'同部门小组',stars:[1,2,3,4]}),
+    expect.objectContaining({id:'other-user',teamName:'Other'}),
+  ])});
   expect(await api.customerQuality('manager','ALL',start,end,'other-team',undefined,'breakdown')).toEqual({error:'OUTSIDE_SCOPE'});
  });
  it('reads same-month filed deal amounts for the exact selected interval and allowed scope',async()=>{

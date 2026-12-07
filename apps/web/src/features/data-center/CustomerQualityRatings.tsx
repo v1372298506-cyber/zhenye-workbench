@@ -1,5 +1,5 @@
-import {RightOutlined, StarFilled} from '@ant-design/icons';
-import {Alert, Button, Card, Drawer, Flex, Pagination, Progress, Space, Typography} from 'antd';
+import {BarChartOutlined, RightOutlined, StarFilled} from '@ant-design/icons';
+import {Alert, Button, Card, Drawer, Flex, Pagination, Progress, Segmented, Space, Typography} from 'antd';
 import {useEffect, useState} from 'react';
 import {api} from '../../api';
 import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
@@ -12,7 +12,7 @@ type QualityDistribution = {
   stars: number[] | null;
 };
 type QualityResult = QualityDistribution & {drillDown: Level | null};
-type QualityRow = QualityDistribution & {id: string; name: string};
+type QualityRow = QualityDistribution & {id: string; name: string; teamName?: string};
 type QualityPage = {kind: Level; total: number; pageSize: number; rows: QualityRow[]};
 type KnownDistribution = {firstDispatchCustomers: number; stars: number[]};
 const starLevels = [1, 2, 3, 4];
@@ -34,7 +34,7 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
   const [settled, setSettled] = useState(-1);
   const [report, setReport] = useState<KnownDistribution>();
   const [drillDown, setDrillDown] = useState<Level | null>(null);
-  const [selectedStar, setSelectedStar] = useState<number>();
+  const [comparisonOpen, setComparisonOpen] = useState(false);
   const [error, setError] = useState('');
   const loading = settled !== revision;
 
@@ -65,7 +65,11 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
 
   return <Card className={compact?'customer-quality customer-quality--compact':'panel customer-quality'}
     size={compact?'small':'default'} title="首次派单客户星级占比"
-    extra={<RefreshDataButton size={compact?'small':'middle'} loading={loading} onClick={() => setRevision(value => value + 1)}>刷新星级</RefreshDataButton>}>
+    extra={<Space size={8} wrap>
+      {drillDown && <Button size={compact?'small':'middle'} type="primary" icon={<BarChartOutlined/>}
+        onClick={()=>setComparisonOpen(true)}>查看星级对比</Button>}
+      <RefreshDataButton size={compact?'small':'middle'} loading={loading} onClick={() => setRevision(value => value + 1)}>刷新星级</RefreshDataButton>
+    </Space>}>
     <Space direction="vertical" size={14} style={{width: '100%'}} aria-busy={loading}>
       <Typography.Text type="secondary">各星级占比＝同一批首次派单客户中标为该星级的人数 ÷ 本期首次派单客户数。星级取 CRM 当前标记。</Typography.Text>
       {!loading && error && <Alert type={report ? 'warning' : 'error'} showIcon message={error}
@@ -88,35 +92,34 @@ export function CustomerQualityRatings({query, compact=false}: {query: string; c
               <span className="customer-quality-count">{format.format(count)} 人</span>
               {share !== null && <Progress percent={share * 100} showInfo={false} strokeColor="#7455db"
                 aria-label={`${star} 星客户占比`}/>}
-              {drillDown && <span className="customer-quality-link">查看{drillDown==='team'?'团队':'成员'} <RightOutlined aria-hidden/></span>}
             </>;
             return drillDown
-              ? <button type="button" className="customer-quality-tile" key={star} onClick={()=>setSelectedStar(star)}>{contents}</button>
+              ? <button type="button" className="customer-quality-tile" key={star}
+                title="查看星级对比" onClick={()=>setComparisonOpen(true)}>{contents}</button>
               : <div className="customer-quality-tile" key={star}>{contents}</div>;
           })}
         </div>
         {report.firstDispatchCustomers===0 && <Typography.Text type="secondary">所选范围暂无首次派单客户。</Typography.Text>}
       </>}
-      {!loading && !report && drillDown && <Button onClick={()=>setSelectedStar(1)}>查看{drillDown==='team'?'团队':'成员'}星级</Button>}
     </Space>
-    {selectedStar!==undefined && drillDown && <CustomerQualityBreakdown query={query} initialLevel={drillDown}
-      initialStar={selectedStar} onClose={()=>setSelectedStar(undefined)}/>}
+    {comparisonOpen && drillDown && <CustomerQualityBreakdown query={query} initialLevel={drillDown}
+      onClose={()=>setComparisonOpen(false)}/>}
   </Card>;
 }
 
-function CustomerQualityBreakdown({query, initialLevel, initialStar, onClose}: {
-  query: string; initialLevel: Level; initialStar: number; onClose: () => void;
+function CustomerQualityBreakdown({query, initialLevel, onClose}: {
+  query: string; initialLevel: Level; onClose: () => void;
 }) {
-  const [star, setStar] = useState(initialStar);
+  const [level, setLevel] = useState(initialLevel);
   const [team, setTeam] = useState<QualityRow>();
   const [teamPage, setTeamPage] = useState(1);
   const [memberPage, setMemberPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [response, setResponse] = useState<{key: string; value?: QualityPage}>();
-  const level = team?'member':initialLevel;
   const page = level==='team'?teamPage:memberPage;
   const params = new URLSearchParams(query);
   params.set('section','breakdown');
+  params.set('groupBy',level);
   params.set('page',String(page));
   if(team) params.set('teamId',team.id);
   const requestKey=params.toString();
@@ -136,29 +139,55 @@ function CustomerQualityBreakdown({query, initialLevel, initialStar, onClose}: {
     return ()=>controller.abort();
   },[key,level,requestKey,revision]);
 
-  return <Drawer open width={620} onClose={onClose}
-    title={team?`${team.name} · 成员星级占比`:`${level==='team'?'团队':'成员'}星级占比`}
-    extra={<RefreshDataButton size="small" loading={busy} onClick={()=>setRevision(value=>value+1)}>刷新明细</RefreshDataButton>}>
+  const switchLevel = (next: Level) => {
+    setLevel(next);
+    setTeam(undefined);
+    setMemberPage(1);
+    setRevision(0);
+  };
+
+  return <Drawer open width="min(1020px, 100vw)" rootClassName="customer-quality-comparison" onClose={onClose}
+    title="首次派单客户星级对比"
+    extra={<RefreshDataButton size="small" loading={busy} onClick={()=>setRevision(value=>value+1)}>刷新对比</RefreshDataButton>}>
     <Space direction="vertical" size={16} style={{width:'100%'}} aria-busy={busy}>
-      {team && <Button type="link" onClick={()=>{setTeam(undefined);setRevision(0);}}>返回团队</Button>}
-      <Space wrap>
-        {starLevels.map(value=><Button key={value} type={star===value?'primary':'default'} aria-pressed={star===value} onClick={()=>setStar(value)}>{value} 星</Button>)}
-      </Space>
-      {busy?<Typography.Text type="secondary" role="status">正在加载{level==='team'?'团队':'成员'}占比…</Typography.Text>
-        :!data?<Alert type="error" showIcon message="暂时无法读取星级明细，请重试。"/>
+      {initialLevel==='team' && <Segmented aria-label="对比方式" value={level} onChange={switchLevel}
+        options={[{label:'团队对比',value:'team'},{label:'个人对比',value:'member'}]}/>}
+      {team && <Flex align="center" gap={12} wrap="wrap">
+        <Typography.Text strong>{team.name}</Typography.Text>
+        <Button type="link" size="small" onClick={()=>switchLevel('member')}>查看全部个人</Button>
+      </Flex>}
+      <Typography.Text type="secondary">各星级占比按该行的首次派单人数计算。</Typography.Text>
+      {busy?<Typography.Text type="secondary" role="status">正在加载{level==='team'?'团队':'个人'}对比…</Typography.Text>
+        :!data?<Alert type="error" showIcon message="暂时无法读取星级对比，请重试。"/>
         :data.rows.length===0?<Typography.Text type="secondary">所选范围暂无可查看的{level==='team'?'团队':'成员'}。</Typography.Text>
         :<div className="customer-quality-table">
-          <table>
-            <thead><tr><th scope="col">{level==='team'?'团队':'成员'}</th><th scope="col">首次派单</th><th scope="col">{star} 星客户</th><th scope="col">{star} 星占比</th></tr></thead>
+          <table aria-label={level==='team'?'团队星级对比':'个人星级对比'}>
+            <thead><tr>
+              <th scope="col">{level==='team'?'团队':'成员'}</th>
+              <th scope="col">首次派单</th>
+              {starLevels.map(star=><th scope="col" key={star}><StarFilled aria-hidden/> {star} 星</th>)}
+            </tr></thead>
             <tbody>{data.rows.map(row=>{
               const counts=distribution(row);
-              const count=counts?.stars[star-1];
               return <tr key={row.id}>
                 <th scope="row">{level==='team'
-                  ?<Button type="link" onClick={()=>{setTeam(row);setMemberPage(1);setRevision(0);}}>{row.name}</Button>:row.name}</th>
-                {counts?<><td>{format.format(counts.firstDispatchCustomers)} 人</td><td>{format.format(count!)} 人</td>
-                  <td>{counts.firstDispatchCustomers?percent.format(count!/counts.firstDispatchCustomers):'—'}</td></>
-                  :<td colSpan={3} className="customer-quality-row-status">{row.syncStatus==='UNBOUND'?'有成员待绑定 CRM':'CRM 数据待确认'}</td>}
+                  ?<Button type="link" onClick={()=>{setTeam(row);setLevel('member');setMemberPage(1);setRevision(0);}}>
+                    {row.name}<RightOutlined aria-hidden/>
+                  </Button>
+                  :<><span>{row.name}</span>{!team && row.teamName &&
+                    <span className="customer-quality-team-name">{row.teamName}</span>}</>}</th>
+                {counts?<><td className="customer-quality-denominator">{format.format(counts.firstDispatchCustomers)} 人</td>
+                  {counts.stars.map((count,index)=>{
+                    const share=counts.firstDispatchCustomers?count/counts.firstDispatchCustomers:null;
+                    return <td className="customer-quality-star-cell" key={index}>
+                      <strong>{share===null?'—':percent.format(share)}</strong>
+                      <span>{format.format(count)} 人</span>
+                      {share!==null && <span className="customer-quality-meter" aria-hidden>
+                        <span style={{width:`${share*100}%`}}/>
+                      </span>}
+                    </td>;
+                  })}</>
+                  :<td colSpan={5} className="customer-quality-row-status">{row.syncStatus==='UNBOUND'?'有成员待绑定 CRM':'CRM 数据待确认'}</td>}
               </tr>;
             })}</tbody>
           </table>

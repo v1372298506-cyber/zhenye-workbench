@@ -227,34 +227,44 @@ it('opens a specific review shortcut instead of the previously saved tab',async(
   expect(vi.mocked(api).mock.calls.every(([path])=>!path.includes('/member-comparison')&&!path.includes('/weekly-report'))).toBe(true);
 });
 
-it('uses first dispatch as the denominator and loads the matching team and member pages only after clicks',async()=>{
+it('shows all four stars in one request and supports team and personal comparison',async()=>{
   const mock=vi.mocked(api);
   const quality={syncStatus:'SUCCESS',firstDispatchCustomers:20,stars:[1,2,3,4],drillDown:'team'};
   mock.mockImplementation(path=>{
     if(!path.includes('/customer-quality'))return Promise.resolve(fallback(path)) as any;
     const query=new URL(path,'http://localhost').searchParams;
     if(query.get('section')!=='breakdown')return Promise.resolve(quality) as any;
-    const team=!!query.get('teamId');
-    return Promise.resolve({kind:team?'member':'team',total:1,pageSize:10,
-      rows:[{...quality,firstDispatchCustomers:10,id:team?'member-a':'team-a',name:team?'组员样例':'团队样例'}]}) as any;
+    const individual=query.get('groupBy')==='member';
+    const groupName=query.get('teamId')?'组内人员':'跨组人员';
+    return Promise.resolve({kind:individual?'member':'team',total:1,pageSize:10,rows:[{
+      ...quality,firstDispatchCustomers:10,id:individual?'member-a':'team-a',name:individual?groupName:'团队样例',teamName:'团队样例',
+    }]}) as any;
   });
   const admin={...data,user:{id:'admin',role:'SUPER_ADMIN'}};
   await act(async()=>root.render(<DataCenterPage data={admin}/>));
   await act(async()=>vi.advanceTimersByTime(220));await flush();
   expect(container.querySelector('.weekly-metric-group .customer-quality')?.textContent).toContain('4 星20%');
   expect(mock.mock.calls.some(([path])=>path.includes('section=breakdown'))).toBe(false);
-  const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent===label)!.click());
+  const click=async(label:string)=>act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent===label)!.click());
   mock.mockClear();
   await click('客户质量星级');
   expect(mock).toHaveBeenCalledTimes(1);
   await act(async()=>[...container.querySelectorAll<HTMLButtonElement>('button.customer-quality-tile')][3].click());
-  expect(mock.mock.lastCall?.[0]).toContain('section=breakdown');
-  expect(container.textContent).toContain('团队样例10 人4 人40%');
-  const calls=mock.mock.calls.length;
-  await click('2 星');
-  expect(mock).toHaveBeenCalledTimes(calls);
-  expect(container.textContent).toContain('团队样例10 人2 人20%');
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(mock.mock.lastCall?.[0]).toContain('groupBy=team');
+  expect([...container.querySelectorAll('.customer-quality-table thead th')].map(cell=>cell.textContent?.trim()))
+    .toEqual(['团队','首次派单','1 星','2 星','3 星','4 星']);
+  expect([...container.querySelectorAll('.customer-quality-star-cell')].map(cell=>cell.textContent))
+    .toEqual(['10%1 人','20%2 人','30%3 人','40%4 人']);
   await click('团队样例');
   expect(mock.mock.lastCall?.[0]).toContain('teamId=team-a');
-  expect(container.textContent).toContain('组员样例10 人2 人20%');
+  expect(container.querySelector('.customer-quality-table tbody th')?.textContent).toContain('组内人员');
+  await click('查看全部个人');
+  expect(mock.mock.lastCall?.[0]).toContain('groupBy=member');
+  expect(mock.mock.lastCall?.[0]).not.toContain('teamId=');
+  expect(container.querySelector('.customer-quality-table tbody th')?.textContent).toContain('跨组人员团队样例');
+  await click('团队对比');
+  await click('个人对比');
+  expect(mock.mock.lastCall?.[0]).toContain('groupBy=member');
+  expect(container.querySelector('.customer-quality-table table')?.getAttribute('aria-label')).toBe('个人星级对比');
 });
