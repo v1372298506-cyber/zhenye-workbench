@@ -311,6 +311,26 @@ class StatisticsTransportTest(unittest.TestCase):
             client.request("POST", "/api/open/crm/v1/customers/search", {})
             self.assertEqual(len(calls), 2); sleep.assert_not_called()
 
+    def test_stats_admission_header_with_quota_metadata_only_pauses_statistics(self):
+        calls = []
+        def transport(request, _timeout):
+            calls.append(request)
+            if "/analytics/" in request.full_url:
+                return 429, b'{}', 'application/json', {
+                    'X-RateLimit-Dimension': 'stats_admission', 'X-RateLimit-Limit': '300',
+                    'X-RateLimit-Remaining': '270', 'Retry-After': '30',
+                }
+            return 200, b'{}', 'application/json'
+        client = OpenPlatformClient(self.settings(), transport)
+        with patch("open_platform.time.monotonic", return_value=100):
+            with self.assertRaises(OpenPlatformError) as error:
+                client.request("POST", "/api/open/crm/v1/analytics/query/batch", {})
+            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_STATS_BUSY")
+            self.assertEqual(client._rate_limited_until, 0)
+            self.assertEqual(client._statistics_limited_until, 130)
+            client.request("POST", "/api/open/crm/v1/customers/search", {})
+            self.assertEqual(len(calls), 2)
+
     def test_stats_quota_429_still_uses_shared_cooldown(self):
         client = OpenPlatformClient(self.settings(), lambda *args: (429, b'{"detail":"too many requests"}', 'application/json', {'retry-after': '300', 'x-ratelimit-dimension': 'app_qps'}))
         with patch("open_platform.time.monotonic", return_value=100):

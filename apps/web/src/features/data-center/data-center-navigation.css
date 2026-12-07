@@ -7,7 +7,7 @@
 
 .data-center-tabs .ant-segmented-group {
   display: grid;
-  grid-template-columns: repeat(3,minmax(0,1fr));
+  grid-template-columns: repeat(4,minmax(0,1fr));
   gap: 12px;
 }
 
@@ -67,7 +67,7 @@
 }
 
 @media (max-width: 575px) {
-  .data-center-tabs .ant-segmented-group { gap: 6px; }
+  .data-center-tabs .ant-segmented-group { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
   .data-center-tabs .ant-segmented-item-label {
     min-height: 54px;
     gap: 5px;

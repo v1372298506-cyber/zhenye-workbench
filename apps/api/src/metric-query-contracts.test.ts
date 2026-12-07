@@ -13,6 +13,9 @@ const fixtures:Record<string,unknown>={
  'member-progress':{rows:[summary]},'personal-dashboard':{syncStatus:'SUCCESS'},'personal-benchmarks':{syncStatus:'SUCCESS',benchmark:{customerAverage:0}},
  'data-center':{summary,rows:[]},'member-comparison':{teams:[],rows:[]},'weekly-report':{syncStatus:'SUCCESS',week:{totalCustomers:0,validLeads:0,dispatchCustomers:0,gmv:0}},
  'weekly-report/projects':{projectSyncStatus:'SUCCESS',projects:[]},'deep-dive':{syncStatus:'SUCCESS',gmv:0,deal_orders:0,dispatch_projects:[]},
+ 'customer-quality':{syncStatus:'SUCCESS',firstDispatchCustomers:0,stars:[0,0,0,0]},
+ 'weekly-report/cycle':{syncStatus:'SUCCESS',days:null,samples:0},
+ 'weekly-report/deal-breakdown':{syncStatus:'SUCCESS',sameMonthFiledGmv:0},
  'acquisition-direction':{syncStatus:'SUCCESS',directions:[]},'effectiveness':{teams:[]},'recent-deals':{syncStatus:'SUCCESS',deals:[]},
  'today':{personal:summary,team:summary},'team-ranking':{rows:[{syncStatus:'SUCCESS',totalCustomers:0,validLeads:0,dispatchCustomers:0,dealCustomers:0,gmv:0}]},
  'manager-dashboard/records':{rows:[]},'manager-dashboard/benchmark':{syncStatus:'SUCCESS',benchmark:{}},'manager-dashboard':{rows:[{crmReadable:true}]},
@@ -65,4 +68,13 @@ it('counts a usable data center summary with unavailable optional metrics as par
   expect(queryDataStatus({summary:{...summary,funnelWarning}},true,'/metrics/data-center')).toBe('partial');
   expect(queryDataStatus({...fixtures['weekly-report'] as object,funnelWarning},true,'/metrics/weekly-report')).toBe('partial');
   expect(queryDataStatus({monthData:{gmv:100,firstDispatchCustomers:null}},true,'/metrics/weekly-report')).toBe('partial');
+});
+
+it('records incomplete comparison project rows and pending dispatch history as partial',()=>{
+  expect(queryDataStatus({section:'projects',groupBy:'team',values:[{teamId:'team',status:'UNAVAILABLE',projects:null}]},true,
+    '/metrics/member-comparison')).toBe('partial');
+  expect(queryDataStatus({section:'history',historyRows:[],pendingHistory:0},true,
+    '/metrics/yesterday-lead-completion')).toBe('complete');
+  expect(queryDataStatus({section:'history',historyRows:[{memberId:'person'}],pendingHistory:1},true,
+    '/metrics/yesterday-lead-completion')).toBe('partial');
 });

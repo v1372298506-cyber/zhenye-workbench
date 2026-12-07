@@ -8,8 +8,8 @@ from open_platform import OpenPlatformError
 S01 = {'first_dispatched_customers':'first_dispatch_customers',
        'filed_wechat_passed_customers':'wechat_passed_customers',
        'current_channel_arrival_customers':'arrival_customers'}
-DISPATCH = ['dispatched_customers','dispatch_cohort_deal_customers','dispatch_cohort_deal_gmv',
-            'dispatch_cohort_cycle_avg_days','dispatch_cohort_cycle_samples']
+CYCLE = ['dispatched_customers','dispatch_cohort_cycle_avg_days','dispatch_cohort_cycle_samples']
+DISPATCH = [CYCLE[0],'dispatch_cohort_deal_customers','dispatch_cohort_deal_gmv',*CYCLE[1:]]
 DEAL = ['deal_project_customers','deal_project_orders','deal_project_gmv']
 
 
@@ -27,9 +27,10 @@ def optional(item, amount=False):
     return scalar(item,amount)
 
 
-def summary(analytics, plans, deadline):
+def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
     def parse(response, body, count, batch=False):
-        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'))
+        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
+                        explicit_batch_scope=explicit_batch_scope)
         rows=response.get('rows');paging=response.get('paging',{})
         grouped=body.get('dimensions')==['employee']
         people=set(body['filters'].get('employee_ids',[])) if grouped else set()
@@ -98,11 +99,40 @@ def dispatch_count(row, seen):
             'dispatch_customers':scalar(metrics.get('dispatched_customers'))}
 
 
-def dispatch_counts_batch(analytics, plans, deadline):
+def project_cycle(row, fields):
+    samples = optional(fields.get('dispatch_cohort_cycle_samples'))
+    avg = optional(fields.get('dispatch_cohort_cycle_avg_days'), True)
+    diag = row.get('cycle_diagnostics')
+    if not isinstance(diag,dict) or diag.get('start_basis')!='order_linked_dispatch' or diag.get('end_field')!='deal.deal_date' or diag.get('precision')!='calendar_day':
+        raise invalid()
+    orders = optional(diag.get('candidate_orders'))
+    excluded = optional(diag.get('excluded_orders'))
+    if orders is not None and samples is not None and excluded is not None and samples + excluded != orders:
+        raise invalid()
+    if samples == 0 and avg is not None:
+        raise invalid()
+    return {'deal_orders':orders, 'cycle_samples':samples, 'cycle_days':avg}
+
+
+def dispatch_cycle_summary(rows):
+    if any(row['cycle_samples'] is None or row['cycle_samples'] > 0 and row['cycle_days'] is None for row in rows):
+        return {'cycle_days':None, 'cycle_samples':None}
+    samples = sum(row['cycle_samples'] for row in rows)
+    weighted = sum(row['cycle_days'] * row['cycle_samples'] for row in rows if row['cycle_samples'])
+    return {'cycle_days':round(weighted / samples, 2) if samples else None, 'cycle_samples':samples}
+
+
+def dispatch_counts_batch(analytics, plans, deadline, *, cycle_only=False, include_cycle_projects=False):
+    def result(rows):
+        values = dispatch_cycle_summary(rows) if cycle_only else {'dispatch_projects':rows}
+        if cycle_only and include_cycle_projects:
+            values['cycle_projects'] = [{key:row[key] for key in ('name','cycle_days','cycle_samples')} for row in rows]
+        return {'rows':[{**values,'metric_source':'OPEN_PLATFORM_QUERY'}]}
+
     def read_all(body, count):
         try:
-            rows,_=projects(analytics,body,count,deadline,counts_only=True)
-            return {'rows':[{'dispatch_projects':rows,'metric_source':'OPEN_PLATFORM_QUERY'}]}
+            rows,_=projects(analytics,body,count,deadline,counts_only=True,cycle_only=cycle_only)
+            return result(rows)
         except OpenPlatformError as error:
             return {'error':{'status':error.status,'detail':error.detail}}
 
@@ -111,6 +141,12 @@ def dispatch_counts_batch(analytics, plans, deadline):
 
     def parse(response, body, count, batch=False):
         meta=response.get('meta')
+        if cycle_only and batch and (meta is None or isinstance(meta,dict) and (
+                'resolved_channel_count' not in meta
+                or body['filters'].get('employee_ids') and analytics.employee_filters and 'employee_scope' not in meta)):
+            # The provider's abbreviated cycle batch metadata can omit scope evidence.
+            # Read that scope individually with the same deadline and full validation.
+            return {'needs_single_query':True}
         if not batch or meta is not None or body['filters'].get('employee_ids'):
             analytics._meta(meta,body,count,batch=batch,effective=response.get('effective_period'))
         rows,paging=response.get('rows'),response.get('paging')
@@ -131,18 +167,24 @@ def dispatch_counts_batch(analytics, plans, deadline):
             if not isinstance(row,dict):
                 raise invalid()
             row_window(row,body,effective)
-            counts.append(dispatch_count(row,seen))
-        return {'rows':[{'dispatch_projects':counts,'metric_source':'OPEN_PLATFORM_QUERY'}]}
+            count_row = dispatch_count(row,seen)
+            counts.append({**count_row,**project_cycle(row,row['metrics'])} if cycle_only else count_row)
+        return result(counts)
 
-    results=analytics._plans(plans,deadline,parse)
-    for index, result in enumerate(results):
-        if not result.get('needs_pages'):
+    # Each cycle subquery performs a cohort calculation. Keep batches small
+    # and serial to stay within the provider's heavy-query admission limit.
+    chunk_size = 4 if cycle_only else len(plans) or 1
+    results = []
+    for index in range(0,len(plans),chunk_size):
+        results.extend(analytics._plans(plans[index:index+chunk_size],deadline,parse))
+    for index, row in enumerate(results):
+        if not (row.get('needs_pages') or row.get('needs_single_query')):
             continue
         results[index]=read_all(*plans[index])
     return results
 
 
-def projects(analytics, body, count, deadline, counts_only=False):
+def projects(analytics, body, count, deadline, counts_only=False, cycle_only=False):
     rows=[];tokens=set();seen=set();stamp=None;reconciliation=None
     requested=dict(body)
     while True:
@@ -172,7 +214,8 @@ def projects(analytics, body, count, deadline, counts_only=False):
         for row in page:
             row_window(row,requested,meta.get('effective_period'))
             if counts_only and dimension=='dispatch_project':
-                rows.append(dispatch_count(row,seen))
+                count_row = dispatch_count(row,seen)
+                rows.append({**count_row,**project_cycle(row,row['metrics'])} if cycle_only else count_row)
                 continue
             obj=row.get('dimensions',{}).get(dimension)
             if not isinstance(obj,dict) or type(obj.get('unmarked')) is not bool:raise invalid()
@@ -188,15 +231,9 @@ def projects(analytics, body, count, deadline, counts_only=False):
                 result.update(dispatch_customers=scalar(fields.get('dispatched_customers')),
                               deal_customers=scalar(fields.get('dispatch_cohort_deal_customers')),
                               gmv=scalar(fields.get('dispatch_cohort_deal_gmv'),True))
-                samples=optional(fields.get('dispatch_cohort_cycle_samples'))
-                avg=optional(fields.get('dispatch_cohort_cycle_avg_days'),True)
-                diag=row.get('cycle_diagnostics')
-                if not isinstance(diag,dict) or diag.get('start_basis')!='order_linked_dispatch' or diag.get('end_field')!='deal.deal_date' or diag.get('precision')!='calendar_day':raise invalid()
-                orders=optional(diag.get('candidate_orders'));excluded=optional(diag.get('excluded_orders'))
-                if samples is not None and excluded is not None and orders is not None and samples+excluded!=orders:raise invalid()
-                if samples==0 and avg is not None:raise invalid()
-                if orders is None:raise invalid()
-                result.update(deal_orders=orders,cycle_samples=samples,cycle_days=avg)
+                cycle = project_cycle(row,fields)
+                if cycle['deal_orders'] is None:raise invalid()
+                result.update(cycle)
             else:
                 result.update(deal_customers=scalar(fields.get('deal_project_customers')),
                               deal_orders=scalar(fields.get('deal_project_orders')),
@@ -208,7 +245,7 @@ def projects(analytics, body, count, deadline, counts_only=False):
         tokens.add(token);body={**requested,'page_token':token}
 
 
-def dispatch_city_batches(analytics, plans, deadline):
+def dispatch_city_batches(analytics, plans, deadline, *, include_total=True):
     def parse(response, body, count, batch=False):
         meta = response.get("meta")
         if batch and meta is None and body["filters"].get("employee_ids"):
@@ -246,9 +283,12 @@ def dispatch_city_batches(analytics, plans, deadline):
                            "dispatch_customers": scalar(metrics.get("dispatched_customers"))})
         return {"cities": cities}
 
-    queries = []
-    for total, channel_count in plans:
-        queries.extend([({**total, "dimensions": ["dispatch_city"]}, channel_count), (total, channel_count)])
+    queries = [({**total, "dimensions": ["dispatch_city"]}, channel_count) for total, channel_count in plans]
+    if not include_total:
+        return [result if "error" in result else {
+            "rows": [{**result, "total_dispatch_customers": None}],
+        } for result in analytics._plans(queries, deadline, parse)]
+    queries = [query for pair in zip(queries, plans) for query in pair]
     results = analytics._plans(queries, deadline, parse)
     # City rows can succeed when the independent C03 result cannot be confirmed.
     return [cities if "error" in cities else {

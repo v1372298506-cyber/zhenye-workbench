@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api,apiUrl, isAbsoluteUrl,setAccessToken,setDepartmentTeam, uploadToTicket } from './api';
+import {dataLoadEvent,type DataLoadProblem} from './shared/data/data-load-feedback';
 
 describe('在途 GET 隔离',()=>{
   it('不缓存完成结果，也不合并写入请求',async()=>{
@@ -25,6 +26,60 @@ describe('在途 GET 隔离',()=>{
       expect(fetchMock.mock.calls.slice(-2).map(call=>call[1].headers['X-Workbench-Department-Team'])).toEqual(['team-b',undefined]);
     } finally {setAccessToken(undefined);vi.unstubAllGlobals();}
   });
+});
+
+it('only reuses confirmed city coverage for the same authenticated report scope',async()=>{
+  const fetchMock=vi.fn().mockImplementation(async()=>new Response(JSON.stringify({syncStatus:'SUCCESS',cities:[]})));
+  vi.stubGlobal('fetch',fetchMock);
+  vi.stubGlobal('sessionStorage',{setItem:vi.fn(),removeItem:vi.fn()});
+  const report='/metrics/sales-board?section=dispatch-city&brand=YEMEI&startDate=2026-11-01&endDate=2026-11-30';
+  const direction='/metrics/sales-board?endDate=2026-11-30&startDate=2026-11-01&brand=YEMEI&section=dispatch-city';
+  try{
+    setAccessToken('test-city-account-a');
+    await api(report,{dispatchCityView:'reuse'});
+    await api(direction,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await api(direction,{dispatchCityView:'refresh'});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    setDepartmentTeam('test-other-team');
+    fetchMock.mockImplementationOnce(async()=>new Response(JSON.stringify({syncStatus:'PARTIAL',cities:[]})));
+    await api(report,{dispatchCityView:'reuse'});
+    await api(report,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    setAccessToken('test-city-account-b');
+    await api(report,{dispatchCityView:'reuse'});
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  }finally{
+    setAccessToken(undefined);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('alerts for both failed and partial data reads while leaving active filters and other requests alone',async()=>{
+  const updates:DataLoadProblem[]=[];
+  const listener=(event:Event)=>updates.push((event as CustomEvent<DataLoadProblem>).detail);
+  const browser=Object.assign(new EventTarget(),{location:{pathname:'/data-center'}});
+  vi.stubGlobal('window',browser);
+  browser.addEventListener(dataLoadEvent,listener);
+  const partial={syncStatus:'SUCCESS',week:{firstDispatchCustomers:null}};
+  const fetchMock=vi.fn()
+    .mockRejectedValueOnce(new Error('network error'))
+    .mockResolvedValueOnce(new Response(JSON.stringify(partial)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({syncStatus:'SUCCESS',projects:[]})))
+    .mockRejectedValueOnce(new DOMException('aborted','AbortError'))
+    .mockRejectedValueOnce(new Error('save failed'));
+  vi.stubGlobal('fetch',fetchMock);
+  try{
+    await expect(api('/metrics/sales-board?section=dispatch-city')).rejects.toThrow('network error');
+    expect(await api('/metrics/weekly-report?section=week')).toEqual(partial);
+    await api('/metrics/sales-board?section=dispatch-top');
+    await expect(api('/metrics/weekly-report')).rejects.toThrow('aborted');
+    await expect(api('/tasks',{method:'POST'})).rejects.toThrow('save failed');
+    expect(updates.map(({label,partial})=>[label,partial])).toEqual([['派单地区',false],['周报／月报',true]]);
+  }finally{
+    browser.removeEventListener(dataLoadEvent,listener);
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('对象存储上传地址', () => {

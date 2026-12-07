@@ -1,6 +1,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {CrmGatewayClient} from './crm-gateway';
+import {readWeeklyReportProjects} from './data-center/weekly-query';
 
 beforeEach(()=>{vi.stubEnv('CRM_GATEWAY_READ_MODE','direct');vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://gateway.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture');});
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
@@ -23,10 +24,22 @@ it('does not retry source failure or turn a warning into zero projects',async()=
   const fetch=vi.fn().mockResolvedValue({ok:false,status:503,json:async()=>({detail:'OPEN_PLATFORM_QUERY_STATS_SOURCE_CONFLICT'})});vi.stubGlobal('fetch',fetch);
   await expect(new CrmGatewayClient().dispatchDistribution(scope)).rejects.toThrow('冲突');expect(fetch).toHaveBeenCalledTimes(1);
 });
-it('wires direction to count-only reads and project outcomes to explicit opt-in',()=>{
-  const code=readFileSync('src/main.ts','utf8');
-  const direction=code.split("@Get('metrics/acquisition-direction')")[1].split("@Get('metrics/effectiveness')")[0];
-  expect(direction).not.toContain('this.crm.deepDive');expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(2);
-  const projects=code.split("@Get('metrics/weekly-report/projects')")[1].split("@Get('admin/brand-goals')")[0];
-  expect(projects).toContain("includeOutcomes!=='true'");expect(projects).toContain('dealCustomers:null');expect(projects).toContain('outcomesPending:true');
+it('wires acquisition direction to the count-only route',()=>{
+  const code=readFileSync('src/data-center/data-center.controller.ts','utf8');
+  const direction=code.split("@Get('metrics/acquisition-direction')")[1].split(/\n  private /)[0];
+  expect(direction).not.toContain('this.crm.deepDive');
+  expect(direction.match(/this\.crm\.dispatchDistribution/g)).toHaveLength(1);
+});
+it('does not read project outcomes for a report preview',async()=>{
+  const dispatchDistribution=vi.fn().mockResolvedValue(value),dispatchProjects=vi.fn();
+  const {brand,crmEmployeeIds,bindingRequired}=scope;
+  const startDate='2026-10-13',endDate='2026-10-19';
+  const result=await readWeeklyReportProjects({
+    brand,scope:{brand,crmEmployeeIds,bindingRequired},startDate,endDate,unboundOperatorCount:0,includeOutcomes:'false',
+  },{dispatchDistribution,dispatchProjects});
+  expect(dispatchDistribution).toHaveBeenCalledExactlyOnceWith({startDate,endDate,brand,crmEmployeeIds,bindingRequired});
+  expect(dispatchProjects).not.toHaveBeenCalled();
+  expect(result).toMatchObject({outcomesPending:true,dealOrders:null,averageOrderValue:null,projects:expect.arrayContaining([
+    expect.objectContaining({dealCustomers:null,dealOrders:null,gmv:null,cycleDays:null,cycleSamples:null}),
+  ])});
 });

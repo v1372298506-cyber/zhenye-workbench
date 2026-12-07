@@ -369,6 +369,22 @@ class AnalyticsContractTest(unittest.TestCase):
         self.assertIn('error', result[1])
         self.assertFalse(any('/deals/search' in path for _, path, _ in provider.calls))
 
+    def test_large_comparison_keeps_independent_results_in_order_and_limits_each_batch(self):
+        from types import SimpleNamespace
+        from threading import get_ident
+        owner = get_ident()
+        calls = []
+        def facts(requests, _deadline):
+            self.assertEqual(get_ident(), owner)
+            calls.append(requests)
+            return [{'tag': value} for value in requests]
+        reader = SimpleNamespace(analytics=SimpleNamespace(facts=facts, employee_groups=False))
+        plans = list(range(14))
+        values, groups = SearchQueries._analytics_scope_facts(reader,'comparison',[],[],plans,None,None)
+        self.assertEqual(groups, 0)
+        self.assertEqual([item['tag'] for item in values], plans)
+        self.assertEqual(list(map(len, calls)), [8, 6])
+
     def test_internal_distribution_route_authorizes_before_read(self):
         body = app.DeepDiveQuery(date_from="2026-10-01", date_to="2026-10-13", brand="YEMEI", crm_employee_ids=["2"])
         reader = self.reader()

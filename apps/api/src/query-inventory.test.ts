@@ -1,9 +1,20 @@
-import {readFileSync} from 'node:fs';
+import 'reflect-metadata';
+import { RequestMethod } from '@nestjs/common';
+import { METHOD_METADATA, MODULE_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { AppModule } from './app.module';
 import {describe,expect,it} from 'vitest';
 import {GET_QUERY_ROUTES,queryRoute} from './query-inventory';
 describe('query performance inventory',()=>{
   it('covers every registered GET query so additions require a conscious performance entry',()=>{
-    const routes=[...readFileSync('src/main.ts','utf8').matchAll(/@Get\('([^']+)'\)/g)].map(match=>match[1]);
+    const controllers: Array<{ prototype: Record<string, unknown> }> =
+      Reflect.getMetadata(MODULE_METADATA.CONTROLLERS, AppModule);
+    const routes = controllers
+      .filter(controller => Reflect.getMetadata(PATH_METADATA, controller) === 'api')
+      .flatMap(({ prototype }) => Object.getOwnPropertyNames(prototype)
+        .map(name => prototype[name])
+        .filter((handler): handler is Function =>
+          typeof handler === 'function' && Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET)
+        .map(handler => Reflect.getMetadata(PATH_METADATA, handler) as string));
     expect([...GET_QUERY_ROUTES].sort()).toEqual(routes.sort());
     expect(new Set(GET_QUERY_ROUTES).size).toBe(GET_QUERY_ROUTES.length);
   });

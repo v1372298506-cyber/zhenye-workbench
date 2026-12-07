@@ -6,7 +6,8 @@ from contextlib import ExitStack
 from open_platform import OpenPlatformError
 from query_scheduler import query_priority,query_request_id
 from scope_pipeline import prefetch_scope_dictionaries
-from search_query import SearchQueries,SearchSource
+from search_query import SearchQueries
+from search_source import SearchSource
 from test_native_employee_query import NativeProvider
 
 

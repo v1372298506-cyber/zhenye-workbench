@@ -15,6 +15,13 @@ export const categoryLabels: Record<LibraryCategory, string> = {
   CONSULTATION_FEEDBACK: '咨询反馈总结分享',
 };
 
+export const libraryModules = [
+  { id:'acquisition',label:'获客',categories:['PRIVATE_MESSAGE','CONTENT_SHARING'] },
+  { id:'dispatch-quality',label:'派单与质量',categories:['DAILY_LEAD_TOP'] },
+  { id:'conversion',label:'转化',categories:['CONSULTATION_FEEDBACK'] },
+] as const satisfies ReadonlyArray<{id:string;label:string;categories:readonly LibraryCategory[]}>;
+export type LibraryModuleId = typeof libraryModules[number]['id'];
+
 export const formLabels: Record<LibraryForm, string> = { TEXT: '纯文字', IMAGE_TEXT: '图文', VIDEO: '视频' };
 
 /** 只有总超管能看到品牌实名；其余账号只知道「本品牌 / 共享资料」。 */

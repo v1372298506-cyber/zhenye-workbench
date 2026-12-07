@@ -80,8 +80,9 @@ export function requestTimingMiddleware(req:Request, res:Response, next:NextFunc
 
   const section=String(req.query?.section ?? 'performance');
   const variant=query.route==='/metrics/sales-board'&&['summary','current','previous','members'].includes(section)?section
-    :query.route==='/metrics/member-comparison'&&['performance','history','projects','deal-breakdown'].includes(section)?section
-    :query.route==='/metrics/member-progress'?(req.query.includeRate==='false'?'core':'full'):undefined;
+    :query.route==='/metrics/member-comparison'&&['performance','history','projects','cities','cycle','deal-breakdown'].includes(section)?section
+    :query.route==='/metrics/yesterday-lead-completion'?(['yesterday','history'].includes(section)?section:'full')
+    :query.route==='/metrics/member-progress'?(section==='rate'?'rate':req.query.includeRate==='false'?'core':'full'):undefined;
   const requestId = requestIdFrom(req.headers['x-request-id']);
   const startedAt = performance.now();
   const context:RequestTimingContext = { requestId, crm:new Map(),stages:new Map() };

@@ -1,0 +1,34 @@
+import type { CrmGatewayClient, GatewayScope } from '../crm-gateway';
+import type { StoredMember, StoredTeam } from '../store';
+
+export async function readDataCenterSummary({
+  scope, brand, startDate, endDate, teamId, userId, teams, members, selected, summaryOnly, rowsOnly,
+}: {
+  scope: GatewayScope; brand: NonNullable<GatewayScope['brand']>; startDate: string; endDate: string;
+  teamId?: string | null; userId?: string; teams: StoredTeam[]; members: StoredMember[];
+  selected: StoredMember[]; summaryOnly?: string; rowsOnly?: string;
+}, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>) {
+  const loadRows=async()=>{
+    const byMember=!!(teamId||userId);
+    const groups=byMember
+      ? (userId?selected:members).map(member=>({id:member.id,name:member.name,members:[member]}))
+      : teams.map(team=>({id:team.id,name:team.name,members:members.filter(member=>member.teamId===team.id)}));
+    const results=await crm.summaries(groups.map(group=>({
+      startDate,endDate,brand,crmEmployeeIds:[...new Set(group.members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))],
+      bindingRequired:true,
+    })),4);
+    return groups.map((group,index)=>{
+      const item=results[index];
+      return {id:group.id,name:group.name,kind:byMember?'MEMBER':'TEAM',memberCount:group.members.length,
+        syncStatus:item.syncStatus,warning:item.warning,syncedAt:item.syncedAt,...item.values};
+    });
+  };
+  if(rowsOnly==='true'){
+    const rows=await loadRows();
+    return {rows};
+  }
+  const summary=await crm.summary(scope,8);
+  if(summaryOnly==='true')return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows:[]};
+  const rows=await loadRows();
+  return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};
+}

@@ -12,6 +12,37 @@
 .library-hero-actions .ant-typography{margin:0;text-align:right}
 
 .library-toolbar .ant-card-body{padding:18px 20px}
+.library-module-nav {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.library-module-nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 13px 8px;
+  border: 1px solid #eae5f5;
+  border-radius: 13px;
+  background: #fff;
+  color: #4b4370;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.library-module-nav button .anticon { color: #6955c4; }
+.library-module-nav button[aria-pressed="true"] {
+  border-color: #a99bf0;
+  background: #f0ebff;
+  color: #49339d;
+}
+.library-module-nav button:hover { border-color: #a99bf0; }
+.library-module-nav button:focus-visible { outline: 2px solid #6d5dfc; outline-offset: 2px; }
+@media (max-width: 480px) {
+  .library-module-nav { gap: 6px; }
+  .library-module-nav button { flex-direction: column; gap: 4px; font-size: 13px; }
+}
 .library-collections{display:grid;gap:14px;padding:2px 0 0}
 .library-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
 .library-section-heading h4{margin:4px 0!important;font-size:21px!important}

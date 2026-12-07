@@ -1,6 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {Button} from 'antd';
-import {ReloadOutlined} from '@ant-design/icons';
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import dayjs from 'dayjs';
 import {api} from '../../api';
 
@@ -34,6 +33,6 @@ export function WeeklyHistoricalDispatchValue({month,brand,teamId,userId,active}
   const hint=userId?'从该成员入职日至截止日，成交金额 ÷ 实际派单去重人数。':'沿用团队目标：先计算各成员从入职日起的历史派单客户价值，再取可计算成员的平均值。';
   return <div ref={root} className="weekly-metric weekly-history-value dispatch-emphasis" title={`${hint}${current?`统计起点 ${current.startDate}，截止 ${current.endDate}。`:''}${warning??''}`}>
     <span>历史派单客户价值</span><b className={known&&!warning?'dispatch-value':known?'weekly-history-partial':undefined} aria-live="polite">{known?current!.dispatchCustomerValue!.toLocaleString('zh-CN',{maximumFractionDigits:2}):error||current?'—':'读取中'}<small>{known?'元/人':''}</small></b>
-    <small className="weekly-history-caption"><span>{warning?(known?'部分数据待确认':current?.syncStatus==='SUCCESS'?'暂无历史价值':'待确认'):`截至 ${dayjs(cutoff).format('YYYY/MM/DD')}`}</span><Button type="text" size="small" icon={<ReloadOutlined/>} loading={busy} disabled={!active} aria-label="刷新历史派单客户价值" onClick={()=>{setError('');setRevision(value=>value+1);}}/></small>
+    <small className="weekly-history-caption"><span>{warning?(known?'部分数据待确认':current?.syncStatus==='SUCCESS'?'暂无历史价值':'待确认'):`截至 ${dayjs(cutoff).format('YYYY/MM/DD')}`}</span><RefreshDataButton size="small" loading={busy} disabled={!active} aria-label="刷新历史派单客户价值" onClick={()=>{setError('');setRevision(value=>value+1);}}>刷新</RefreshDataButton></small>
   </div>;
 }

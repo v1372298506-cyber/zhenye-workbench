@@ -29,6 +29,25 @@ it('shows current metrics while the previous period is still loading, then adds 
   await render();await click('查看上期对比');expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('上期读取中');expect(container.textContent).not.toContain('上期无派单样本');
   slow.resolve({previous:{...overview,gmv:8000}});await flush();expect(container.textContent).toContain('8,000');expect(container.textContent).toContain('+25.0%');
 });
+it.each([
+  ['派单项目','.sales-kpi'],
+  ['派单项目','[data-column="派单人数 / 占比"]'],
+  ['派单项目','[data-column="成交人数 / 成交率"]'],
+  ['成交项目','[data-column="成交订单 / 人数"]'],
+  ['成交项目','[data-column="成交金额"]'],
+])('opens the comparison from %s at %s',async(tab,selector)=>{
+  vi.mocked(api).mockImplementation(path=>Promise.resolve(path.includes('section=previous')?{previous:overview}:current) as any);
+  await render();
+  if(tab==='成交项目')await click(tab);
+  expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('section=previous'))).toBe(false);
+  const prompt=container.querySelector<HTMLButtonElement>(`${selector} button.sales-previous-link`);
+  expect(prompt?.textContent).toBe('点击查看上期对比');
+  await act(async()=>prompt!.click());
+  await flush();
+  expect(vi.mocked(api).mock.calls.filter(([path])=>path.includes('section=previous'))).toHaveLength(1);
+  expect(container.textContent).toContain('较上期');
+});
+
 it('keeps current metrics and offers an independent retry when previous period fails',async()=>{
   vi.mocked(api).mockImplementation(path=>path.includes('section=previous')?Promise.reject(new Error('unavailable')):Promise.resolve(current) as any);
   await render();await click('查看上期对比');expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('上期对比暂时无法读取');expect(container.textContent).toContain('重试上期');
@@ -38,7 +57,7 @@ it('shows verified aggregate totals while current project details are still pend
   const quick={startDate:current.startDate,endDate:current.endDate,summary:{gmv:10000,deal_orders:2,deal_customers:2,average_order_value:5000},syncStatus:'SUCCESS',syncedAt:current.syncedAt,updatedAt:current.updatedAt};
   vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?Promise.resolve(quick) as any:path.includes('section=previous')?priorSlow.promise:currentSlow.promise);
   await render();expect(container.textContent).toContain('10,000');expect(container.textContent).toContain('成交汇总已加载');expect(container.textContent).not.toContain('项目甲');
-  await click('查看上期对比');currentSlow.resolve(current);await flush();expect(container.textContent).toContain('项目甲');expect(container.textContent).toContain('上期读取中');
+  await click('点击查看上期对比');currentSlow.resolve(current);await flush();expect(container.textContent).toContain('项目甲');expect(container.textContent).toContain('上期读取中');
   priorSlow.resolve({previous:overview});await flush();expect(container.textContent).not.toContain('上期读取中');
 });
 
@@ -76,7 +95,27 @@ it('reuses displayed results when switching tabs and rereads after explicit refr
   await click('刷新');expect(api).toHaveBeenCalledTimes(5);
 });
 it('retries an unavailable summary independently without reloading successful contributions',async()=>{
-  let fail=true;vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?(fail?Promise.reject(Error('unavailable')):Promise.resolve(quick)) as any:Promise.resolve(path.includes('section=members')?{members:[member]}:current) as any);
+  let fail=true;
+  vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?(fail?Promise.reject(Error('unavailable')):Promise.resolve(quick)) as any
+    :path.includes('section=members')?Promise.resolve({members:[member]}) as any:Promise.reject(Error('detail unavailable')));
   await render();await click('成员贡献');expect(container.textContent).toContain('贡献占比待确认');vi.mocked(api).mockClear();fail=false;
   await click('重试成交汇总');expect(api).toHaveBeenCalledTimes(1);expect(vi.mocked(api).mock.calls[0][0]).toContain('section=summary');expect(container.textContent).toContain('30.0%');
+});
+
+
+it('reuses confirmed details for the team contribution denominator when the quick request fails',async()=>{
+  vi.mocked(api).mockImplementation(path=>path.includes('section=summary')?Promise.reject(Error('unavailable'))
+    :Promise.resolve(path.includes('section=members')?{members:[member]}:current) as any);
+  await render();await click('成员贡献');
+  expect(container.textContent).toContain('30.0%');
+  expect(container.textContent).not.toContain('重试成交汇总');
+  expect(vi.mocked(api).mock.calls.filter(([path])=>path.includes('section=summary'))).toHaveLength(1);
+});
+
+it('uses the data center summary without a duplicate sales summary request',async()=>{
+  vi.mocked(api).mockImplementation(()=>Promise.resolve(current) as any);
+  await act(async()=>root.render(<SalesBoard teamId="team-a" month="2026-10"
+    scopeRange={[current.startDate,current.endDate]} sharedSummary={{...quick,syncStatus:'SUCCESS'}}/>));
+  await flush();
+  expect(vi.mocked(api).mock.calls.map(([path])=>new URLSearchParams(path.split('?')[1]).get('section'))).toEqual(['current']);
 });

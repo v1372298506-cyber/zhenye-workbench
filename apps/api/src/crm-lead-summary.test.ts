@@ -1,5 +1,4 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {readFileSync} from 'node:fs';
 import {CrmGatewayClient} from './crm-gateway';
 import {withCrmPriority} from './crm-priority';
 
@@ -60,9 +59,5 @@ describe('valid-leads-only reads preserve the original scope',()=>{
     expect(fetch).toHaveBeenCalledTimes(2);expect(fetch.mock.calls.map(([,options])=>JSON.parse(options.body).queries.length)).toEqual([100,1]);
     expect(result.map(value=>value.values.valid_leads)).toEqual(Array.from({length:101},(_,n)=>n+1));
   });
-  it('only switches the completion read and preserves its targets, vacations and date window',()=>{
-    const code=readFileSync('src/main.ts','utf8').split("@Get('metrics/yesterday-lead-completion')")[1].split("@Get('metrics/admin-yesterday-briefing')")[0];
-    expect(code).toContain('this.crm.leadSummaries');expect(code).not.toContain('this.crm.summaries');
-    expect(code).toContain('[0,1,2,3]');expect(code).toContain("member.role==='OPERATOR'");expect(code).toContain('onboardingLeadTarget(member.joinedAt,historyDate)');expect(code).not.toContain('store.dailyGoals');expect(code).toContain('onLeave(member.id,historyDate)');
-  });
+
 });

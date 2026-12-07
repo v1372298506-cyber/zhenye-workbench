@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {afterEach,describe,expect,it,vi} from 'vitest';
+import {readWeeklyReport} from './data-center/weekly-query';
 import {needsBrandCrm,readSummaryPlan,readWeeklySections,resolvedManagerRules} from './crm-read-plan';
 
 afterEach(()=>vi.unstubAllEnvs());
@@ -34,12 +35,30 @@ describe('scoped CRM read plans',()=>{
     expect(needsBrandCrm(resolvedManagerRules([{...brand,scopeId:'ZHENYAN'}],'team-a','YEMEI'))).toBe(false);
     expect(needsBrandCrm([{...brand,dimension:'ACCOUNT_COUNT'}])).toBe(false);
   });
-  it('wires all three previously duplicated range reads through the planner',()=>{
-    const source=readFileSync('src/main.ts','utf8');
-    for(const [first,next] of [['brand-summary','sales-board'],['weekly-report','weekly-report/projects'],['today','team-ranking']]){
-      const route=source.split(`@Get('metrics/${first}')`)[1].split(`@Get('metrics/${next}')`)[0];
-      expect(route).toContain(first==='weekly-report'?'readWeeklySections(this.crm':'readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
+  it('wires brand and today range reads through the planner',()=>{
+    const source=readFileSync('src/home/home.controller.ts','utf8');
+    for(const first of ['brand-summary','today']){
+      const route=source.split(`@Get('metrics/${first}')`)[1].split(/\n  @(?:Get|Post|Patch)\(/)[0];
+      expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('Promise.all([this.crm.summary');
     }
+  });
+  it('passes the authorized week and month through one CRM batch for a combined report',async()=>{
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');
+    const scope={brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true};
+    const startDate='2026-10-12',endDate='2026-10-18';
+    const summary=vi.fn(),summaries=vi.fn().mockResolvedValue([
+      {syncStatus:'SUCCESS',values:{gmv:7}},
+      {syncStatus:'SUCCESS',values:{gmv:18}},
+    ]);
+    const result=await readWeeklyReport({
+      brand:scope.brand,scope,startDate,endDate,teamIds:new Set(),section:'all',operators:[],departmentTargets:false,
+    },{goals:[],brandGoals:[],dailyReports:[]},{summary,summaries});
+    expect(summaries).toHaveBeenCalledExactlyOnceWith([
+      {startDate,endDate,...scope},
+      {startDate:'2026-10-01',endDate,...scope},
+    ],8,undefined);
+    expect(summary).not.toHaveBeenCalled();
+    expect(result).toMatchObject({week:{gmv:7},monthData:{gmv:18}});
   });
   it('week-only reads return independently and never start the monthly request',async()=>{
     const week={startDate:'2026-10-12',endDate:'2026-10-18',brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true};
@@ -59,12 +78,12 @@ describe('scoped CRM read plans',()=>{
     expect(summaries).toHaveBeenCalledTimes(1);expect(summary).not.toHaveBeenCalled();
   });
   it('plans cross-team comparisons and intervention reads once while preserving independent scope results',()=>{
-    const source=readFileSync('src/main.ts','utf8');
     for(const name of ['team-overview','intervention-effects']){
+      const source=readFileSync(name==='team-overview'?'src/home/home.controller.ts':'src/management/manager.controller.ts','utf8');
       const route=source.split(`@Get('metrics/${name}')`)[1].split(/\n  @(?:Get|Post|Patch)\(/)[0];
       expect(route).toContain('readSummaryPlan(this.crm');expect(route).not.toContain('await this.crm.summary(');
     }
-    const effect=source.split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
+    const effect=readFileSync('src/management/effectiveness.controller.ts','utf8').split("@Get('metrics/effectiveness')")[1].split("@Post('internal/effectiveness-snapshot')")[0];
     expect(effect.match(/this\.crm\.facts\('performance'/g)).toHaveLength(1);
     expect(effect.indexOf("this.crm.facts('performance'")).toBeLessThan(effect.indexOf('mapWithCrmConcurrency(readyTeams'));
   });

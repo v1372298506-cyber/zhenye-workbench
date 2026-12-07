@@ -98,8 +98,8 @@ def read_counts(row, metrics):
 
 
 class StatisticsQueries:
-    def __init__(self, request, slots):
-        self.request, self.slots = request, slots
+    def __init__(self, request, slots, coalesce=None):
+        self.request, self.slots, self.coalesce = request, slots, coalesce
 
     @contextmanager
     def _admitted(self, deadline):
@@ -132,10 +132,18 @@ class StatisticsQueries:
     def _request(self, path, payload, deadline):
         if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_BODY_BYTES:
             raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
-        with self._admitted(deadline):
-            if time.monotonic() >= deadline:
-                raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
-            return self.request("POST", PREFIX + path, payload, deadline=deadline)
+        def read():
+            with self._admitted(deadline):
+                if time.monotonic() >= deadline:
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_SEARCH_QUERY_BUDGET")
+                return self.request("POST", PREFIX + path, payload, deadline=deadline)
+
+        if self.coalesce is None:
+            return read()
+        # Queue once per identical wire query. Distinct consumers still
+        # validate their own scope and may detach without cancelling others.
+        key = json.dumps(["statistics", query_priority.get(), path, payload], sort_keys=True)
+        return self.coalesce(key, read, wait_timeout=max(0, deadline - time.monotonic()))
 
     def counts(self, queries, deadline):
         """Split safely at provider's 20-item cap; never sum distinct counts.

@@ -1,10 +1,13 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect,useMemo,useState} from 'react';
 import {Alert,Button,Modal,Select} from 'antd';
 import dayjs from 'dayjs';
 import {api} from '../../api';
-import {comparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
-import {comparisonPageSize as pageSize,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
+import {comparisonColumns,teamComparisonColumns,compareMemberRows,displayComparisonValue,type ComparisonData,type ComparisonRow,type DispatchProjectRank} from './member-comparison';
+import {comparisonPageSize as pageSize,createComparisonDetailQueue,useComparisonCache,useComparisonDetails} from './useComparisonDetails';
 import {DispatchCityTable,dispatchCityTopFiveTitle,displayCityShare,topDispatchCities,type DispatchCityReport} from './WeeklyDispatchCities';
+import {periodDispatchCustomerValue} from './weekly-metrics';
+import {dealCycleHint,dealCycleStatus,validDealCycle,type DealCycle} from './deal-cycle';
 import './member-comparison.css';
 
 type History = {
@@ -48,8 +51,11 @@ type DealBreakdown = {
   sameMonthFiledGmv: number | null;
   otherMonthFiledGmv: number | null;
 };
+type TeamCycle = DealCycle & {teamId:string};
 
-const isDealBreakdownKey = (key:string): key is 'sameMonthFiledGmv' | 'otherMonthFiledGmv' => key === 'sameMonthFiledGmv' || key === 'otherMonthFiledGmv';
+type DealBreakdownKey = 'sameMonthFiledGmv' | 'otherMonthFiledGmv' | 'periodDispatchValue';
+const isDealBreakdownKey = (key:string): key is DealBreakdownKey =>
+  key === 'sameMonthFiledGmv' || key === 'otherMonthFiledGmv' || key === 'periodDispatchValue';
 const validAmount = (value:unknown) => {
   if (typeof value !== 'number' || value < 0) return false;
   const cents = Math.round(value * 100);
@@ -61,6 +67,12 @@ const agreesWithTotal = (row:ComparisonRow, value?:DealBreakdown) => {
   if (!value || value.sameMonthFiledGmv === null || value.otherMonthFiledGmv === null || typeof row.gmv !== 'number') return true;
   return Math.round(row.gmv * 100) === Math.round(value.sameMonthFiledGmv * 100) + Math.round(value.otherMonthFiledGmv * 100);
 };
+const dealMetricValue = (row:ComparisonRow, value:DealBreakdown|undefined, key:DealBreakdownKey):number|null => {
+  if (!value || !agreesWithTotal(row,value)) return null;
+  return key === 'periodDispatchValue'
+    ? periodDispatchCustomerValue(value.sameMonthFiledGmv,row.actualDispatchCustomers)
+    : value[key];
+};
 const rowIds = (rows:ComparisonRow[]) => rows.map(row => row.id).sort().join(',');
 const emptyRows: ComparisonData['rows'] = [];
 const emptyTeams: ComparisonData['teams'] = [];
@@ -71,10 +83,11 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const [mode,setMode] = useState<'member' | 'team'>('member');
   const groupBy = canCompareTeams ? mode : 'member';
   const byTeam = groupBy === 'team';
+  const columns = byTeam ? teamComparisonColumns : comparisonColumns;
   const entityName = byTeam ? '团队' : '成员';
   const baseQuery = new URLSearchParams({brand,startDate,endDate}).toString();
   const scope = byTeam ? `${baseQuery}&groupBy=team` : baseQuery;
-  const [loaded,setLoaded] = useState<{scope:string; data:ComparisonData}>();
+  const [loaded,setLoaded] = useState<{scope:string; revision:number; data:ComparisonData}>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [revision,setRevision] = useState(0);
@@ -86,6 +99,9 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const [sort,setSort] = useState({key:'firstDispatchCustomers',descending:true});
   const [cityDetails,setCityDetails] = useState<{scope:string; memberId:string}>();
   const current = loaded?.scope === scope ? loaded.data : undefined;
+  const settled = loaded?.scope === scope && loaded.revision === revision;
+  const detailRevision = loaded?.scope === scope ? loaded.revision : revision;
+  const enqueue = useMemo(createComparisonDetailQueue,[]);
   const rows = current?.rows ?? emptyRows;
   const teams = current?.teams ?? emptyTeams;
 
@@ -99,7 +115,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
 
   useEffect(() => {
     if (!active) return;
-    if (current) {
+    if (settled) {
       setBusy(false);
       return;
     }
@@ -113,9 +129,13 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
         if (!Array.isArray(data.rows) || !Array.isArray(data.teams) || new Set(data.rows.map(row => row.id)).size !== data.rows.length) {
           throw Error('invalid comparison response');
         }
-        setLoaded({scope,data});
+        if (current && data.rows.length && data.rows.every(row => row.syncStatus === 'STALE')) {
+          setError('本次刷新暂未取得经营数据，表格仍显示上次读取的结果。');
+          return;
+        }
+        setLoaded({scope,revision,data});
       } catch {
-        if (!controller.signal.aborted) setError(`${entityName}数据暂时无法读取，请重试。`);
+        if (!controller.signal.aborted) setError(current ? '本次刷新失败，表格仍显示上次读取的结果。' : `${entityName}数据暂时无法读取，请重试。`);
       } finally {
         if (!controller.signal.aborted) setBusy(false);
       }
@@ -124,7 +144,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active,scope,revision,current,entityName]);
+  }, [active,scope,revision,current,settled,entityName]);
 
   const teamById = useMemo(() => new Map(teams.map(item => [item.id,item])), [teams]);
   const departments = [...new Map(teams.map(item => [item.departmentId ?? 'unassigned',item.departmentName])).entries()];
@@ -141,36 +161,43 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const sortHistory = sort.key === 'historyValue';
   const breakdownSortKey = isDealBreakdownKey(sort.key) ? sort.key : undefined;
   const sortBreakdown = !!breakdownSortKey;
-  const sortByDetail = sortHistory || sortBreakdown;
+  const sortCycle = byTeam && sort.key === 'dealCycleDays';
+  const sortByDetail = sortHistory || sortBreakdown || sortCycle;
   const preliminary = useMemo(() => compareMemberRows(filtered,sortByDetail ? 'firstDispatchCustomers' : sort.key,sortByDetail || sort.descending), [filtered,sort,sortByDetail]);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page,pages);
   const offset = (currentPage - 1) * pageSize;
-  const defaultPageIds = rowIds(preliminary.slice(offset,offset + pageSize));
   const allIds = sortByDetail ? rowIds(filtered) : '';
   const historyCache=useComparisonCache<History>();
   const breakdownCache=useComparisonCache<DealBreakdown>();
-  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,revision,groupBy,validHistory,historyCache);
-  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,revision,groupBy,validDealBreakdown,breakdownCache);
-  const sortDetails = sortHistory ? allHistory : allBreakdown;
+  const cycleCache=useComparisonCache<TeamCycle>();
+  const allHistory = useComparisonDetails('history',scope,sortHistory ? allIds : '',active,detailRevision,groupBy,validHistory,enqueue,historyCache);
+  const allBreakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? allIds : '',active,detailRevision,groupBy,validDealBreakdown,enqueue,breakdownCache);
+  const allCycles = useComparisonDetails('cycle',scope,sortCycle ? allIds : '',active,detailRevision,groupBy,validDealCycle,enqueue,cycleCache);
+  const sortDetails = sortHistory ? allHistory : sortCycle ? allCycles : allBreakdown;
   const detailsReady = !sortByDetail || filtered.every(row => Object.hasOwn(sortDetails.values ?? {},row.id));
   const sorted = sortByDetail && detailsReady ? compareMemberRows(filtered.map(row => {
     const breakdown = allBreakdown.values?.[row.id];
-    const value = breakdownSortKey ? (agreesWithTotal(row,breakdown) ? breakdown?.[breakdownSortKey] : null)
-      : allHistory.values?.[row.id]?.dispatchCustomerValue;
+    const value = breakdownSortKey ? dealMetricValue(row,breakdown,breakdownSortKey)
+      : sortCycle ? allCycles.values?.[row.id]?.days : allHistory.values?.[row.id]?.dispatchCustomerValue;
     return {...row,[sort.key]:value};
   }),sort.key,sort.descending) : preliminary;
   const visible = sorted.slice(offset,offset + pageSize);
-  const ids = detailsReady ? rowIds(visible) : defaultPageIds;
-  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,revision,groupBy,validHistory,historyCache);
-  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,revision,groupBy,validDealBreakdown,breakdownCache);
-  const projects = useComparisonDetails('projects',scope,ids,active,revision,groupBy,validProjects);
-  const cities = useComparisonDetails('cities',scope,ids,active,revision,groupBy,validCities);
-  const incompleteRows = filtered.filter(row => row.syncStatus === 'STALE' && row.warning).length;
+  // Existing detail values stay visible while sorting. New detail requests
+  // wait for the final page so they never read a provisional set of rows.
+  const ids = detailsReady ? rowIds(visible) : '';
+  const cities = useComparisonDetails('cities',scope,ids,active,detailRevision,groupBy,validCities,enqueue);
+  const projects = useComparisonDetails('projects',scope,ids,active,detailRevision,groupBy,validProjects,enqueue);
+  const breakdown = useComparisonDetails('deal-breakdown',scope,sortBreakdown ? '' : ids,active,detailRevision,groupBy,validDealBreakdown,enqueue,breakdownCache);
+  const history = useComparisonDetails('history',scope,sortHistory ? '' : ids,active,detailRevision,groupBy,validHistory,enqueue,historyCache);
+  const pageCycles = useComparisonDetails('cycle',scope,byTeam&&!sortCycle ? ids : '',active,detailRevision,groupBy,validDealCycle,enqueue,cycleCache);
+  const incompleteRows = filtered.filter(row => row.warning).length;
   const historyRead = sortHistory ? allHistory : history;
   const breakdownRead = sortBreakdown ? allBreakdown : breakdown;
+  const cycleRead = sortCycle ? allCycles : pageCycles;
   const historyValues = historyRead.values;
   const breakdownValues = breakdownRead.values;
+  const incompleteCycles = (sortCycle?filtered:visible).filter(row=>cycleRead.values?.[row.id]?.syncStatus==='UNAVAILABLE').map(row=>row.id);
   const incompleteAmounts = visible.filter(row => breakdownValues?.[row.id]?.sameMonthFiledGmv === null).map(row => row.id);
   const retryableProjects = visible.filter(row =>
     projects.values?.[row.id]?.status === 'UNAVAILABLE'
@@ -187,6 +214,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
   const changeMode = (next:typeof groupBy) => {
     if (next === groupBy) return;
     setMode(next);
+    if(next==='member'&&sortCycle)setSort({key:'firstDispatchCustomers',descending:true});
     setSearch('');
     setError('');
     setPage(1);
@@ -196,7 +224,6 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     setPage(1);
   };
   const refresh = () => {
-    setLoaded(undefined);
     setRevision(value => value + 1);
   };
   const cutoff = dayjs(`${endDate.slice(0,7)}-01`).subtract(1,'day').format('YYYY/MM/DD');
@@ -210,7 +237,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
           <button type="button" aria-pressed={byTeam} onClick={() => changeMode('team')}>按团队</button>
         </div>}
       </div>
-      <Button loading={busy} onClick={refresh}>刷新对比</Button>
+      <RefreshDataButton loading={busy} onClick={refresh}>刷新对比</RefreshDataButton>
     </div>
     <div className="comparison-toolbar">
       <div className="comparison-filters">
@@ -246,13 +273,13 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
       </div>
       <div className="comparison-sort-controls">
         <select aria-label="排序指标" value={sort.key} onChange={event => changeSort(event.target.value)}>
-          {comparisonColumns.map(column =>
+          {columns.map(column =>
             <option key={column.key} value={column.key}>{column.label}</option>)}
         </select>
         <Button size="small" aria-label={sort.descending ? '切换到升序' : '切换到降序'} onClick={() => changeSort(sort.key)}>{sort.descending ? '降序 ↓' : '升序 ↑'}</Button>
       </div>
     </div>
-    <div className="comparison-caption">{startDate} 至 {endDate} · 历史价值截至 {cutoff} · 建档成交金额按建档与成交是否同一自然月拆分 · 「—」表示暂无数据{byTeam && ' · 历史价值按可计算成员取平均'}</div>
+    <div className="comparison-caption">{startDate} 至 {endDate} · 当月派单价值＝当月建档成交金额 ÷ 实际派单去重人数 · 历史价值截至 {cutoff} · 「—」表示暂无数据{byTeam && ' · 历史价值按可计算成员取平均'}</div>
     {error && <Alert type="error" message={error} showIcon/>}
     {incompleteRows > 0 && <Alert type="warning" showIcon
       message={`${incompleteRows} ${byTeam ? '个团队' : '位成员'}的经营数据待确认`}
@@ -272,15 +299,18 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     {(cities.error || retryableCities.length > 0) && <Alert type="warning" message="部分派单地区数据待确认" action={
       <Button size="small" onClick={() => cities.retry(retryableCities)}>重试派单地区</Button>
     }/>}
+    {byTeam&&(cycleRead.error||incompleteCycles.length>0)&&<Alert type="warning" message="部分平均成交周期待确认" action={
+      <Button size="small" onClick={()=>cycleRead.retry(incompleteCycles)}>重试成交周期</Button>
+    }/>}
     {busy && !current && <div className="comparison-empty" role="status">正在读取{entityName}数据…</div>}
 
     {visible.length > 0 && <table className="comparison-table" role="table" aria-label={`${entityName}全部经营指标`}>
       <thead role="rowgroup"><tr role="row">
         <th scope="col" role="columnheader" className="comparison-name">{byTeam ? '团队 / 部门' : '成员 / 小组'}</th>
-        {comparisonColumns.map(column => <th key={column.key} scope="col" role="columnheader"
+        {columns.map(column => <th key={column.key} scope="col" role="columnheader"
           className={column.emphasis ? 'comparison-dispatch' : undefined}
           aria-sort={detailsReady && sort.key === column.key ? (sort.descending ? 'descending' : 'ascending') : undefined}
-          title={column.hint}>
+          title={column.key==='dealCycleDays'?dealCycleHint:column.hint}>
           <button type="button" onClick={() => changeSort(column.key)}>{column.label}
               <small>{column.unit}<span aria-hidden="true" className="comparison-sort-icon">
                 {sort.key === column.key ? (sort.descending ? '↓' : '↑') : '↕'}
@@ -309,13 +339,25 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
             {row.coverageNote && <em title={`当前数据覆盖已绑定员工。${row.coverageNote}`}>{row.coverageNote}</em>}
             {row.warning && <em title={row.warning}>待确认</em>}
           </th>
-          {comparisonColumns.map(column => {
+          {columns.map(column => {
+            if(column.key==='dealCycleDays'){
+              const cycle=cycleRead.values?.[row.id];
+              return <td key={column.key} role="cell" title={dealCycleHint}>
+                <span className="comparison-cell-label">{column.label}</span>
+                <strong>{!cycle&&cycleRead.loading?'读取中':displayComparisonValue(cycle?.days)}</strong>
+                {cycle?.days!=null&&<span className="comparison-cell-unit">天</span>}
+                {cycle&&<small className="comparison-cell-warning">{dealCycleStatus(cycle)}</small>}
+              </td>;
+            }
             const historical = column.key === 'historyValue';
             const dealKey = isDealBreakdownKey(column.key) ? column.key : null;
             const value = historical ? historicalValue?.dispatchCustomerValue
-              : dealKey ? (totalChanged ? null : dealBreakdown?.[dealKey]) : row[column.key];
+              : dealKey ? dealMetricValue(row,dealBreakdown,dealKey) : row[column.key];
             const waiting = historical ? !historicalValue && historyRead.loading : !!dealKey && !dealBreakdown && breakdownRead.loading;
-            const hint = historical && historicalValue ? (historicalValue.warning ?? `${historicalValue.startDate} 至 ${historicalValue.endDate}`) : column.hint;
+            const valueHint = dealKey === 'periodDispatchValue' && value != null
+              ? `当月建档成交 ${displayComparisonValue(dealBreakdown?.sameMonthFiledGmv)} 元 ÷ 实际派单 ${displayComparisonValue(row.actualDispatchCustomers)} 人`
+              : column.hint;
+            const hint = historical && historicalValue ? (historicalValue.warning ?? `${historicalValue.startDate} 至 ${historicalValue.endDate}`) : valueHint;
             return <td key={column.key} role="cell" className={column.emphasis ? 'comparison-dispatch' : undefined}
               title={hint ?? (value == null ? row.warning ?? '该项数据待确认' : undefined)}>
               <span className="comparison-cell-label">{column.label}</span>

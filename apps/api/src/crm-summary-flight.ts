@@ -8,7 +8,7 @@ type ReadOptions={signal?:AbortSignal;deadline?:number;groupKey?:string};
 export class InFlightScopeReads<S,T> {
   private pending=new Map<string,Entry<S,T>>();
   private queues=new Map<string,{items:Entry<S,T>[];load:(scopes:S[])=>Promise<T[]>}>();
-  constructor(private joined?:(promise:Promise<T>)=>Promise<T>,private options:{windowMs?:number|(()=>number);maxBatch?:number}={}){}
+  constructor(private joined?:(promise:Promise<T>)=>Promise<T>,private options:{windowMs?:number|(()=>number);maxBatch?:number;orderScopes?:(first:S,second:S)=>number}={}){}
   has(key:string,group=''){return this.pending.has(JSON.stringify([group,key]));}
 
   read(items:Array<{key:string;scope:S}>,readOwned:(scopes:S[])=>Promise<T[]>,options:ReadOptions={}):Promise<T[]> {
@@ -62,6 +62,8 @@ export class InFlightScopeReads<S,T> {
   private launch(entries:Entry<S,T>[],load:(scopes:S[])=>Promise<T[]>){
     for(const entry of entries.filter(item=>!item.consumers.size))entry.reject(new QueryStopped());
     const live=entries.filter(item=>item.consumers.size),size=Math.max(1,Math.min(100,this.options.maxBatch??100));
+    const order=this.options.orderScopes;
+    if(order)live.sort((first,second)=>order(first.scope,second.scope));
     for(let offset=0;offset<live.length;offset+=size){
       const items=live.slice(offset,offset+size),batch:Batch<S,T>={items,controller:new AbortController(),finished:false};
       items.forEach(item=>item.batch=batch);

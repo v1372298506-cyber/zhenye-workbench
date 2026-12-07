@@ -4,12 +4,14 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from app import Metrics, data
-from open_platform import OBJECT_PROPERTIES, OBJECTS, CrmMirror, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
+from app import data
+from metric_aggregation import Metrics
+from legacy_mirror import CrmMirror
+from open_platform import BEIJING, OBJECT_PROPERTIES, OBJECTS, OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now, canonical_query, canonical_request, day_windows, safe_sync_error_code
 from uvicorn.config import LOGGING_CONFIG
 
 
@@ -372,7 +374,8 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(OBJECTS["deal_items"][1], "create_time")
         self.assertEqual(CrmMirror._event_date("deal_items", {"deal_date": "2026-09-28"}), "2026-09-28")
 
-    def test_operating_window_reuse_requires_all_business_objects_to_span_the_period(self):
+    @patch("legacy_mirror.beijing_now", return_value=datetime(2026, 10, 1, tzinfo=BEIJING))
+    def test_operating_window_reuse_requires_all_business_objects_to_span_the_period(self, _clock):
         with tempfile.TemporaryDirectory() as directory:
             client = CapturingMirrorClient()
             client.settings = OpenPlatformSettings("https://example.test", "ak_test", "test-secret", "Workbench-Test/1.0", "2024-01-01", priority_days=90)
@@ -637,7 +640,8 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(result["dispatch_customers"], 1)
             self.assertEqual(result["deal_amount"], 880)
 
-    def test_deep_dive_uses_first_dispatch_item_and_deal_cycle(self):
+    @patch("legacy_mirror.beijing_now", return_value=datetime(2026, 10, 1, tzinfo=BEIJING))
+    def test_deep_dive_uses_first_dispatch_item_and_deal_cycle(self, _clock):
         fixture = self.make_metrics()
         metrics = next(fixture)
         result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
@@ -646,7 +650,8 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result["cycle_days"], 3)
         self.assertEqual(result["organization_types"][0]["path"], "合作机构 / 优选机构")
 
-    def test_dispatch_project_share_uses_deduped_actual_dispatches_in_selected_period(self):
+    @patch("legacy_mirror.beijing_now", return_value=datetime(2026, 10, 1, tzinfo=BEIJING))
+    def test_dispatch_project_share_uses_deduped_actual_dispatches_in_selected_period(self, _clock):
         fixture = self.make_metrics()
         metrics = next(fixture)
         # An older project and a second in-period dispatch for one customer
@@ -668,14 +673,16 @@ class MetricsTest(unittest.TestCase):
         self.assertNotIn("历史项目", projects)
         self.assertNotIn("重复派单项目", projects)
 
-    def test_deep_dive_uses_data_name_even_when_data_type_is_zero(self):
+    @patch("legacy_mirror.beijing_now", return_value=datetime(2026, 10, 1, tzinfo=BEIJING))
+    def test_deep_dive_uses_data_name_even_when_data_type_is_zero(self, _clock):
         fixture = self.make_metrics()
         metrics = next(fixture)
         metrics.source._upsert("dispatch_items", [{"item_id": 1, "dispatch_id": 200000000000000001, "customer_id": 100000000000000001, "data_id": 999, "data_name": "项目分类直出名称", "data_type": 0, "create_time": "2026-09-02 10:00:01"}])
         result = metrics.deep_dive("2026-09-01", "2026-09-30", "ZHENYAN", ["900"])
         self.assertIn("项目分类直出名称", {row["name"] for row in result["dispatch_projects"]})
 
-    def test_project_range_reads_only_customers_from_selected_channels(self):
+    @patch("legacy_mirror.beijing_now", return_value=datetime(2026, 10, 1, tzinfo=BEIJING))
+    def test_project_range_reads_only_customers_from_selected_channels(self, _clock):
         fixture = self.make_metrics()
         metrics = next(fixture)
         metrics.source._upsert("customers", [

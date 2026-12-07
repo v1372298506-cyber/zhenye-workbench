@@ -55,6 +55,18 @@
 }
 
 /* Dispatch is a primary business metric. Preserve the status colors for alerts. */
+.ant-btn.data-refresh-button { font-weight: 600; }
+.ant-btn.data-refresh-button:not(.ant-btn-primary):not([disabled]) {
+  background: var(--wb-accent-soft, #f1efff);
+  color: var(--wb-dispatch, #5142bb);
+  border-color: color-mix(in srgb, var(--wb-accent, #6d5dfc) 36%, #fff);
+}
+.ant-btn.data-refresh-button:not(.ant-btn-primary):not([disabled]):hover {
+  background: color-mix(in srgb, var(--wb-accent, #6d5dfc) 15%, #fff);
+  border-color: var(--wb-accent, #6d5dfc);
+}
+.ant-btn.data-refresh-button:focus-visible { outline: 2px solid var(--wb-accent, #6d5dfc); outline-offset: 2px; }
+.data-load-notice-hint { margin: 8px 0 0; }
 :root {
   --wb-dispatch: #6144c9;
   --wb-dispatch-soft: #f5f1ff;

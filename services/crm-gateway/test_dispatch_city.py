@@ -73,6 +73,17 @@ class DispatchCityTest(unittest.TestCase):
         self.assertEqual(len(self.source.calls), 1)
         self.assertEqual(len(self.source.calls[0][1]["queries"]), 20)
 
+    def test_comparison_reads_only_ten_city_queries_for_a_page_of_ten_rows(self):
+        plans = [(request("2026-10-01", f"2026-10-{day:02d}", {"channel_ids": ["101", "102"]},
+                          ["dispatched_customers"], ["25", "19"]), 2) for day in range(1, 11)]
+        results = dispatch_city_batches(self.analytics, plans, time.monotonic() + 10, include_total=False)
+        self.assertTrue(all(result["rows"][0]["total_dispatch_customers"] is None for result in results))
+        self.assertTrue(all(len(result["rows"][0]["cities"]) == 3 for result in results))
+        self.assertEqual(len(self.source.calls), 1)
+        queries = [item["query"] for item in self.source.calls[0][1]["queries"]]
+        self.assertEqual(len(queries), 10)
+        self.assertTrue(all(query["dimensions"] == ["dispatch_city"] for query in queries))
+
     def test_rejects_incomplete_or_duplicated_city_rows(self):
         self.source.next_page = "unexpected"
         self.assertIn("error", self.read())

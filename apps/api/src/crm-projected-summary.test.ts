@@ -18,7 +18,7 @@ describe('typed consumer projections',()=>{
     expect(query.filters).toContainEqual({field:'crm_employee_ids',op:'eq',value:scope.crmEmployeeIds![0]});
     expect(query.filters).toContainEqual({field:'date_from',op:'eq',value:scope.startDate});
     expect(query.filters).toContainEqual({field:'brand',op:'eq',value:'YEMEI'});
-    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,first_dispatch_customers:4,dispatch_rate:50});
+    expect(value.values).toEqual({total_customers:8,valid_leads:6,dispatch_customers:5,gmv:1234.56,deal_orders:3,dispatch_deal_customers:2,valid_rate:75,first_dispatch_customers:4,dispatch_rate:50,rate_total_customers:8});
     expect(value.values).not.toHaveProperty('deal_customers');
   });
   it('reads history from its own full start through the closed cutoff with only two facts',async()=>{

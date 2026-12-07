@@ -13,14 +13,14 @@ export type DispatchCityCounts = {
 const compareCodes = (a: DispatchCityCount, b: DispatchCityCount) =>
   (a.city_code ?? '999999').localeCompare(b.city_code ?? '999999');
 
-export function dispatchCityCoverage(raw: DispatchCityCounts, partialScope: boolean) {
+export function dispatchCityCoverage(raw: DispatchCityCounts, partialScope: boolean, requireTotal = true) {
   const ordered = [...raw.cities].sort((a, b) =>
     Number(a.unresolved) - Number(b.unresolved) || b.dispatch_customers - a.dispatch_customers || compareCodes(a, b));
   const coverageCount = ordered.reduce((sum, row) => sum + row.dispatch_customers, 0);
   if (!Number.isSafeInteger(coverageCount)) throw Error('OPEN_PLATFORM_QUERY_INVALID_RESPONSE');
   const total = raw.total_dispatch_customers;
-  const consistent = total !== null && coverageCount >= total
-    && ordered.every(city => city.dispatch_customers <= total);
+  const consistent = total === null ? !requireTotal
+    : coverageCount >= total && ordered.every(city => city.dispatch_customers <= total);
   const warning = partialScope ? '部分成员未绑定 CRM，以下仅显示已绑定成员的派单人数。'
     : !consistent ? '派单总人数与城市数据暂无法核对，占比待确认。'
     : undefined;

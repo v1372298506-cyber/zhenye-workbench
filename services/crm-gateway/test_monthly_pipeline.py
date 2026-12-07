@@ -12,7 +12,8 @@ from monthly_pipeline import prefetch_summary
 from open_platform import OpenPlatformClient, OpenPlatformError
 from query_observation import record_source
 from query_scheduler import QueryScheduler, query_priority, query_request_id
-from search_query import SearchQueries, SearchSource
+from search_query import SearchQueries
+from search_source import SearchSource
 from test_search_query import Provider
 
 

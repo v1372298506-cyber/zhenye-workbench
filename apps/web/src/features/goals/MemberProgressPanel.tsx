@@ -1,4 +1,5 @@
 import {BulkSelect} from '../../shared/components/BulkSelect';
+import {readHomeMetric} from '../home/read-home-metric';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
 import { BoundedTable as Table } from '../../shared/components/BoundedTable';
@@ -27,6 +28,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const [range,setRange]=useState<[string,string]>([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]);
   const [result,setResult]=useState<Result>();const [busy,setBusy]=useState(false);const [error,setError]=useState('');
   const [rateResult,setRateResult]=useState<Result>();const [rateLoading,setRateLoading]=useState(false);const [rateError,setRateError]=useState('');
+  const [rateRefresh,setRateRefresh]=useState(0);
   const [historicalValue,setHistoricalValue]=useState<HistoricalDispatchValue>();const [historicalLoading,setHistoricalLoading]=useState(false);
   const [historyReferences,setHistoryReferences]=useState<Partial<Record<'TEAM'|'BRAND',HistoricalBenchmark>>>({});
   const [referenceLoading,setReferenceLoading]=useState<Partial<Record<'TEAM'|'BRAND',boolean>>>({});
@@ -38,18 +40,18 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const operatorIds=operators.map(member=>member.id).sort().join(',');
   useEffect(()=>setRange([`${month}-01`,dayjs(`${month}-01`).endOf('month').format('YYYY-MM-DD')]),[month]);
   useEffect(()=>{let live=true;const controller=new AbortController();setBusy(true);setError('');setResult(undefined);setRateResult(undefined);setRateError('');setRateLoading(true);
-    api<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&includeRate=false`,{signal:controller.signal}).then(value=>{if(live)setResult(value);}).catch(e=>{if(live&&!controller.signal.aborted){setError(e.message);setRateLoading(false);}}).finally(()=>{if(live)setBusy(false);});
+    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&includeRate=false`,controller.signal).then(value=>{if(live)setResult(value);}).catch(e=>{if(live&&!controller.signal.aborted){setError(e.message);setRateLoading(false);}}).finally(()=>{if(live)setBusy(false);});
     return()=>{live=false;controller.abort();};
   },[teamId,range[0],range[1]]);
   const goalMonth=range[0].slice(0,7);
   useEffect(()=>{historyEpoch.current++;setHistoryReferences({});setReferenceLoading({});setHistoricalValue(undefined);return()=>{historyEpoch.current++;};},[goalMonth,personal,teamId]);
   useEffect(()=>{if(!personal)return;let live=true;const controller=new AbortController();setHistoricalLoading(true);
-    api<HistoricalDispatchValue>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}`,{signal:controller.signal}).then(value=>{if(live)setHistoricalValue(value);}).catch(()=>{if(live)setHistoricalValue(undefined);}).finally(()=>{if(live)setHistoricalLoading(false);});
+    readHomeMetric<HistoricalDispatchValue>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}`,controller.signal).then(value=>{if(live)setHistoricalValue(value);}).catch(()=>{if(live)setHistoricalValue(undefined);}).finally(()=>{if(live)setHistoricalLoading(false);});
     return()=>{live=false;controller.abort();};
   },[goalMonth,personal,teamId]);
   const loadHistoryReference=async(scope:'TEAM'|'BRAND')=>{const epoch=historyEpoch.current;setReferenceLoading(previous=>({...previous,[scope]:true}));try{const value=await api<HistoricalBenchmark>(`/metrics/historical-dispatch-value?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&reference=${scope}`);if(epoch===historyEpoch.current)setHistoryReferences(previous=>({...previous,[scope]:value}));}catch{if(epoch===historyEpoch.current)setHistoryReferences(previous=>({...previous,[scope]:{startDate:'',endDate:'',syncStatus:'STALE',warning:'该参考暂时无法读取，可重试；当前成员价值不受影响。',dispatchCustomerValue:null}}));}finally{if(epoch===historyEpoch.current)setReferenceLoading(previous=>({...previous,[scope]:false}));}};
   useEffect(()=>{if(personal){setMemberHistoricalValues({});setMemberHistoricalLoading(false);return;}let live=true;const controller=new AbortController();setMemberHistoricalValues({});setMemberHistoricalLoading(true);setHistoricalLoading(true);
-    api<HistoricalDispatchValues>(`/metrics/historical-dispatch-values?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&memberIds=${encodeURIComponent(operatorIds)}&includeTeamAverage=true`,{signal:controller.signal}).then(value=>{if(live){setMemberHistoricalValues(Object.fromEntries(value.values.map(item=>[item.memberId,item])));setHistoricalValue(value.teamAverage?{month:goalMonth,...value.teamAverage}:undefined);}}).catch(()=>{if(live){setMemberHistoricalValues({});setHistoricalValue(undefined);}}).finally(()=>{if(live){setMemberHistoricalLoading(false);setHistoricalLoading(false);}});
+    readHomeMetric<HistoricalDispatchValues>(`/metrics/historical-dispatch-values?month=${goalMonth}&teamId=${encodeURIComponent(teamId)}&memberIds=${encodeURIComponent(operatorIds)}&includeTeamAverage=true`,controller.signal).then(value=>{if(live){setMemberHistoricalValues(Object.fromEntries(value.values.map(item=>[item.memberId,item])));setHistoricalValue(value.teamAverage?{month:goalMonth,...value.teamAverage}:undefined);}}).catch(()=>{if(live){setMemberHistoricalValues({});setHistoricalValue(undefined);}}).finally(()=>{if(live){setMemberHistoricalLoading(false);setHistoricalLoading(false);}});
     return()=>{live=false;controller.abort();};
   },[goalMonth,personal,teamId,operatorIds]);
   const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
@@ -58,14 +60,19 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   useEffect(()=>{
     if(!current)return;
     if(!current.rows.length){setRateLoading(false);return;}
-    const controller=new AbortController();setRateLoading(true);setRateError('');setRateResult(undefined);
-    api<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}`,{signal:controller.signal})
+    const controller=new AbortController();setRateLoading(true);setRateError('');
+    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&section=rate`,controller.signal)
       .then(value=>{if(!controller.signal.aborted)setRateResult(value);})
       .catch(()=>{if(!controller.signal.aborted)setRateError('派单率暂时无法读取，请稍后刷新；其他进度不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setRateLoading(false);});
     return()=>controller.abort();
-  },[current,teamId,range[0],range[1]]);
+  },[current,teamId,range[0],range[1],rateRefresh]);
   const rateCurrent=rateResult?.teamId===teamId&&rateResult.startDate===range[0]&&rateResult.endDate===range[1]?rateResult:undefined;
+  const pendingRates=rateCurrent?.rows.some(row=>row.bound&&(
+    row.syncStatus!=='SUCCESS'||row.warning||row.values.first_dispatch_customers===undefined||row.values.rate_total_customers===undefined));
+  const rateNotice=rateError||(pendingRates?'部分派单数据待确认。':'');
+  const rateFeedback=rateNotice&&<Alert type="warning" showIcon message={rateNotice}
+    action={<Button size="small" loading={rateLoading} onClick={()=>setRateRefresh(value=>value+1)}>重试派单指标</Button>}/>;
   const crmDataState=current?{syncStatus:current.rows.some(row=>row.syncStatus!=='SUCCESS')?'STALE' as const:'SUCCESS' as const,syncedAt:current.rows.map(row=>row.syncedAt).sort().at(-1)??new Date().toISOString(),warning:current.rows.some(row=>!row.bound)?'部分成员尚未绑定 CRM 员工ID':current.rows.find(row=>row.warning)?.warning}:undefined;
   const rows=operators.map(member=>{
     const core=current?.rows.find(r=>r.memberId===member.id);
@@ -100,7 +107,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       {error&&<Alert type="error" message="数据加载失败，请重新选择日期重试"/>}
       <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {!busy&&current&&!row?.reliable&&<Alert type="warning" message="本人 CRM 数据暂不可用，请检查员工绑定或稍后重试"/>}
-      {rateError&&<Alert type="warning" showIcon message={rateError}/>}
+      {rateFeedback}
       <div className="personal-target-grid">{metrics.slice(1).map((m,i)=>{const item=row?.items[i];const state=item?.state??'UNAVAILABLE';const percent=row?.reliable?item?.percent:undefined;return <article className={`personal-target-card ${m.code==='gmv'?'is-money':m.code==='first_dispatch_customers'?'dispatch-emphasis':''}`} key={m.code}><div className="personal-target-top"><span>{m.name}</span><Tag color={isMonth?paceLabels[state].color:'default'}>{busy?'加载中':isMonth?paceLabels[state].label:'所选时段实际'}</Tag></div><div className={`personal-target-number ${m.code==='first_dispatch_customers'&&values?.[m.code]!=null?'dispatch-value':''}`}>{fmt(values?.[m.code])}<small>{m.unit}</small></div><div className="personal-target-caption">{isMonth?`月目标 ${fmt(item?.target)} ${m.unit}`:'实际完成数量'}<b>{percent===undefined?'':`${percent.toFixed(1)}%`}</b></div>{isMonth&&<><div className="personal-target-track"><span style={{width:`${Math.min(100,percent??0)}%`}}/>{item?.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><p>{item?.target===undefined?'尚未设置目标，请联系组长':values?.[m.code]===undefined?'等待 CRM 数据同步':values[m.code]>=item.target?'已完成本月目标，继续保持':`距目标还差 ${fmt(Math.max(0,item.target-values[m.code]))} ${m.unit}`}</p></>}</article>;})}</div>
       <div className="personal-conversion-strip"><div className="personal-entry-count"><span>录入客户</span><strong>{fmt(values?.total_customers)}<small>人</small></strong><small>仅统计实际，不设目标</small></div>{rates(values)}</div>{historyValueCard}
       <details className="personal-goals-help"><summary>统计口径与进度说明</summary><p>{range[0]} 至 {range[1]}，仅展示本人数据。进度条竖线表示北京时间的月进度，日期区间不按月目标折算。</p><p>有效率＝有效 / 录入；派单率＝所选范围首次派单的去重客户数（含老客） / 同范围建档客户数。派单成交率＝本期派单且本期成交人数 / 本期派单人数。平均每单金额＝成交金额 / 成交单量。历史派单客户价值＝所选月开始日前的历史成交金额 ÷ 历史派单客户数，不包含所选月当期数据。分母为零时显示 —。</p></details>
@@ -114,7 +121,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <p className="goal-board-note">{range[0]} 至 {range[1]} · 仅汇总当前在职且启用成员的实际业绩，不随搜索筛选变化。录入客户仅展示实际数量。{isMonth&&rows.some(row=>row.goalExcludedForNewHire)?' 本月入职成员的客资与成交已计入，个人目标不纳入团队目标合计。':''}{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
       <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {rates(totalValues)}
-      {rateError&&<Alert type="warning" showIcon message={rateError}/>}
+      {rateFeedback}
       {historyValueCard}
       <p className="goal-board-note">有效率＝有效/录入；派单率＝所选范围首次派单的去重客户数（含老客）/同范围建档客户数；派单成交率＝本期实际派单且本期成交人数/本期实际派单人数。平均每单金额＝本期成交金额/成交单量。历史派单客户价值＝所选月开始日前的历史成交金额÷历史派单客户数，不包含当期数据。分母为零显示 —。</p>
     </Card>

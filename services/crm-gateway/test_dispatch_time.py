@@ -3,8 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app import Metrics
-from open_platform import CrmMirror, OpenPlatformSettings
+from metric_aggregation import Metrics
+from legacy_mirror import CrmMirror
+from open_platform import OpenPlatformSettings
 
 
 class Client:

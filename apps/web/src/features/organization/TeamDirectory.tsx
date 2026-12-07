@@ -15,6 +15,7 @@ type TeamRow={team:Team;leader?:string;activeCount:number;totalCount:number;join
 const brandNames={ZHENYAN:'帧颜',YEMEI:'野美'};
 const retentionPercent=new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:2});
 const retentionRate=(active:number,total:number)=>total?retentionPercent.format(active/total):'—';
+const retentionDescription='在职人数 ÷ 总人数。总人数包含已离职成员。';
 const beijingDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
 
 export function teamsInDepartment(teams:Team[],departmentId:string){
@@ -61,17 +62,19 @@ function teamRows(teams:Team[],members:User[],month:string):TeamRow[]{
 
 export function TeamDirectory({
   choices,departmentId,department,headName,teams,members,month,tab,onTabChange,onDepartmentChange,
-  showBrands,onCreateDepartment,onCreateTeam,onEditDepartment,onEditTeam,onDeleteTeam,onViewMembers,membersPanel,
+  showBrands,onCreateDepartment,onCreateTeam,onEditDepartment,onEditTeam,onDeleteTeam,onViewMembers,memberTeamId,membersPanel,
 }:{
   choices:DepartmentChoice[];departmentId:string;department?:Department;headName?:string;
   teams:Team[];members:User[];month:string;tab:DirectoryTab;onTabChange:(tab:DirectoryTab)=>void;
   onDepartmentChange:(id:string)=>void;showBrands:boolean;onCreateDepartment?:()=>void;onCreateTeam?:()=>void;onEditDepartment?:()=>void;
-  onEditTeam?:(team:Team)=>void;onDeleteTeam?:(team:Team)=>void;onViewMembers:(team:Team)=>void;membersPanel:ReactNode;
+  onEditTeam?:(team:Team)=>void;onDeleteTeam?:(team:Team)=>void;onViewMembers:(team:Team)=>void;
+  memberTeamId?:string;membersPanel:ReactNode;
 }){
   const [movementTeamId,setMovementTeamId]=useState<string>();
   const [departmentsExpanded,setDepartmentsExpanded]=useState(true);
   const [search,setSearch]=useState({departmentId,value:''});
   const rows=teamRows(teams,members,month);
+  const memberTeam=rows.find(row=>row.team.id===memberTeamId);
   const query=search.departmentId===departmentId?search.value:'';
   const keyword=query.trim().toLowerCase();
   const matchingRows=rows.filter(row=>`${row.team.name} ${row.leader??''}`.toLowerCase().includes(keyword));
@@ -171,7 +174,7 @@ export function TeamDirectory({
         <dl className="team-directory-summary">
           <div><dt>小组</dt><dd>{teams.length}</dd></div>
           <div><dt>在职 / 总人数</dt><dd>{activeMembers} / {totalMembers}</dd></div>
-          <div title="在职人数 ÷ 小组总人数，含已离职成员"><dt>留存率</dt><dd>{retentionRate(activeMembers,totalMembers)}</dd></div>
+          <div title={retentionDescription}><dt>留存率</dt><dd>{retentionRate(activeMembers,totalMembers)}</dd></div>
         </dl>
         {onEditDepartment&&<Button className="team-directory-department-edit" icon={<EditOutlined/>}
           onClick={onEditDepartment}>编辑部门</Button>}
@@ -184,7 +187,16 @@ export function TeamDirectory({
             rowKey={row=>row.team.id} columns={columns} dataSource={matchingRows}
             locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={keyword?'未找到匹配的小组':'当前部门暂无小组'}/>}}
             pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false,showTotal:total=>`共 ${total} 个小组`}}/>},
-        {key:'MEMBERS',label:'成员',children:membersPanel},
+        {key:'MEMBERS',label:'成员',children:<>
+          {memberTeam&&<section className="team-directory-group-summary" aria-label={`${memberTeam.team.name}留存概况`}>
+            <strong>{memberTeam.team.name}</strong>
+            <dl className="team-directory-summary">
+              <div><dt>在职 / 总人数</dt><dd>{memberTeam.activeCount} / {memberTeam.totalCount}</dd></div>
+              <div title={retentionDescription}><dt>留存率</dt><dd>{retentionRate(memberTeam.activeCount,memberTeam.totalCount)}</dd></div>
+            </dl>
+          </section>}
+          {membersPanel}
+        </>},
       ]}/>
     </section>
     <Drawer title={movement?`${movement.team.name} · 本月人员变动`:'本月人员变动'}

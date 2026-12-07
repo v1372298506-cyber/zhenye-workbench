@@ -3,7 +3,7 @@ import {PointsRepository} from './points/repository';
 import { GoalScope, LeaveRequestStatus, OpenMode, PrismaClient } from '@prisma/client';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { recordQueryStage } from './request-timing';
 import type { DispatchWarningDay } from './dispatch-warnings';
@@ -32,6 +32,9 @@ type StoreData = { apps: StoredApp[]; tasks: StoredTask[]; teams: StoredTeam[]; 
 
 const cloneSeed = (): StoreData => ({ apps:structuredClone(seedApps),tasks:structuredClone(seedTasks),teams:structuredClone(seedTeams),departments:[],members:structuredClone(seedMembers).map(member=>({...member,managerAssignedAt:member.role==='MANAGER'?member.joinedAt:null})),leaveRequests:[],metrics:structuredClone(seedMetrics),goals:structuredClone(seedGoals),brandGoals:structuredClone(seedBrandGoals),dailyGoals:structuredClone(seedDailyGoals),dailyReports:[],battleSteps:structuredClone(seedBattleSteps),learningModules:structuredClone(seedLearningModules),learningProgress:structuredClone(seedLearningProgress) });
 const clone = <T>(value:T):T => structuredClone(value);
+const dispatchWarningViewAction='DISPATCH_WARNING_VIEWED';
+const dispatchWarningViewId=(actorId:string,notificationId:string)=>
+  createHash('sha256').update(JSON.stringify([dispatchWarningViewAction,actorId,notificationId])).digest('hex');
 
 export class WorkbenchStore {
   private readonly file=process.env.DATA_FILE??resolve(process.cwd(),'../../data/workbench.json');
@@ -53,7 +56,23 @@ export class WorkbenchStore {
   async initialize(){
     await this.prisma.$connect();
     await this.prisma.metricDefinition.upsert({where:{code:'dispatch_customers'},update:{},create:seedMetrics.find((metric)=>metric.code==='dispatch_customers')!});
-    if(await this.prisma.member.count()){if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});this.data=await this.loadDatabase();this.writeRecoveryFile();return {source:'POSTGRESQL' as const,counts:this.counts()};}
+    if(await this.prisma.member.count()){
+      if(!await this.prisma.battleStep.count())await this.prisma.battleStep.createMany({data:clone(seedBattleSteps)});
+      if(!await this.prisma.learningModule.count())await this.prisma.learningModule.createMany({data:clone(seedLearningModules)});
+      await this.prisma.member.updateMany({
+        where:{employmentStatus:'LEFT',active:true},
+        data:{active:false,tokenVersion:{increment:1}},
+      });
+      this.data=await this.loadDatabase();
+      this.writeRecoveryFile();
+      return {source:'POSTGRESQL' as const,counts:this.counts()};
+    }
+    for(const member of this.data.members){
+      if(member.employmentStatus==='LEFT'&&member.active){
+        member.active=false;
+        member.tokenVersion++;
+      }
+    }
     await this.persistDatabase(this.data);this.writeRecoveryFile();return {source:'JSON_IMPORT' as const,counts:this.counts()};
   }
   async save({requireRecoveryFile=true}={}){
@@ -73,7 +92,21 @@ export class WorkbenchStore {
   }
   async disconnect(){await this.prisma.$disconnect();}
   async audit(actor:StoredMember,action:string,resource:string,resourceId?:string,details?:Record<string,unknown>){await this.prisma.auditLog.create({data:{id:randomUUID(),actorId:actor.id,actorName:actor.name,action,resource,resourceId:resourceId??null,details:details as any}});}
-  async recentAudit(limit=100){return this.prisma.auditLog.findMany({orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async recentAudit(limit=100){return this.prisma.auditLog.findMany({where:{action:{not:dispatchWarningViewAction}},orderBy:{createdAt:'desc'},take:Math.min(200,Math.max(1,limit))});}
+  async viewedDispatchWarnings(actorId:string,notificationIds:string[]){
+    if(!notificationIds.length)return new Set<string>();
+    const receipts=await this.prisma.auditLog.findMany({
+      where:{id:{in:notificationIds.map(id=>dispatchWarningViewId(actorId,id))}},
+      select:{resourceId:true},
+    });
+    return new Set(receipts.flatMap(receipt=>receipt.resourceId?[receipt.resourceId]:[]));
+  }
+  async markDispatchWarningViewed(actor:StoredMember,notificationId:string){
+    await this.prisma.auditLog.createMany({skipDuplicates:true,data:[{
+      id:dispatchWarningViewId(actor.id,notificationId),actorId:actor.id,actorName:actor.name,
+      action:dispatchWarningViewAction,resource:'DISPATCH_WARNING',resourceId:notificationId,
+    }]});
+  }
   async upsertEffectivenessSnapshots(items:any[]){await this.prisma.$transaction(items.map((item)=>this.prisma.effectivenessSnapshot.upsert({where:{id:item.id},create:item,update:{...item,id:undefined,createdAt:undefined}})));}
   async effectivenessHistory(input:{teamIds:string[];memberIds:string[];startDate:string;endDate:string}){return this.prisma.effectivenessSnapshot.findMany({where:{date:{gte:input.startDate,lte:input.endDate},OR:[{teamId:{in:input.teamIds},kind:'TEAM'},{memberId:{in:input.memberIds},kind:'MEMBER'}]},orderBy:{date:'asc'}});}
   async historicalDispatchValueCache(id:string){return this.prisma.historicalDispatchValueCache.findUnique({where:{id}});}
@@ -220,7 +253,7 @@ export class WorkbenchStore {
     }
     return saved;
   }
-  async memberVacations(input:{teamId?:string;memberIds?:string[];startDate?:string;endDate?:string}){return this.prisma.memberVacation.findMany({where:{teamId:input.teamId,memberId:input.memberIds?.length?{in:input.memberIds}:undefined,startDate:input.endDate?{lte:input.endDate}:undefined,endDate:input.startDate?{gte:input.startDate}:undefined},orderBy:[{startDate:'asc'},{createdAt:'desc'}]});}
+  async memberVacations(input:{teamId?:string;teamIds?:string[];memberIds?:string[];startDate?:string;endDate?:string}){return this.prisma.memberVacation.findMany({where:{teamId:input.teamId??(input.teamIds?{in:input.teamIds}:undefined),memberId:input.memberIds?.length?{in:input.memberIds}:undefined,startDate:input.endDate?{lte:input.endDate}:undefined,endDate:input.startDate?{gte:input.startDate}:undefined},orderBy:[{startDate:'asc'},{createdAt:'desc'}]});}
   async createMemberVacation(input:{memberId:string;teamId:string;startDate:string;endDate:string;note?:string|null;createdBy:string}){return this.prisma.memberVacation.create({data:{id:randomUUID(),...input,note:input.note??null}});}
   async deleteMemberVacation(id:string){return this.prisma.memberVacation.delete({where:{id}});}
   async managementFollowUps(input:{teamId?:string;memberId?:string;managerId?:string}){return this.prisma.managementFollowUp.findMany({where:{teamId:input.teamId,memberId:input.memberId,managerId:input.managerId},orderBy:[{status:'asc'},{dueAt:'asc'},{createdAt:'desc'}]});}

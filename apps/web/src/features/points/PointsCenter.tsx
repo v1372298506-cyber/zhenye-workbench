@@ -1,3 +1,4 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {Alert,Button,DatePicker,Drawer,Empty,Form,Input,InputNumber,Modal,Pagination,Segmented,Select,Space,Spin,Tag,message} from 'antd';
 import {GiftOutlined,NotificationOutlined,PlusOutlined,ReloadOutlined,TrophyOutlined} from '@ant-design/icons';
@@ -51,7 +52,7 @@ export function PointsCenter({user}:{user:User}){
  const canManage=overview?.canManage===true,policyAvailable=overview?.brand==='ZHENYAN';
  return <>{context}<Button type="text" className="points-entry" icon={<GiftOutlined/>} aria-label="打开积分中心" title="积分中心" onClick={()=>setOpen(true)}><span>积分</span></Button>
   <Drawer title="积分中心" placement="right" width="min(1100px, 100vw)" open={open} onClose={()=>{setOpen(false);setPolicySection(undefined);}} className="points-drawer" destroyOnHidden>
-   <div className="points-toolbar"><div><h2>每一份努力，都有记录</h2><p>本品牌独立记账 · 排名按当前可用积分 · 每页 10 人</p></div><Space wrap>{globalAdmin&&<Segmented aria-label="选择积分品牌" value={brand} onChange={v=>changeBrand(v as PointBrand)} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>}<Button aria-label="刷新积分" icon={<ReloadOutlined/>} loading={loading} onClick={()=>setRefresh(v=>v+1)}>刷新</Button>{canManage&&<Button type="primary" icon={<PlusOutlined/>} onClick={startEntry}>登记积分</Button>}</Space></div>
+   <div className="points-toolbar"><div><h2>每一份努力，都有记录</h2><p>本品牌独立记账 · 排名按当前可用积分 · 每页 10 人</p></div><Space wrap>{globalAdmin&&<Segmented aria-label="选择积分品牌" value={brand} onChange={v=>changeBrand(v as PointBrand)} options={[{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]}/>}<RefreshDataButton aria-label="刷新积分" icon={<ReloadOutlined/>} loading={loading} onClick={()=>setRefresh(v=>v+1)}>刷新</RefreshDataButton>{canManage&&<Button type="primary" icon={<PlusOutlined/>} onClick={startEntry}>登记积分</Button>}</Space></div>
    {error&&<Alert type="error" showIcon message="积分暂时无法读取" description={error} action={<Button onClick={()=>setRefresh(v=>v+1)}>重试</Button>}/>}
    <Spin spinning={loading&&!overview}>
     {overview&&<><section className="points-summary"><div><span>{globalAdmin?'当前范围':'我的可用积分'}</span><strong>{globalAdmin?overview.total.toLocaleString():overview.me?.balance.toLocaleString()??'—'}<small>{globalAdmin?'位员工':'分'}</small></strong></div><div><span>{globalAdmin?'管理方式':'我的排名'}</span><b>{globalAdmin?'加分 / 扣分 / 兑换':overview.me?`第 ${overview.me.rank} 名`:'尚未进入在职名单'}</b><p>{canManage?'可登记本范围员工积分，所有操作永久留痕。':'积分变动请联系管理员；可查看自己的每一笔记录。'}</p></div></section>

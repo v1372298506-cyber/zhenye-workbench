@@ -1,5 +1,5 @@
+import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import {useEffect, useRef, useState} from 'react';
-import {Button} from 'antd';
 import {api} from '../../api';
 import './weekly-dispatch-top-five.css';
 import './weekly-dispatch-cities.css';
@@ -12,6 +12,7 @@ export type DispatchCityRow = {
     share: number | null;
 };
 export type DispatchCityReport = {
+  asOf?: string;
   cities: DispatchCityRow[];
   totalDispatchCustomers: number | null;
   coverageCount: number;
@@ -41,11 +42,19 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
   active: boolean;
   refreshKey?: string;
 }) {
+  return <DispatchCitiesTopFive requestPath={`/metrics/sales-board?section=dispatch-city&${query}`} active={active} refreshKey={refreshKey}/>;
+}
+
+export function DispatchCitiesTopFive({requestPath, active, refreshKey}: {
+  requestPath: string;
+  active: boolean;
+  refreshKey?: string;
+}) {
   const [revision, setRevision] = useState(0);
-  const [expandedKey, setExpandedKey] = useState('');
   const [settled, setSettled] = useState<{key: string; report?: DispatchCityReport; error?: string}>();
+  const bypass = useRef({revision:0,refreshKey});
   const completed = useRef<{key: string; report: DispatchCityReport} | undefined>(undefined);
-  const key = JSON.stringify([query, refreshKey, revision]);
+  const key = JSON.stringify([requestPath, refreshKey, revision]);
   const current = settled?.key === key ? settled : undefined;
 
   useEffect(() => {
@@ -56,7 +65,9 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
     }
     setSettled(undefined);
     const controller = new AbortController();
-    api<DispatchCityReport>(`/metrics/sales-board?section=dispatch-city&${query}`, {signal: controller.signal})
+    const force=bypass.current.revision!==revision||bypass.current.refreshKey!==refreshKey;
+    bypass.current={revision,refreshKey};
+    api<DispatchCityReport>(requestPath, {signal:controller.signal,dispatchCityView:force?'refresh':'reuse'})
       .then(report => {
         if (controller.signal.aborted) return;
         if (!['SUCCESS', 'PARTIAL'].includes(report.syncStatus) || !Array.isArray(report.cities)) throw Error('unavailable');
@@ -69,19 +80,18 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
           ? '当前范围还没有绑定 CRM 员工 ID。' : '派单地区暂时无法读取，请重试。'});
       });
     return () => controller.abort();
-  }, [active, key, query]);
+  }, [active, key, requestPath]);
 
   const report = current?.report;
   const busy = active && !current;
-  const expanded = expandedKey === key;
   const topCities = report ? topDispatchCities(report.cities) : [];
   return <section className="weekly-dispatch-top-five" aria-label={dispatchCityTopFiveTitle} aria-busy={busy}>
     <div className="weekly-top-five-heading">
       <div>
         <h4>{dispatchCityTopFiveTitle}</h4>
-        <span>按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
+        <span>{report?.asOf && `截至 ${report.asOf} · `}按本期派单客户数排序 · 占同期全部城市覆盖人次（含城市待确认）</span>
       </div>
-      <Button size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</Button>
+      <RefreshDataButton size="small" loading={busy} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新地区</RefreshDataButton>
     </div>
     {report ? <>
       <dl className="weekly-city-totals">
@@ -96,11 +106,6 @@ export function WeeklyDispatchCities({query, active, refreshKey}: {
       </li>)}</ol> : <p className="weekly-top-five-empty">
         {report.syncStatus==='SUCCESS' && !report.cities.length ? '所选期间暂无派单。' : '所选期间暂无已确认的派单城市。'}
       </p>}
-      {report.cities.length > topCities.length && <Button type="link" size="small" aria-expanded={expanded}
-        onClick={() => setExpandedKey(expanded ? '' : key)}>
-        {expanded ? '收起全部地区' : '查看全部地区'}
-      </Button>}
-      {expanded && <DispatchCityTable cities={report.cities}/>}
     </> : <p className={current?.error ? 'weekly-top-five-error' : 'weekly-top-five-empty'} role="status">
       {current?.error ?? (busy ? '正在加载派单地区…' : '等待查询派单地区…')}
     </p>}
