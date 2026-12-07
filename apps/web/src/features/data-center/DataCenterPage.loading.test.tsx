@@ -3,7 +3,7 @@ import React,{act} from 'react';
 import dayjs from 'dayjs';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {DataCenterPage} from '../../App';
+import {DataCenterPage} from './DataCenterPage';
 import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));
 vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(props:any)=><div data-testid="historical-week-value" data-month={props.month} data-user={props.userId??''} data-team={props.teamId??''} data-brand={props.brand}>历史派单客户价值</div>}));
