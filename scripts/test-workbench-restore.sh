@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/dump" "$tmp/corrupt.dump" "$tmp/incomplete.dump"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/dump" "$tmp/corrupt.dump" "$tmp/incomplete.dump" "$tmp/evidence.tar.gz" "$tmp/sample.png"; rmdir "$tmp"' EXIT
 image=${WORKBENCH_RESTORE_IMAGE:-postgres:16-alpine}
 docker pull "$image"
 fixture() {
@@ -18,13 +18,17 @@ fixture() {
   ' sh "$1"
 }
 
-fixture 'CREATE TABLE "Member"(id int); CREATE TABLE "Team"(id int);
-CREATE TABLE "DailyReport"(id int); CREATE TABLE "Task"(id int);
-INSERT INTO "Member" VALUES (1);' > "$tmp/dump"
+fixture "CREATE TABLE \"Member\"(id int); CREATE TABLE \"Team\"(id int);
+CREATE TABLE \"DailyReport\"(id int); CREATE TABLE \"Task\"(id int);
+CREATE TABLE \"EvidenceFile\"(\"storedName\" text, \"sizeBytes\" int);
+INSERT INTO \"Member\" VALUES (1);
+INSERT INTO \"EvidenceFile\" VALUES ('sample.png', 4);" > "$tmp/dump"
 fixture 'CREATE TABLE "Member"(id int);' > "$tmp/incomplete.dump"
 printf '%s\n' invalid > "$tmp/corrupt.dump"
+printf '%s' 'test' > "$tmp/sample.png"
+COPYFILE_DISABLE=1 tar -czf "$tmp/evidence.tar.gz" -C "$tmp" sample.png
 
-scripts/verify-workbench-restore.sh "$tmp/dump"
+scripts/verify-workbench-restore.sh "$tmp/dump" "$tmp/evidence.tar.gz"
 for rejected in "$tmp/corrupt.dump" "$tmp/incomplete.dump"; do
   if scripts/verify-workbench-restore.sh "$rejected"; then
     printf '%s\n' '不完整的备份被误判为可恢复' >&2
