@@ -24,11 +24,13 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from query_observation import record_source
+from read_transport import ReadConnectionClosed, ReadTransport, ReadTransportError
 from source_pacing import PacingStopped, SourcePacer
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
 STATISTICS_PATHS = frozenset("/api/open/crm/v1/analytics/" + path for path in ("catalog", "query", "query/batch", "people/search"))
+PAGED_REPORT_PATHS = frozenset(("/api/open/crm/v1/channels/search", "/api/open/crm/v1/deals/search"))
 INDEPENDENT_PACING_PATHS = STATISTICS_PATHS | frozenset(
     "/api/open/crm/v1/" + name + "/search" for name in (
         "customers", "dispatches", "deals", "employees", "departments", "channels",
@@ -233,7 +235,10 @@ class OpenPlatformClient:
         transport: Callable[[Request, float], tuple[int, bytes, str] | tuple[int, bytes, str, dict]] | None = None,
     ):
         self.settings = settings or OpenPlatformSettings.from_env()
-        self.transport = transport or self._urlopen
+        self._read_transport = None
+        if transport is None and self.settings.per_path_pacing:
+            self._read_transport = ReadTransport.for_url(self.settings.base_url)
+        self.transport = transport or self._transport
         self._last_request_at = 0.0
         self._rate_limited_until = 0.0
         self._statistics_limited_until = 0.0
@@ -242,7 +247,8 @@ class OpenPlatformClient:
         self._source_pacer = SourcePacer(
             self.settings.request_interval_seconds, condition=self._rate_condition,
             clock=lambda: time.monotonic(),
-            cooldowns=lambda: (self._rate_limited_until, self._statistics_limited_until))
+            cooldowns=lambda: (self._rate_limited_until, self._statistics_limited_until),
+            paged_paths=PAGED_REPORT_PATHS if self._read_transport is not None else ())
         self.last_server_time: str | None = None
 
     @staticmethod
@@ -255,14 +261,21 @@ class OpenPlatformClient:
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
-    def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "") -> None:
+    def _transport(self, request: Request, timeout: float):
+        path = request.selector.partition("?")[0]
+        if self._read_transport is not None and request.method == "POST" and path in INDEPENDENT_PACING_PATHS:
+            return self._read_transport(request, timeout)
+        return self._urlopen(request, timeout)
+
+    def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "", *, continuation=False) -> None:
         from query_lifecycle import check_cancelled,current_work
         check_cancelled()
         if self.settings.per_path_pacing:
             try:
                 self._last_request_at = self._source_pacer.acquire(
                     path, independent=path in INDEPENDENT_PACING_PATHS,
-                    statistics=statistics, deadline=deadline,cancel_check=check_cancelled if current_work.get() is not None else None)
+                    statistics=statistics, deadline=deadline, cancel_check=check_cancelled if current_work.get() is not None else None,
+                    continuation=continuation)
                 return
             except PacingStopped as error:
                 if str(error) == "GLOBAL_COOLDOWN":
@@ -303,10 +316,15 @@ class OpenPlatformClient:
         own_deadline = time.monotonic() + request_budget if request_budget is not None else None
         if own_deadline is not None:
             deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
-        for attempt in range(self.settings.retry_max_attempts + 1):
+        cursor = payload.get("after") if isinstance(payload, dict) else None
+        continuation = (method.upper() == "POST" and path in PAGED_REPORT_PATHS
+                        and isinstance(cursor, str) and cursor.isascii() and cursor.isdigit() and cursor != "0")
+        attempt = 0
+        retried_connection = False
+        while attempt <= self.settings.retry_max_attempts:
             throttling = time.monotonic()
             try:
-                self._throttle(deadline, statistics, path)
+                self._throttle(deadline, statistics, path, continuation=continuation)
                 from query_lifecycle import check_cancelled
                 check_cancelled()
             except OpenPlatformError as error:
@@ -345,6 +363,15 @@ class OpenPlatformClient:
                 transport_result = self.transport(request, timeout)
                 status, response_body, content_type = transport_result[:3]
                 metadata = transport_result[3] if len(transport_result)>3 else {}
+            except ReadConnectionClosed as error:
+                # The pooled read might have reached CRM. Count recovery as
+                # another start and sign it again using the original deadline.
+                if retried_connection:
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
+                retried_connection = True
+                continue
+            except ReadTransportError as error:
+                raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
             except TimeoutError as error:
                 raise OpenPlatformError(504, "OPEN_PLATFORM_QUERY_TIMEOUT") from error
             finally:
@@ -406,6 +433,7 @@ class OpenPlatformClient:
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
                 raise last_error
             time.sleep(min(300.0, self.settings.retry_base_seconds * (2**attempt)))
+            attempt += 1
         raise last_error or OpenPlatformError(503, "OPEN_PLATFORM_REQUEST_FAILED")
 
     def ping(self) -> dict[str, Any]:

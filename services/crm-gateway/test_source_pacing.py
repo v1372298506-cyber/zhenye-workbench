@@ -98,6 +98,28 @@ class SourcePacingTest(unittest.TestCase):
         self.assertTrue(all(sum(now - 10 < start <= now for start in starts) <= 50 for now in starts))
         self.assertEqual(self.pacer.application_limit, 200)
 
+    def test_cursor_pages_can_burst_but_keep_a_conservative_rolling_path_limit(self):
+        pacer = SourcePacer(.3, clock=self.clock, condition=self.condition, paged_paths=(DEALS,))
+        pacer.acquire(DEALS, independent=True)
+        self.advance(.125)
+        with self.assertRaisesRegex(PacingStopped, "DEADLINE"):
+            pacer.acquire(DEALS, independent=True, deadline=100.2)
+        for _ in range(32):
+            pacer.acquire(DEALS, independent=True, continuation=True)
+            self.advance(.125)
+        pacer.acquire(CUSTOMERS, independent=True)
+        with self.assertRaisesRegex(PacingStopped, "DEADLINE"):
+            pacer.acquire(DEALS, independent=True, continuation=True, deadline=109.999)
+        self.clock.now = 110
+        self.assertEqual(pacer.acquire(DEALS, independent=True, continuation=True), 110)
+        self.assertEqual(len(pacer._starts), 35)
+
+    def test_slower_override_still_spaces_continuations(self):
+        pacer = SourcePacer(.6, clock=self.clock, condition=self.condition, paged_paths=(DEALS,))
+        pacer.acquire(DEALS, independent=True)
+        with self.assertRaisesRegex(PacingStopped, "DEADLINE"):
+            pacer.acquire(DEALS, independent=True, continuation=True, deadline=100.3)
+
     def test_all_paths_share_original_conservative_rolling_minute_total(self):
         for index in range(200):
             self.pacer.acquire("known-path-" + str(index % 24), independent=True)
