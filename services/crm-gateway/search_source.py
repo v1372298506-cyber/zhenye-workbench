@@ -82,6 +82,7 @@ class SearchSource:
         self.scopes = scopes
         self.global_scope = any(not scope["crm_employee_ids"] for scope in scopes)
         self.data_as_of: str | None = None
+        self._channel_data_as_of: str | None = None
         self.request_state = request_state if request_state is not None else {}
         self._dictionaries = self.request_state.setdefault('dictionaries',{})
         self._loaded: dict[str, Any] = {}
@@ -131,17 +132,17 @@ class SearchSource:
             if str(new_time) > str(old_time):
                 target[key] = row
 
-    def search(self, kind: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def search(self, kind: str, filters: list[dict[str, Any]] | None = None, *, include_deleted: bool = True) -> list[dict[str, Any]]:
         if kind in {"dispatch_items", "deal_items"}:
             raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT")
-        key = json.dumps([kind, filters], sort_keys=True)
+        key = json.dumps([kind, filters, include_deleted], sort_keys=True)
         if key in self._loaded:
             return self._loaded[key]
         after = "0"
         result: dict[str, dict[str, Any]] = {}
         while True:
             self.check_budget()
-            conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1]}]
+            conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1] if include_deleted else [0]}]
             payload = search_payload(conditions, after)
             direct = kind in {"dispatches", "deals"}
             response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/search", payload)
@@ -224,6 +225,8 @@ class SearchSource:
                 # The earliest response timestamp, not proof of atomicity:
                 # individual requests may see different provider snapshots.
                 self.data_as_of = min(self.data_as_of, stamp) if self.data_as_of else stamp
+                if kind == "channels":
+                    self._channel_data_as_of = min(self._channel_data_as_of, stamp) if self._channel_data_as_of else stamp
             paging = response.get("paging")
             if not isinstance(paging, dict):
                 raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
@@ -302,10 +305,26 @@ class SearchSource:
             return self._dictionaries[cache_key]
         if kind == "employees":
             rows = self._scoped_employees()
-        elif kind == "channels" and not self.global_scope:
-            employees = self.records("employees")
-            channels = {str(item["channel_id"]) for row in employees if live(row) for item in row.get("managed_channels", []) if isinstance(item, dict) and item.get("channel_id") is not None}
-            rows = [row for batch in chunks(channels) for row in self.search(kind, [id_filter("channel_id", batch)])]
+        elif kind == "channels":
+            channels = None
+            if not self.global_scope:
+                employees = self.records("employees")
+                channels = sorted({str(item["channel_id"]) for row in employees if live(row)
+                                   for item in row.get("managed_channels", []) if isinstance(item, dict)
+                                   and item.get("channel_id") is not None})
+
+            def read_channels():
+                if channels is None:
+                    records = self.search("channels", include_deleted=False)
+                else:
+                    records = [row for batch in chunks(channels)
+                               for row in self.search("channels", [id_filter("channel_id", batch)], include_deleted=False)]
+                return records, self._channel_data_as_of
+
+            shared = getattr(self.client, "read_channel_directory", None)
+            rows, stamp = shared(channels, read_channels, self.deadline) if shared is not None else read_channels()
+            if stamp:
+                self.data_as_of = min(self.data_as_of, stamp) if self.data_as_of else stamp
         elif kind in {"channel_types", "organization_types", "project_types"}:
             self.check_budget()
             response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/tree", {})

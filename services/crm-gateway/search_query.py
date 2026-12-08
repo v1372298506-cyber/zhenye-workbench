@@ -80,6 +80,31 @@ class SearchQueries(DirectQueries):
             if not owned:
                 record_source_wait(path,(time.monotonic()-started)*1000)
 
+    def read_channel_directory(self, channel_ids, read, deadline):
+        # All callers sharing this flight have already resolved the identical
+        # channel filter. Keep the whole paginated read in flight together.
+        key = json.dumps(["channel_directory", query_priority.get(), channel_ids])
+        started = time.monotonic()
+        owned = False
+
+        def load():
+            nonlocal owned
+            owned = True
+            return read()
+
+        try:
+            return self._coalesce(key, load, wait_timeout=max(0, deadline-time.monotonic()))
+        except OpenPlatformError as error:
+            if owned or error.detail not in {"OPEN_PLATFORM_SEARCH_QUERY_BUDGET", "OPEN_PLATFORM_QUERY_CANCELLED"}:
+                raise
+        finally:
+            if not owned:
+                record_source_wait("/api/open/crm/v1/channels/search", (time.monotonic() - started) * 1000)
+        # A follower may still have a budget after the owner's local
+        # deadline or paired scope read fails. Retry its original filter.
+        check_cancelled()
+        return read()
+
     def _calculate(self, operation: str, scopes: list[dict[str, Any]], limit: int, budget_seconds: float | None = None):
         if operation in {'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE, QUALITY_PROFILE}:
             requested = set(MEMBER_PROGRESS_RATE_FIELDS) if operation == MEMBER_PROGRESS_RATE_PROFILE else {'first_dispatched_customers'}
@@ -157,6 +182,9 @@ class SearchQueries(DirectQueries):
             try:
                 source.check_budget()
                 metrics = Metrics(source)
+                if operation == DEAL_FILING_PROFILE:
+                    self._prefetch_analytics_scope(source, metrics, [scope for _, scope in group],
+                                                   borrow_for_global_reference=False)
             except OpenPlatformError as error:
                 for index,_ in group:
                     results[index] = {"error":{"status":error.status,"detail":error.detail}}
@@ -395,7 +423,7 @@ class SearchQueries(DirectQueries):
         results=[None]*len(scopes)
         plans, positions = [], []
         try:
-            self._prefetch_analytics_scope(source,metrics,scopes)
+            self._prefetch_analytics_scope(source, metrics, scopes, borrow_for_global_reference=not cycle_only)
         except OpenPlatformError as error:
             return [{'error':{'status':error.status,'detail':error.detail}} for _ in scopes]
         for index,scope in enumerate(scopes):
@@ -476,7 +504,11 @@ class SearchQueries(DirectQueries):
             except OpenPlatformError as error:results.append({'error':{'status':error.status,'detail':error.detail}})
         return results
 
-    def _prefetch_analytics_scope(self, source, metrics, scopes):
+    def _prefetch_analytics_scope(self, source, metrics, scopes, *, borrow_for_global_reference=True):
+        # Leave the other reference slot available for a sibling report card.
+        # It can join the long directory read only after it is admitted.
+        if not borrow_for_global_reference and source.global_scope and query_priority.get() == "reference":
+            return
         people=metrics.employees
         if not source.global_scope and not any(all(identity in people for identity in scope['crm_employee_ids']) for scope in scopes):
             return
