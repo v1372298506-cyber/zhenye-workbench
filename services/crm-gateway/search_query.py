@@ -35,7 +35,8 @@ DEAL_FILING_PROFILE = "deal_filing_breakdown"
 CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "dispatch_goal"})
 
 class SearchQueries(DirectQueries):
-    def __init__(self, client: OpenPlatformClient, budget_seconds: float = 40, *, analytics_enabled: bool = False):
+    def __init__(self, client: OpenPlatformClient, budget_seconds: float = 40, *, analytics_enabled: bool = False,
+                 employee_day_enabled: bool = False):
         self.client = client
         self.budget_seconds = budget_seconds
         self.max_wait_seconds = budget_seconds + 6
@@ -45,6 +46,7 @@ class SearchQueries(DirectQueries):
         self.statistics = StatisticsQueries(self.request, QueryScheduler(capacity=2), self._coalesce)
         self.analytics = AnalyticsQueries(self.statistics)
         self.analytics_enabled = analytics_enabled
+        self.employee_day_enabled = employee_day_enabled
 
     @classmethod
     def configured(cls):
@@ -54,7 +56,7 @@ class SearchQueries(DirectQueries):
         # Cross-path starts may overlap, never multiply the app quota by users.
         interval = max(.3, float(os.environ.get("OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS", ".3")))
         settings = replace(OpenPlatformSettings.from_env(), retry_max_attempts=0, request_interval_seconds=interval, request_timeout_seconds=5, request_deadline_seconds=6, per_path_pacing=True)
-        return cls(OpenPlatformClient(settings), analytics_enabled=True)
+        return cls(OpenPlatformClient(settings), analytics_enabled=True, employee_day_enabled=True)
 
     def request(self, method: str, path: str, payload: dict[str, Any], deadline: float | None = None):
         check_cancelled()
@@ -536,8 +538,11 @@ class SearchQueries(DirectQueries):
         # Native member rows and independent team totals share the same bounded
         # batch transport, never a sum and never an extra sequential round trip.
         mixed=native_plans + [plans[i] for i in remaining]
-        responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(
-            requests,deadline,allow_current_snapshot=allow_current_snapshot))
+        if operation=='dispatch_goal' and self.employee_day_enabled:
+            responses = analytics_addons.read_first_dispatch_days(mixed,lambda items:read_plans(items,read),beijing_now().date())
+        else:
+            responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(
+                requests,deadline,allow_current_snapshot=allow_current_snapshot))
         retry = []
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
             detail = response.get("error", {}).get("detail")

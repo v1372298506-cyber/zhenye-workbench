@@ -1,11 +1,13 @@
 """First-dispatch aggregation: real set oracle, scope boundaries and request counts."""
 import copy
+from datetime import date, timedelta
 import unittest
 from unittest.mock import patch
 
 import app
 from open_platform import OpenPlatformError
 from search_query import SearchQueries
+from statistics_query import period
 from test_analytics_addons import AddonProvider
 from test_analytics_query import metric
 
@@ -59,6 +61,21 @@ class GroupedProvider(AddonProvider):
         return result
 
 
+class DailyGroupedProvider(GroupedProvider):
+    def response(self, body):
+        if body.get('granularity')!='day':
+            return super().response(body)
+        outer = {key:value for key,value in body.items() if key!='granularity'}
+        result = super().response(outer)
+        first = date.fromisoformat(body['period']['start'][:10])
+        end = date.fromisoformat(body['period']['end'][:10])
+        rows = []
+        for offset in reversed(range((end-first).days)):
+            day = (first+timedelta(days=offset)).isoformat()
+            rows.extend(super().response({**outer,'period':period(day,day)})['rows'])
+        return {**result,'rows':rows,'paging':{'row_count':len(rows),'next_page_token':None}}
+
+
 def queries(provider):
     return [query['query'] for _,path,body in provider.calls if path.endswith('/query/batch') for query in body['queries']] + [body for _,path,body in provider.calls if path.endswith('/query')]
 
@@ -81,6 +98,74 @@ class GroupedDispatchTest(unittest.TestCase):
         self.assertEqual(len(queries(oracle_provider)),32)
         self.assertTrue(all(q['metrics']==['first_dispatched_customers'] and q['dimensions']==['employee'] for q in queries(provider)))
         self.assertFalse(any('/customers/' in path or '/dispatches/' in path or '/deals/' in path for _,path,_ in provider.calls))
+
+    def test_v40_reads_four_days_in_one_query_and_reuses_each_explicit_daily_bucket(self):
+        days=('2026-10-10','2026-10-11','2026-10-12','2026-10-13')
+        people=('1','3','4','5','6','7','8','9')
+        provider=DailyGroupedProvider()
+        reader=SearchQueries(provider,analytics_enabled=True,employee_day_enabled=True)
+        baseline=SearchQueries(GroupedProvider(),analytics_enabled=True)
+        scopes=list(reversed(self.scopes(reader,days,people)))
+        oracle=baseline.projected_summaries(scopes,'dispatch_goal')
+        rows=reader.projected_summaries(scopes,'dispatch_goal')
+        self.assertEqual(rows,oracle)
+        query,=queries(provider)
+        self.assertEqual(query['granularity'],'day')
+        self.assertEqual(query['period'],period(days[0],days[-1]))
+        self.assertEqual(query['filters']['employee_ids'],list(people))
+        self.assertFalse(any(path.endswith('/dispatches/search') for _,path,_ in provider.calls))
+
+    def test_bad_day_bucket_is_retried_with_the_original_closed_days(self):
+        for damage in ('missing','duplicate','foreign','unavailable'):
+            with self.subTest(damage=damage):
+                provider=DailyGroupedProvider()
+                def transform(response, body):
+                    if body.get('granularity')=='day':
+                        rows=response['rows']
+                        if damage=='missing':
+                            rows.pop()
+                            response['paging']['row_count']=len(rows)
+                        elif damage=='duplicate':
+                            rows[0]=rows[-1]
+                        elif damage=='foreign':
+                            rows[0]['bucket']=period('2026-10-09','2026-10-09')
+                        else:
+                            rows[0]['metrics']['first_dispatched_customers']={'status':'unavailable','value':None,'reason':'source_not_ready'}
+                    return response
+                provider.transform=transform
+                reader=SearchQueries(provider,analytics_enabled=True,employee_day_enabled=True)
+                dates=('2026-10-12','2026-10-13')
+                rows=reader.projected_summaries(self.scopes(reader,dates),'dispatch_goal')
+                self.assertEqual([row['rows'][0]['first_dispatch_customers'] for row in rows],[0,0,2,1])
+                retry=[body for body in queries(provider) if 'granularity' not in body]
+                self.assertEqual(len(retry),1 if damage=='unavailable' else 2)
+                self.assertTrue(all(body['filters']['employee_ids']==['1','3'] for body in retry))
+
+    def test_day_grouping_requires_identical_authorized_members_consecutive_dates_and_single_days(self):
+        provider=DailyGroupedProvider()
+        reader=SearchQueries(provider,analytics_enabled=True,employee_day_enabled=True)
+        scopes=self.scopes(reader,('2026-10-10','2026-10-12'))
+        scopes+=self.scopes(reader,('2026-10-13',),('1','4'))
+        scopes.append(reader.scope('2026-10-10','2026-10-13','ZHENYAN',['1']))
+        reader.projected_summaries(scopes,'dispatch_goal')
+        self.assertEqual(len(queries(provider)),4)
+        self.assertFalse(any('granularity' in body for body in queries(provider)))
+
+    def test_old_provider_rejecting_mixed_batch_preserves_other_aggregate_results(self):
+        class OldProvider(GroupedProvider):
+            def request(self, method, path, payload):
+                if path.endswith('/query/batch') and any('granularity' in entry['query'] for entry in payload['queries']):
+                    self.calls.append((method,path,payload))
+                    raise OpenPlatformError(400,'OPEN_PLATFORM_INVALID_ARGUMENT')
+                return super().request(method,path,payload)
+
+        provider=OldProvider()
+        reader=SearchQueries(provider,analytics_enabled=True,employee_day_enabled=True)
+        scopes=self.scopes(reader,('2026-10-12','2026-10-13'))
+        scopes.append(reader.scope('2026-10-12','2026-10-13','ZHENYAN',['1']))
+        rows=reader.projected_summaries(scopes,'dispatch_goal')
+        self.assertEqual([row['rows'][0]['first_dispatch_customers'] for row in rows],[0,0,2,1,2])
+        self.assertEqual(sum('granularity' in body for body in queries(provider)),1)
 
     def test_member_extras_use_one_group_and_no_unused_funnel_metrics(self):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)

@@ -371,6 +371,10 @@ class AnalyticsQueries:
                         item = by_key[key]
                         try:
                             if item.get("error") is not None or item.get("status") not in {"ok", "success"}:
+                                error = item.get("error")
+                                if (requested.get("granularity") == "day" and isinstance(error,dict)
+                                        and error.get("code") == "invalid_argument"):
+                                    raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_STATS_DAY_NOT_SUPPORTED")
                                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE")
                             # Batch items document their own window. Prefer per-item
                             # meta; common tracking fields may live on the envelope.
