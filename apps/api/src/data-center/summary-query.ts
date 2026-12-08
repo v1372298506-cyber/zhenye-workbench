@@ -3,12 +3,12 @@ import type { StoredMember, StoredTeam } from '../store';
 import { shanghaiDate } from '../report-period';
 
 export async function readDataCenterSummary({
-  scope, brand, startDate, endDate, teamId, userId, teams, members, selected, summaryOnly, rowsOnly,
+  scope, brand, startDate, endDate, teamId, userId, teams, members, selected, summaryOnly, rowsOnly, projected,
 }: {
   scope: GatewayScope; brand: NonNullable<GatewayScope['brand']>; startDate: string; endDate: string;
   teamId?: string | null; userId?: string; teams: StoredTeam[]; members: StoredMember[];
-  selected: StoredMember[]; summaryOnly?: string; rowsOnly?: string;
-}, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>) {
+  selected: StoredMember[]; summaryOnly?: string; rowsOnly?: string; projected?: boolean;
+}, crm: Pick<CrmGatewayClient, 'summary' | 'summaries' | 'reader'>) {
   const loadRows=async()=>{
     const byMember=!!(teamId||userId);
     const groups=byMember
@@ -28,7 +28,8 @@ export async function readDataCenterSummary({
     const rows=await loadRows();
     return {rows};
   }
-  const summary=await crm.summary(endDate===shanghaiDate()?{...scope,allowCurrentSnapshot:true}:scope,8);
+  const readScope=endDate===shanghaiDate()?{...scope,allowCurrentSnapshot:true}:scope;
+  const summary=projected?await crm.reader('weekly_report').summary(readScope,8):await crm.summary(readScope,8);
   if(summaryOnly==='true')return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows:[]};
   const rows=await loadRows();
   return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};

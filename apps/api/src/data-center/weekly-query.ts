@@ -15,7 +15,7 @@ type WeeklyScope = {
 type OutcomeScope = {scope: GatewayScope; hasUnbound: boolean};
 
 export async function readWeeklyReport({
-  brand, scope, startDate, endDate, teamId, userId, teamIds, section, includeSummary, operators, departmentTargets,
+  brand, scope, startDate, endDate, teamId, userId, teamIds, section, includeSummary, operators, departmentTargets, projected,
 }: WeeklyScope & {
   userId?: string;
   teamIds: Set<string>;
@@ -23,7 +23,8 @@ export async function readWeeklyReport({
   includeSummary?: string;
   operators: StoredMember[];
   departmentTargets: boolean;
-}, store: Pick<WorkbenchStore, 'goals' | 'brandGoals' | 'dailyReports'>, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>) {
+  projected?: boolean;
+}, store: Pick<WorkbenchStore, 'goals' | 'brandGoals' | 'dailyReports'>, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>&Partial<Pick<CrmGatewayClient,'reader'>>) {
   const month = endDate.slice(0,7);
   const monthStart = `${month}-01`;
   const monthEnd = [endDate, shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];
@@ -33,7 +34,7 @@ export async function readWeeklyReport({
   // Projects load from their own endpoint after the report summary.
   const freshness = endDate === shanghaiDate() ? {allowCurrentSnapshot:true} : {};
   const {week, monthData} = await readWeeklySections(
-    crm, {startDate,endDate,...scope,...freshness}, {startDate:monthStart,endDate:monthEnd,...scope,...freshness}, section,
+    crm, {startDate,endDate,...scope,...freshness}, {startDate:monthStart,endDate:monthEnd,...scope,...freshness}, section,projected,
   );
   const resolveGoals = (goalMonth: string, memberIds: Set<string>) => {
     const target = (metric: string) => {

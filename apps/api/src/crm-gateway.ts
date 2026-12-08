@@ -55,12 +55,17 @@ export type MetricSummary = {
 export type MemberProgressMetric='total_customers'|'valid_leads'|'dispatch_customers'|'gmv'|'deal_orders'|'dispatch_deal_customers'|'valid_rate'|'dispatch_rate'|'first_dispatch_customers';
 export type MemberProgressSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<MemberProgressMetric,number>>};
 export type HistoricalValueSummary=Omit<MetricSummary,'values'>&{values:Partial<Record<'dispatch_customers'|'gmv',number>>};
-type SummaryProfile='comparison'|'customer_quality'|'deal_filing_breakdown'|'dispatch_goal'|'member_progress'|'member_progress_core'|'member_progress_rate'|'summary_core'|'sales_core'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend';
+type SummaryProfile='comparison'|'customer_quality'|'deal_filing_breakdown'|'dispatch_goal'|'member_progress'|'member_progress_core'|'member_progress_rate'|'summary_core'|'sales_core'|'historical_value'|'customer_count'|'management'|'performance'|'ranking'|'trend'|'weekly_report'|'weekly_month';
 const dealFilingFields = {same_month_filed_deal_amount:'sameMonthFiledGmv',other_month_filed_deal_amount:'otherMonthFiledGmv'} as const;
 export const customerQualityStars=['first_dispatch_quality_1_customers','first_dispatch_quality_2_customers','first_dispatch_quality_3_customers','first_dispatch_quality_4_customers'] as const;
 export const customerQualityTotal='first_dispatch_quality_total_customers';
 const qualityFields=Object.fromEntries([...customerQualityStars,customerQualityTotal].map(field=>[field,field]));
+const weeklyReportFields={total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',
+  deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'} as const;
+const funnelProfiles=new Set<SummaryProfile>(['comparison','weekly_report']);
+const firstDispatchProfiles=new Set<SummaryProfile>(['comparison','member_progress','ranking','trend','management','weekly_report','weekly_month']);
 const projectedFields={customer_quality:qualityFields,comparison:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},deal_filing_breakdown:dealFilingFields,dispatch_goal:{first_dispatch_customers:'first_dispatch_customers'},
+  weekly_report:weeklyReportFields,weekly_month:{deal_amount:'gmv'},
   member_progress_rate:{first_dispatch_customers:'first_dispatch_customers',dispatch_rate_total_customers:'rate_total_customers'},
   member_progress:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},member_progress_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv',deal_orders:'deal_orders',dispatch_deal_customers:'dispatch_deal_customers'},summary_core:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',new_customer_dispatch_customers:'new_customer_dispatch_customers',dispatch_organizations:'dispatch_organizations',deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders',deal_organizations:'deal_organizations',dispatch_deal_customers:'dispatch_deal_customers'},sales_core:{deal_customers:'deal_customers',deal_amount:'gmv',deal_orders:'deal_orders'},historical_value:{dispatch_customers:'dispatch_customers',deal_amount:'gmv'},customer_count:{total_customers:'total_customers'},management:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers'},performance:{valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_amount:'gmv'},ranking:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv'},trend:{total_customers:'total_customers',valid_customers:'valid_leads',dispatch_customers:'dispatch_customers',deal_customers:'deal_customers',deal_amount:'gmv',dispatch_deal_customers:'dispatch_deal_customers'}} as const;
 export type CycleMetrics = {cycle_days?:number|null;cycle_samples?:number;cycle_buckets?:number[]};
@@ -398,9 +403,9 @@ export class CrmGatewayClient {
     if(!this.shareDirectSummary()){
       const values=profile==='historical_value'?await this.historicalSummaries(scopes as Array<Required<Pick<GatewayScope,'startDate'|'endDate'>>&GatewayScope>):await this.summaries(scopes,mockSeed);
       const allowed=new Set<string>(Object.values(projectedFields[profile]));
-      if(profile==='comparison'){for(const key of ['wechat_passed_customers','wechat_pass_rate','arrival_customers'])allowed.add(key);}
+      if(funnelProfiles.has(profile)){for(const key of ['wechat_passed_customers','wechat_pass_rate','arrival_customers'])allowed.add(key);}
       if(profile==='member_progress_rate')allowed.add('dispatch_rate');
-      if(['comparison','member_progress','ranking','trend','management'].includes(profile)){allowed.add('first_dispatch_customers');allowed.add('valid_rate');allowed.add('dispatch_rate');allowed.add('rate_total_customers');}
+      if(firstDispatchProfiles.has(profile)){allowed.add('first_dispatch_customers');allowed.add('valid_rate');allowed.add('dispatch_rate');allowed.add('rate_total_customers');}
       return values.map(value=>({...value,values:Object.fromEntries(Object.entries(value.values).filter(([field])=>allowed.has(field)))}));
     }
     let flights=profile==='member_progress'?this.memberProgressFlights:profile==='customer_count'?this.customerCountFlights:profile==='historical_value'?this.historicalValueFlights:this.profileFlights.get(profile);
@@ -458,9 +463,9 @@ export class CrmGatewayClient {
             }
             result.values=rateOnly?dispatchRateFacts({...row,dispatch_rate_total_customers:row.dispatch_rate_total_customers}):
               Object.fromEntries(Object.entries(projectedFields[profile]).map(([field,target])=>[target,Number(row[field])]));
-            if(profile==='member_progress'||profile==='summary_core')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0});
-            if(['comparison','member_progress','ranking','trend','management'].includes(profile))Object.assign(result.values,dispatchRateFacts(row));
-            if(profile==='comparison')Object.assign(result.values,funnelFacts(row));
+            if(profile==='member_progress'||profile==='summary_core'||profile==='weekly_report')Object.assign(result.values,{valid_rate:total?Math.round(valid/total*10_000)/100:0});
+            if(firstDispatchProfiles.has(profile))Object.assign(result.values,dispatchRateFacts(row));
+            if(funnelProfiles.has(profile))Object.assign(result.values,funnelFacts(row));
           }
           if(profile==='customer_quality'&&customerQualityStars.reduce((total,field)=>total+result.values[field],0)>result.values[customerQualityTotal]){
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_STATS_CONFLICT')));

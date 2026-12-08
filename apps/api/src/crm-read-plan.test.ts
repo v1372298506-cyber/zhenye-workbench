@@ -66,6 +66,19 @@ describe('scoped CRM read plans',()=>{
     expect(await readWeeklySections({summary,summaries},week,month,'week')).toEqual({week:{values:{total_customers:7}}});
     expect(summary).toHaveBeenCalledExactlyOnceWith(week,8);expect(summaries).not.toHaveBeenCalled();
   });
+  it('uses the requested report projection and reads an identical month window once',async()=>{
+    const month={startDate:'2026-10-01',endDate:'2026-10-18',brand:'YEMEI' as const,crmEmployeeIds:['9'],bindingRequired:true};
+    const value={values:{total_customers:7,first_dispatch_customers:6,gmv:20}};
+    const full=vi.fn(),report=vi.fn().mockResolvedValue(value),goals=vi.fn().mockResolvedValue({values:{first_dispatch_customers:6,gmv:20}});
+    const reader=vi.fn(profile=>({summary:profile==='weekly_report'?report:goals,summaries:vi.fn()}));
+    const client={summary:full,summaries:vi.fn(),reader};
+    expect(await readWeeklySections(client,month,{...month},'all',true)).toEqual({week:value,monthData:value});
+    expect(report).toHaveBeenCalledExactlyOnceWith(month,8);
+    expect(goals).not.toHaveBeenCalled();
+    expect(await readWeeklySections(client,{...month,startDate:'2026-10-12'},month,'month',true)).toEqual({monthData:{values:{first_dispatch_customers:6,gmv:20}}});
+    expect(goals).toHaveBeenCalledExactlyOnceWith(month,8);
+    expect(full).not.toHaveBeenCalled();
+  });
   it('month goal reads include first dispatch facts without rereading the week',async()=>{
  const week={startDate:'2026-10-12',endDate:'2026-10-18'},month={...week,startDate:'2026-10-01'};
  const summary=vi.fn().mockResolvedValue({values:{first_dispatch_customers:68,gmv:100}}),reader=vi.fn();

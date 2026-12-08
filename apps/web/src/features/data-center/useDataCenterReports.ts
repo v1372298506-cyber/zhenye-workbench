@@ -28,6 +28,7 @@ export function useDataCenterReports({initialView, baseScope, userId, reportQuer
 
   const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams(reportQuery);
+    query.set('summaryProfile','report');
     const failure=(set:(value:string)=>void,label:string)=>(cause:unknown)=>set(cause instanceof Error&&cause.message==='OUTSIDE_SCOPE'?'所选团队不属于当前品牌，请重新选择。':`${label}暂时无法读取，可单独重试；其他模块不受影响。`);
     if(section==='summary'){
       query.set('summaryOnly','true');

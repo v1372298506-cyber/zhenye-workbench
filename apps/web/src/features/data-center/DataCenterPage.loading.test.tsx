@@ -86,7 +86,7 @@ it('stops in-flight weekly reads on sales and only refreshes sales summary for a
   await act(async()=>vi.advanceTimersByTime(220));
   await flush();
   expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual([
-    '/metrics/data-center?brand=YEMEI&startDate=2026-10-01&endDate=2026-10-17&teamId=team-a&summaryOnly=true',
+    '/metrics/data-center?brand=YEMEI&startDate=2026-10-01&endDate=2026-10-17&teamId=team-a&summaryProfile=report&summaryOnly=true',
   ]);
 });
 

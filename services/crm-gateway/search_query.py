@@ -32,7 +32,10 @@ import analytics_addons
 
 _logger = logging.getLogger("uvicorn.error")
 DEAL_FILING_PROFILE = "deal_filing_breakdown"
-CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "management", "dispatch_goal"})
+CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "management", "dispatch_goal",
+                                         "weekly_report", "weekly_month"})
+ADDON_OPERATIONS = frozenset({"summary", "comparison", "member_progress", "ranking", "trend", "management",
+                              "weekly_report", "weekly_month"})
 
 class SearchQueries(DirectQueries):
     def __init__(self, client: OpenPlatformClient, budget_seconds: float = 40, *, analytics_enabled: bool = False,
@@ -126,6 +129,10 @@ class SearchQueries(DirectQueries):
             # explicit and never changes the full-summary contract.
             selected = {FACTS[field] for field in FACT_PROFILES[operation]}
             results = self._calculate("historical_summary" if operation == "historical_value" else "summary_core_compat" if operation in {"member_progress_core", "summary_core", "sales_core", "performance"} else "summary", scopes, limit, budget_seconds)
+            if operation in {"weekly_report", "weekly_month"}:
+                selected |= {"dispatch_rate_total_customers", "funnel_warning"}
+            if operation == "weekly_report":
+                selected |= {"wechat_passed_customers", "wechat_pass_rate", "arrival_customers"}
             return [{"rows": [{key: value for key, value in item["rows"][0].items() if key in selected | {"metric_source", "data_as_of", "warning", "first_dispatch_customers", "dispatch_rate_warning", "dispatch_rate_basis"}}]} if "rows" in item else item for item in results]
         started = time.monotonic()
         deadline = started + (self.budget_seconds if budget_seconds is None else budget_seconds)
@@ -225,10 +232,13 @@ class SearchQueries(DirectQueries):
             selected = ['first_dispatched_customers']
         elif operation == MEMBER_PROGRESS_RATE_PROFILE:
             selected = list(MEMBER_PROGRESS_RATE_FIELDS)
-        addon_fields = (list(analytics_addons.S01) if operation in {'summary','comparison'} else ['first_dispatched_customers'])+['total_customers']
+        addon_fields = list(analytics_addons.S01) if operation in {'summary','comparison','weekly_report'} else ['first_dispatched_customers']
+        if operation != 'weekly_month':
+            addon_fields += ['total_customers']
         if operation=='comparison':
             addon_fields=[field for field in addon_fields if field in self.analytics.supported_metrics]
-        addon_available = operation in {'summary','comparison','member_progress','ranking','trend','management'} and len(addon_fields)>1 and set(addon_fields)<=self.analytics.supported_metrics
+        addon_available = (operation in ADDON_OPERATIONS and addon_fields!=['total_customers']
+                           and set(addon_fields)<=self.analytics.supported_metrics)
         # Combine only when the catalog also permits employee filtering for
         # EVERY selected metric. Otherwise retain the verified two-stage path.
         # The analytics contract allows at most ten metrics in one query. The
@@ -274,8 +284,8 @@ class SearchQueries(DirectQueries):
                                                                metrics, source, results, deadline)
                 recover_quality_totals(self, plans, queried, all_brand_channels, metrics, deadline)
                 return quality_distributions(scopes, owners, queried, source, results)
-            if operation=='comparison' and inline_addons:
-                queried=self._recover_comparison_core(scopes,owners,queried,metrics,deadline)
+            if operation in {'comparison','weekly_report','weekly_month'} and inline_addons:
+                queried=self._recover_core_with_funnel_warning(operation,scopes,owners,queried,metrics,deadline)
             if operation in CURRENT_SNAPSHOT_OPERATIONS:
                 for index, planned, _, _ in owners:
                     if queried[planned].get("current_snapshot") and not scopes[index].get("allow_current_snapshot"):
@@ -308,7 +318,7 @@ class SearchQueries(DirectQueries):
                            and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
             # Share one request-local read across successful member scopes;
             # neither retry failed facts nor scan six unused trend months.
-            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"} else None
+            rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in ADDON_OPERATIONS else None
             for index, planned, channels, filters in owners:
                 if results[index] is not None:
                     continue
@@ -331,7 +341,7 @@ class SearchQueries(DirectQueries):
                     except OpenPlatformError as error:
                         results[index] = {"error": {"status": error.status, "detail": error.detail}}
                         continue
-                if operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"}:
+                if operation in ADDON_OPERATIONS:
                     scope = scopes[index]
                     if rate_source is not None and not value.get("current_snapshot") and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
                         value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}
@@ -349,9 +359,9 @@ class SearchQueries(DirectQueries):
             "errorCodes": sorted({result["error"]["detail"] for result in results if "error" in result})}, separators=(",", ":")))
         return results
 
-    def _recover_comparison_core(self, scopes, owners, queried, metrics, deadline):
+    def _recover_core_with_funnel_warning(self, operation, scopes, owners, queried, metrics, deadline):
         # The compact request can hit an upstream optional-metric failure.
-        # Recover the six core facts for those scopes only; never requery a
+        # Recover core facts for those scopes only; never requery a
         # forbidden scope or an already successful item.
         recoverable = {"OPEN_PLATFORM_DATA_UNAVAILABLE", "OPEN_PLATFORM_QUERY_TIMEOUT",
                        "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE", "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE",
@@ -361,7 +371,7 @@ class SearchQueries(DirectQueries):
             if queried[original].get("error", {}).get("detail") not in recoverable:
                 continue
             scope=scopes[index]
-            body=analytics_query(scope["date_from"], scope["date_to"], filters, FACT_PROFILES["comparison"])
+            body=analytics_query(scope["date_from"], scope["date_to"], filters, FACT_PROFILES[operation])
             key=json.dumps(body, sort_keys=True)
             if key not in keys:
                 keys[key]=len(plans)
@@ -369,7 +379,7 @@ class SearchQueries(DirectQueries):
             retry_owners.append((index,keys[key],channels,filters))
         if not plans or time.monotonic() >= deadline:
             return queried
-        recovered,_=self._analytics_scope_facts("comparison",scopes,retry_owners,plans,metrics,deadline)
+        recovered,_=self._analytics_scope_facts(operation,scopes,retry_owners,plans,metrics,deadline)
         by_scope={index: recovered[plan] for index,plan,_,_ in retry_owners}
         for index,original,_,_ in owners:
             value=by_scope.get(index)

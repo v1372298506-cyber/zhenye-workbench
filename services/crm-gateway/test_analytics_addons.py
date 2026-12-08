@@ -62,18 +62,40 @@ class AddonsTest(unittest.TestCase):
         self.assertEqual(set(calls[0]['metrics']),set(S01)|{'total_customers','valid_customers','dispatched_customers',
                          'current_channel_deal_customers','deal_gmv_current_channel','deal_orders'})
 
-    def test_comparison_recovers_core_after_combined_attribution_failure(self):
-        p,r=self.comparison_reader()
-        def fail_combined(response,body):
-            if 'first_dispatched_customers' in body.get('metrics',[]):
-                response['rows'][0]['metrics']['dispatched_customers']={'status':'unavailable','value':None,'reason':'attribution_incomplete'}
-            return response
-        p.transform=fail_combined
-        scope=r.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
-        value=r.projected_summaries([scope],'comparison')[0]['rows'][0]
-        self.assertEqual(value['dispatch_customers'],2)
-        self.assertNotIn('first_dispatch_customers',value)
-        self.assertIn('ATTRIBUTION_INCOMPLETE',value['funnel_warning'])
+    def test_weekly_uses_one_ten_metric_query_and_month_uses_one_two_metric_query(self):
+        provider, reader = self.comparison_reader()
+        scope = reader.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        baseline = reader.summary('2026-10-13','2026-10-13','ZHENYAN',['1'])
+        provider.calls.clear()
+        report = reader.projected_summaries([scope],'weekly_report')[0]['rows'][0]
+        month = reader.projected_summaries([scope],'weekly_month')[0]['rows'][0]
+        calls = [body for _,path,body in provider.calls if path.endswith('/query')]
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(calls[0]['metrics']),10)
+        self.assertEqual(set(calls[1]['metrics']),{'first_dispatched_customers','deal_gmv_current_channel'})
+        self.assertEqual(calls[0]['filters'],calls[1]['filters'])
+        self.assertEqual(calls[0]['filters']['employee_ids'],['1'])
+        for key in ('total_customers','dispatch_customers','dispatch_deal_customers','first_dispatch_customers','wechat_pass_rate','arrival_customers','deal_amount','deal_orders'):
+            self.assertEqual(report[key],baseline[key])
+        self.assertEqual(month['first_dispatch_customers'],baseline['first_dispatch_customers'])
+        self.assertEqual(month['deal_amount'],baseline['deal_amount'])
+        self.assertFalse(any('/dispatches/' in path or '/customers/' in path or '/deals/' in path for _,path,_ in provider.calls))
+
+    def test_comparison_and_weekly_projections_recover_core_after_combined_attribution_failure(self):
+        for profile, field in (('comparison','dispatched_customers'),('weekly_report','dispatched_customers'),
+                               ('weekly_month','deal_gmv_current_channel')):
+            with self.subTest(profile=profile):
+                p,r=self.comparison_reader()
+                def fail_combined(response,body):
+                    if 'first_dispatched_customers' in body.get('metrics',[]):
+                        response['rows'][0]['metrics'][field]={'status':'unavailable','value':None,'reason':'attribution_incomplete'}
+                    return response
+                p.transform=fail_combined
+                scope=r.scope('2026-10-13','2026-10-13','ZHENYAN',['1'])
+                value=r.projected_summaries([scope],profile)[0]['rows'][0]
+                self.assertEqual(value['deal_amount'],0.3)
+                self.assertNotIn('first_dispatch_customers',value)
+                self.assertIn('ATTRIBUTION_INCOMPLETE',value['funnel_warning'])
         self.assertEqual(len([path for _,path,_ in p.calls if path.endswith('/query')]),2)
 
     def test_management_first_dispatch_uses_same_native_metric_as_weekly_summary(self):

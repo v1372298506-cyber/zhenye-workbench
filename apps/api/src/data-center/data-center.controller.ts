@@ -144,7 +144,7 @@ export class DataCenterController {
       teamId,section,period,members,scopeIds:bindingRequired?ids:[],bindingRequired},this.crm);
   }
 
-  @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('summaryOnly') summaryOnly?:string,@Query('rowsOnly') rowsOnly?:string) {
+  @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('summaryOnly') summaryOnly?:string,@Query('rowsOnly') rowsOnly?:string,@Query('summaryProfile') summaryProfile?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
     const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
@@ -156,7 +156,7 @@ export class DataCenterController {
     const selected=userId?allowedMembers.filter((member)=>member.id===userId):(department||teamId)?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     const scope={startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!(department||teamId||userId)};
     return readDataCenterSummary({scope,brand,startDate,endDate,teamId,userId,teams:scopedTeams,
-      members:allowedMembers,selected,summaryOnly,rowsOnly},this.crm);
+      members:allowedMembers,selected,summaryOnly,rowsOnly,projected:summaryOnly==='true'&&summaryProfile==='report'&&directCrmQueries()},this.crm);
   }
 
   @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='',@Query('groupBy') groupBy='member',@Query('teamIds') requestedTeamIds='') {
@@ -189,7 +189,7 @@ export class DataCenterController {
     return readMemberComparison({teams,members,startDate,endDate,section,requestedIds},context);
   }
 
-  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string) {
+  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string,@Query('summaryProfile') summaryProfile?:string) {
     const actor=currentUser(id);
     const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
@@ -203,7 +203,7 @@ export class DataCenterController {
     const periodMembers=userId?allowedMembers.filter(member=>member.id===userId):allowedMembers;const operators=userId?periodMembers:periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
     const scope={brand,...weeklyCrmScope(department?true:teamId||userId,crmEmployeeIds)};
     return readWeeklyReport({brand,scope,startDate,endDate,teamId,userId,teamIds,section,includeSummary,operators,
-      departmentTargets:!!actor.departmentAccess},store,this.crm);
+      departmentTargets:!!actor.departmentAccess,projected:summaryProfile==='report'&&directCrmQueries()},store,this.crm);
   }
 
   @Get('metrics/weekly-report/cycle') async weeklyReportCycle(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {

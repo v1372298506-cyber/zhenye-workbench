@@ -82,6 +82,22 @@ describe('consumer-specific necessary facts',()=>{
   const [result]=await new CrmGatewayClient().facts('management',[scope]);
   expect(result.values).toMatchObject({dispatch_customers:7,first_dispatch_customers:2,dispatch_rate:20});
  });
+ it('weekly projections retain first dispatch, funnel fields, and same-snapshot freshness',async()=>{
+  const row={...source,deal_orders:4,first_dispatch_customers:2,dispatch_rate_basis:'first-dispatched-v2',dispatch_rate_total_customers:10,
+   wechat_pass_rate:40,arrival_customers:0,current_snapshot:true,data_as_of:'2026-10-27T09:57:00+08:00'};
+  const fetch=vi.fn(async(_url:string,_options:{body:string})=>({ok:true,json:async()=>({results:[{rows:[row]}]})}));
+  vi.stubGlobal('fetch',fetch);
+  const crm=new CrmGatewayClient();
+  const [report]=await crm.facts('weekly_report',[{...scope,allowCurrentSnapshot:true}]);
+  const [month]=await crm.facts('weekly_month',[scope]);
+  expect(report).toMatchObject({currentSnapshot:true,dataAsOf:row.data_as_of,
+   values:{total_customers:10,dispatch_rate:20,first_dispatch_customers:2,wechat_pass_rate:40,arrival_customers:0}});
+  expect(report.values).not.toHaveProperty('dispatch_organizations');
+  expect(JSON.parse(fetch.mock.calls[0][1].body).queries[0]).toMatchObject({allow_current_snapshot:true});
+  expect(JSON.parse(fetch.mock.calls[1][1].body).queries[0].measures).toEqual(['deal_amount']);
+  expect(month.values).toMatchObject({gmv:source.deal_amount,first_dispatch_customers:2});
+  expect(month.values).not.toHaveProperty('arrival_customers');
+ });
  it('missing first dispatch preserves management customer counts without inventing the dispatch value',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({results:[{rows:[source]}]})})));
   const [result]=await new CrmGatewayClient().facts('management',[scope]);
