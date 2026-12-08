@@ -1,4 +1,4 @@
-"""Scoped customer, dispatch and deal aggregations shared by gateway read modes."""
+"""Scoped customer, dispatch and deal aggregations."""
 from __future__ import annotations
 from collections import defaultdict
 from datetime import date
@@ -34,6 +34,7 @@ class Metrics:
         self._deals: dict[str, dict[str, Any]] | None = None
         self._deal_items: list[dict[str, Any]] | None = None
         self._channels: list[dict[str, Any]] | None = None
+        self._brand_channels: dict[str, set[str]] | None = None
         self._employees: dict[str, dict[str, Any]] | None = None
         self._projects: dict[str, Any] | None = None
         self._project_types: dict[str, dict[str, Any]] | None = None
@@ -163,24 +164,30 @@ class Metrics:
     def channel_scope(self, brand: str, employee_ids: list[str]) -> tuple[set[str], str | None]:
         if brand not in {"ZHENYAN", "YEMEI", "ALL"}:
             raise HTTPException(400, "invalid brand")
-        by_brand: set[str] = set()
-        for row in self.channels:
-            if self._deleted(row):
-                continue
-            name = str(row.get("channel_name") or "")
-            category_path = " ".join(self._tree_path(self.channel_types, row.get("channel_type_id")))
-            channel_id = str(row.get("channel_id"))
-            scope_label = f"{category_path} {name}"
-            is_zhenyan = "帧颜" in scope_label
-            is_yemei = "野美" in scope_label or "智美星翰" in scope_label
-            # The super-admin "ALL" tab is the union of the two workbench
-            # brands, never every unrelated CRM channel.
-            if (brand == "ALL" and (is_zhenyan or is_yemei)) or (brand == "ZHENYAN" and is_zhenyan) or (brand == "YEMEI" and is_yemei):
-                by_brand.add(channel_id)
+        if self._brand_channels is None:
+            by_brand_id = {"ZHENYAN": set(), "YEMEI": set()}
+            paths = {}
+            for row in self.channels:
+                if self._deleted(row):
+                    continue
+                value = row.get("channel_type_id")
+                type_id = str(value) if value is not None else ""
+                if type_id not in paths:
+                    paths[type_id] = " ".join(self._tree_path(self.channel_types, type_id))
+                label = f"{paths[type_id]} {row.get('channel_name') or ''}"
+                channel_id = str(row.get("channel_id"))
+                if "帧颜" in label:
+                    by_brand_id["ZHENYAN"].add(channel_id)
+                if "野美" in label or "智美星翰" in label:
+                    by_brand_id["YEMEI"].add(channel_id)
+            # ALL is the union of the Workbench brands, not all CRM channels.
+            by_brand_id["ALL"] = by_brand_id["ZHENYAN"] | by_brand_id["YEMEI"]
+            self._brand_channels = by_brand_id
+        by_brand = self._brand_channels[brand]
         if not by_brand:
             return set(), "CRM品牌渠道映射为空"
         if not employee_ids:
-            return by_brand, None
+            return by_brand.copy(), None
         managed: set[str] = set()
         for employee_id in employee_ids:
             row = self.employees.get(str(employee_id))
@@ -371,8 +378,7 @@ class Metrics:
         delta = (end - start).days
         return delta if delta >= 0 else None
 
-    def recent_deals(self, month: str, brand: str, employee_ids: list[str], limit: int) -> list[dict[str, Any]]:
-        start, end = month_range(month)
+    def recent_deals(self, start: str, end: str, brand: str, employee_ids: list[str], limit: int) -> list[dict[str, Any]]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return []

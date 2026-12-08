@@ -26,25 +26,19 @@ class FakeProvider:
 
 
 class DirectQueryTest(unittest.TestCase):
-    def test_default_does_not_create_a_mirror_or_sync_worker(self):
-        with patch.dict("os.environ", {"OPEN_PLATFORM_READ_MODE": "direct"}), patch("app.threading.Thread") as thread, patch("app.CrmMirror") as mirror:
-            app.start_sync_worker()
-            thread.assert_not_called()
+    def test_retired_mirror_mode_is_rejected_without_accessing_the_provider(self):
+        app.direct_queries.cache_clear()
+        self.addCleanup(app.direct_queries.cache_clear)
+        with patch.dict("os.environ", {"OPEN_PLATFORM_READ_MODE": "legacy-mirror"}), patch("app.SearchQueries.configured") as configure:
             with self.assertRaises(OpenPlatformError) as error:
-                app.mirror()
-            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_REQUIRED")
-            mirror.assert_not_called()
+                app.direct_queries()
+            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_NOT_CONFIGURED")
+            self.assertEqual(app.health(), {"status": "unconfigured"})
+            configure.assert_not_called()
 
-    def test_manual_sync_is_disabled_in_direct_mode_too(self):
-        import sync_open_platform
-        with patch.dict("os.environ", {"OPEN_PLATFORM_READ_MODE": "direct"}), patch("sys.argv", ["sync_open_platform.py", "--incremental"]), patch("sync_open_platform.CrmMirror") as mirror:
-            with self.assertRaises(OpenPlatformError) as error:
-                sync_open_platform.main()
-            self.assertEqual(error.exception.detail, "OPEN_PLATFORM_QUERY_REQUIRED")
-            mirror.assert_not_called()
-
-    def test_missing_provider_query_is_explicit_and_never_opens_sqlite(self):
-        with patch.dict("os.environ", {"OPEN_PLATFORM_READ_MODE": "direct", "OPEN_PLATFORM_DIRECT_QUERY_PATH": ""}), patch("app.mirror", side_effect=AssertionError("must not read mirror")):
+    def test_missing_provider_credentials_are_explicit(self):
+        self.addCleanup(app.direct_queries.cache_clear)
+        with patch.dict("os.environ", {}, clear=True):
             app.direct_queries.cache_clear()
             self.assertEqual(app.health(), {"status": "unconfigured"})
             with self.assertRaises(OpenPlatformError) as error:
@@ -110,11 +104,11 @@ class DirectQueryTest(unittest.TestCase):
         self.assertEqual(provider.calls[0][2]["scope"]["date_from"], "2009-01-01")
         self.assertEqual(provider.calls[0][2]["operation"], "historical_summary")
 
-    def test_gateway_48_item_batch_does_not_read_mirror(self):
+    def test_gateway_48_item_batch_uses_one_provider_call(self):
         provider = FakeProvider({"results": [{"key": str(index), "data": summary()} for index in range(48)]})
         direct = DirectQueries(provider, "/api/open/workbench/v1/query")
         body = app.BatchQuery(queries=[app.Query(version="1.0", measures=list(app.ALLOWED_MEASURES), filters=[app.Filter(field="date", op="eq", value="2026-10-13"), app.Filter(field="crm_employee_ids", op="eq", value=str(10001 + index))]) for index in range(48)])
-        with patch("app.authorize"), patch("app.direct_queries_enabled", return_value=True), patch("app.direct_queries", return_value=direct), patch("app.mirror", side_effect=AssertionError("must not read mirror")):
+        with patch("app.authorize"), patch("app.direct_queries", return_value=direct):
             value = app.query_batch(body)
         self.assertEqual(len(value["results"]), 48)
         self.assertEqual(len(provider.calls), 1)
@@ -146,7 +140,7 @@ class DirectQueryTest(unittest.TestCase):
         self.assertEqual(values[0]["rows"][0]["dispatch_customers"], 100)
 
     def test_throttle_does_not_wait_beyond_direct_deadline(self):
-        settings = OpenPlatformSettings("https://example.test", "test", "test", "Workbench-Test/1.0", "2024-01-01", request_interval_seconds=1, retry_max_attempts=0, request_deadline_seconds=.01)
+        settings = OpenPlatformSettings("https://example.test", "test", "test", "Workbench-Test/1.0", request_interval_seconds=1, retry_max_attempts=0, request_deadline_seconds=.01)
         calls = []
         client = OpenPlatformClient(settings, lambda request, timeout: calls.append(request))
         client._last_request_at = time.monotonic()

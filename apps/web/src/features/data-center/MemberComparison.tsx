@@ -77,15 +77,15 @@ const rowIds = (rows:ComparisonRow[]) => rows.map(row => row.id).sort().join(','
 const emptyRows: ComparisonData['rows'] = [];
 const emptyTeams: ComparisonData['teams'] = [];
 
-export function MemberComparison({brand,startDate,endDate,active,canCompareTeams=false}: {
-  brand:string; startDate:string; endDate:string; active:boolean; canCompareTeams?:boolean;
+export function MemberComparison({brand,departmentId,startDate,endDate,active,canCompareTeams=false}: {
+  brand:string; departmentId?:string; startDate:string; endDate:string; active:boolean; canCompareTeams?:boolean;
 }) {
   const [mode,setMode] = useState<'member' | 'team'>('member');
   const groupBy = canCompareTeams ? mode : 'member';
   const byTeam = groupBy === 'team';
   const columns = byTeam ? teamComparisonColumns : comparisonColumns;
   const entityName = byTeam ? '团队' : '成员';
-  const baseQuery = new URLSearchParams({brand,startDate,endDate}).toString();
+  const baseQuery = new URLSearchParams({brand,startDate,endDate,...(departmentId?{departmentId}:{})}).toString();
   const scope = byTeam ? `${baseQuery}&groupBy=team` : baseQuery;
   const [loaded,setLoaded] = useState<{scope:string; revision:number; data:ComparisonData}>();
   const [busy,setBusy] = useState(false);
@@ -241,7 +241,7 @@ export function MemberComparison({brand,startDate,endDate,active,canCompareTeams
     </div>
     <div className="comparison-toolbar">
       <div className="comparison-filters">
-        {departments.length > 1 && <select aria-label="对比部门" value={department} onChange={event => {
+        {!departmentId && departments.length > 1 && <select aria-label="对比部门" value={department} onChange={event => {
           setDepartment(event.target.value);
           setTeam('');
           setSelectedTeams([]);

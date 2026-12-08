@@ -54,7 +54,7 @@ class V14ProtocolTest(unittest.TestCase):
             self.assertNotIn('filters',body);self.assertNotIn('properties',body)
             sent.append(body)
             return 200,b'{"results":[{"customer_id":"9007199254740993123","customer_name":"private-name","phone_number":["private-phone"]}],"paging":{}}','application/json'
-        settings=OpenPlatformSettings('https://example.test','fake-key','fake-secret','offline-test','2024-01-01',0,0,0)
+        settings=OpenPlatformSettings('https://example.test','fake-key','fake-secret','offline-test',0,0,0)
         client=OpenPlatformClient(settings,transport)
         rows,after=client.search_page('customers',filters=[{'field':'customer_id','op':'in','values':['9007199254740993123']}],properties=['customer_id'])
         self.assertEqual(rows,[{'customer_id':'9007199254740993123'}]);self.assertIsNone(after)
@@ -62,7 +62,7 @@ class V14ProtocolTest(unittest.TestCase):
 
     def test_retired_project_endpoints_are_not_called_even_by_shared_client(self):
         def forbidden(*args):self.fail('retired endpoint must never be sent')
-        settings=OpenPlatformSettings('https://example.test','fake-key','fake-secret','offline-test','2024-01-01',0,0,0)
+        settings=OpenPlatformSettings('https://example.test','fake-key','fake-secret','offline-test',0,0,0)
         client=OpenPlatformClient(settings,forbidden)
         for kind in ('dispatch-items','deal-items'):
             with self.assertRaises(OpenPlatformError) as error:client.search_page(kind)

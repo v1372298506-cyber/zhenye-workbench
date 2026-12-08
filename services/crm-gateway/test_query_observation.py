@@ -27,7 +27,7 @@ class QueryObservationTest(unittest.TestCase):
             self.assertEqual(source_timings()['customers/search']['transportMs'], 4000)
         self.assertEqual(source_timings(), {})
     def test_records_numeric_stage_totals_without_payload_or_credentials(self):
-        settings=OpenPlatformSettings('https://example.test','fake-app-key','fake-secret','test','2024-01-01',request_interval_seconds=0,retry_max_attempts=0)
+        settings=OpenPlatformSettings('https://example.test','fake-app-key','fake-secret','test',request_interval_seconds=0,retry_max_attempts=0)
         client=OpenPlatformClient(settings,lambda request,timeout:(200,b'{"results":[],"customer_name":"do-not-log"}','application/json'))
         with observe_source():
             client.request('POST','/api/open/crm/v1/customers/search',{'customer_id':['private-id']})
@@ -40,7 +40,7 @@ class QueryObservationTest(unittest.TestCase):
         self.assertEqual(source_timings(),{})
 
     def test_timeout_and_throttle_failure_are_observed_without_error_text(self):
-        settings=OpenPlatformSettings('https://example.test','fake','fake','test','2024-01-01',request_interval_seconds=0,retry_max_attempts=0)
+        settings=OpenPlatformSettings('https://example.test','fake','fake','test',request_interval_seconds=0,retry_max_attempts=0)
         def timeout(request,seconds):raise TimeoutError('private-error-body')
         client=OpenPlatformClient(settings,timeout)
         with observe_source():

@@ -16,9 +16,11 @@ class PacingStopped(RuntimeError):
 
 class SourcePacer:
     WINDOW_SECONDS = 60.0
+    PATH_WINDOW_SECONDS = 10.0
+    PAGE_INTERVAL_SECONDS = .125
     LEGACY = "legacy"
 
-    def __init__(self, interval, *, condition=None, clock=None, cooldowns=None):
+    def __init__(self, interval, *, condition=None, clock=None, cooldowns=None, paged_paths=()):
         # Per-path use is explicitly enabled by the caller only for its known
         # credential contract. Unknown/invalid pacing never creates an unlimited
         # bucket; it falls back to a slower conservative interval.
@@ -30,16 +32,25 @@ class SourcePacer:
         self.cooldowns = cooldowns or (lambda: (0.0, 0.0))
         self._starts = deque()
         self._last_by_path = {}
+        # Cursor reads may use a shorter gap at the default setting, while
+        # staying at the previous sustained per-path rate and app-wide quota.
+        self._paged_starts = {path: deque() for path in paged_paths} if self.interval == .3 else {}
+        self._paged_limit = math.floor(self.PATH_WINDOW_SECONDS / self.interval)
         self._last_any = float("-inf")
         self._last_legacy = float("-inf")
         self._tickets = {}
         self._sequence = 0
 
     def _ready_at(self, ticket):
-        path, _statistics = self._tickets[ticket]
+        path, continuation = self._tickets[ticket]
         if path == self.LEGACY:
             return self._last_any + self.interval
-        return max(self._last_by_path.get(path, float("-inf")), self._last_legacy) + self.interval
+        interval = self.PAGE_INTERVAL_SECONDS if continuation else self.interval
+        ready = max(self._last_by_path.get(path, float("-inf")) + interval, self._last_legacy + self.interval)
+        starts = self._paged_starts.get(path)
+        if starts and len(starts) >= self._paged_limit:
+            ready = max(ready, starts[0] + self.PATH_WINDOW_SECONDS)
+        return ready
 
     def _head(self, ticket):
         path = self._tickets[ticket][0]
@@ -51,7 +62,7 @@ class SourcePacer:
     def _eligible(self, ticket, now):
         return self._head(ticket) and not self._legacy_before(ticket) and self._ready_at(ticket) <= now
 
-    def acquire(self, path, *, independent, statistics=False, deadline=None,cancel_check=None):
+    def acquire(self, path, *, independent, statistics=False, deadline=None, cancel_check=None, continuation=False):
         # A one-per-minute budget alone is not conservative when the original
         # interval exceeds a minute (e.g. 90s). Preserve that full global gap,
         # even between different documented paths, rather than rounding it down.
@@ -59,7 +70,7 @@ class SourcePacer:
         with self.condition:
             ticket = self._sequence
             self._sequence += 1
-            self._tickets[ticket] = (key, statistics)
+            self._tickets[ticket] = (key, continuation and key in self._paged_starts)
             self.condition.notify_all()
             try:
                 while True:
@@ -74,6 +85,9 @@ class SourcePacer:
                         raise PacingStopped("DEADLINE")
                     while self._starts and self._starts[0] <= now - self.WINDOW_SECONDS:
                         self._starts.popleft()
+                    for starts in self._paged_starts.values():
+                        while starts and starts[0] <= now - self.PATH_WINDOW_SECONDS:
+                            starts.popleft()
                     capacity = len(self._starts) < self.application_limit
                     eligible = [sequence for sequence in self._tickets if self._eligible(sequence, now)] if capacity else []
                     if eligible and ticket == min(eligible):
@@ -83,6 +97,8 @@ class SourcePacer:
                             self._last_legacy = now
                         else:
                             self._last_by_path[key] = now
+                            if key in self._paged_starts:
+                                self._paged_starts[key].append(now)
                         return now
 
                     # Each blocked path has one timer-bearing head. Followers

@@ -68,7 +68,7 @@ class LeadSummaryTest(unittest.TestCase):
 
     def test_internal_route_is_authorized_and_does_not_allow_other_measures(self):
         provider = Provider(); reader = SearchQueries(provider)
-        with patch.object(app, 'authorize') as auth, patch.object(app, 'direct_queries_enabled', return_value=True), patch.object(app, 'direct_queries', return_value=reader):
+        with patch.object(app, 'authorize') as auth, patch.object(app, 'direct_queries', return_value=reader):
             value = app.lead_summary_batch(self.body(), 'Bearer test-token')
             auth.assert_called_once_with('Bearer test-token')
             self.assertEqual(value['results'][0]['rows'][0]['valid_customers'], 1)
@@ -80,7 +80,7 @@ class LeadSummaryTest(unittest.TestCase):
     def test_explicit_aggregate_compatibility_never_invents_external_operation(self):
         reader = Mock(spec=DirectQueries)
         reader.summaries.return_value = [{'rows': [{'valid_customers': 7, 'deal_amount': 99, 'metric_source': 'OPEN_PLATFORM_QUERY'}]}]
-        with patch.object(app, 'authorize'), patch.object(app, 'direct_queries_enabled', return_value=True), patch.object(app, 'direct_queries', return_value=reader):
+        with patch.object(app, 'authorize'), patch.object(app, 'direct_queries', return_value=reader):
             self.assertEqual(app.lead_summary_batch(self.body(), 'Bearer test-token')['results'],
                 [{'rows': [{'valid_customers': 7, 'metric_source': 'OPEN_PLATFORM_QUERY'}]}])
             reader.summaries.assert_called_once_with([DirectQueries.scope('2026-10-10', '2026-10-13', 'YEMEI', ['2'])], False)

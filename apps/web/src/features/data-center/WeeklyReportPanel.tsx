@@ -15,10 +15,10 @@ import type { WeeklyCore, WeeklyMonth } from './report-types';
 import './weekly-dispatch-value.css';
 
 export function WeeklyReportPanel({
-  range, brand, teamId, userId, monthlyGoalLabel, weekly, monthly, weeklyLoading, monthLoading,
+  range, brand, departmentId, teamId, userId, monthlyGoalLabel, weekly, monthly, weeklyLoading, monthLoading,
   weeklyDispatchQuery, weeklyDispatchActive, qualitySummary, qualityKey, refreshWeek, refreshMonth,
 }: {
-  range: [Dayjs, Dayjs]; brand: BrandKey; teamId?: string; userId?: string; monthlyGoalLabel: string;
+  range: [Dayjs, Dayjs]; brand: BrandKey; departmentId?:string; teamId?: string; userId?: string; monthlyGoalLabel: string;
   weekly?: WeeklyCore; monthly?: WeeklyMonth; weeklyLoading: boolean; monthLoading: boolean;
   weeklyDispatchQuery: string; weeklyDispatchActive: boolean; qualitySummary: ReturnType<typeof useCustomerQualitySummary>;
   qualityKey: string; refreshWeek: () => void; refreshMonth: () => void;
@@ -48,8 +48,8 @@ export function WeeklyReportPanel({
       <Row gutter={[14,14]}>{goalCards.map(item=>{
         const monthActual=monthReliable?item.monthValue:null;
         const periodActual=weeklyReliable?item.periodValue:null;
-        const monthProgress=item.target&&monthActual!=null?progress(monthActual,item.target):null;
-        const periodProgress=item.periodTarget&&periodActual!=null?progress(periodActual,item.periodTarget):null;
+        const monthProgress=!monthly?.monthData.currentSnapshot&&item.target&&monthActual!=null?progress(monthActual,item.target):null;
+        const periodProgress=!weekly?.currentSnapshot&&item.periodTarget&&periodActual!=null?progress(periodActual,item.periodTarget):null;
         return <Col xs={24} md={12} key={item.label}>
           <div className="weekly-goal-card">
             <b>{item.label}</b>
@@ -68,6 +68,7 @@ export function WeeklyReportPanel({
           </div>
         </Col>;
       })}</Row>
+      {monthly?.monthData.currentSnapshot&&monthly.monthData.dataAsOf!==weekly?.dataAsOf&&<CrmDataStatus compact data={{...monthly.monthData,source:'CRM_GATEWAY'}}/>}
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       {monthReliable&&monthly?.monthData.firstDispatchCustomers==null&&<Typography.Text type="warning">月度派单进度待确认</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本期新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="本期工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>
@@ -84,7 +85,7 @@ export function WeeklyReportPanel({
         <Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。当月建档成交金额统计所选期间内建档与成交同月的有效成交。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>
         {renderMetrics(backMetrics,'weekly-back-metric-row',<>
           <Col xs={12} md={6} xl={4}><WeeklyAverageDealCycle query={weeklyDispatchQuery} active={weeklyDispatchActive}/></Col>
-          <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
+          <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} departmentId={departmentId} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
         </>)}
       </div>
       {weeklyReliable&&week&&(week.firstDispatchCustomers==null||week.arrivalCustomers==null||week.wechatPassRate==null)&&

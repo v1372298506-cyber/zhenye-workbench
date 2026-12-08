@@ -1,7 +1,7 @@
 import type { CrmGatewayClient, GatewayScope } from '../crm-gateway';
 import { withCrmPriority } from '../crm-priority';
 import { readWeeklySections } from '../crm-read-plan';
-import { beijingMemberDate, hasMissingDispatchBinding, memberInPeriod, shiftDate, shiftMonth } from '../report-period';
+import { beijingMemberDate, hasMissingDispatchBinding, memberInPeriod, shanghaiDate, shiftDate, shiftMonth } from '../report-period';
 import type { StoredMember, WorkbenchStore } from '../store';
 import { consistentAverageOrderValue, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyRate } from '../weekly-report';
 
@@ -11,11 +11,12 @@ type WeeklyScope = {
   startDate: string;
   endDate: string;
   teamId?: string | null;
+  departmentId?: string;
 };
 type OutcomeScope = {scope: GatewayScope; hasUnbound: boolean};
 
 export async function readWeeklyReport({
-  brand, scope, startDate, endDate, teamId, userId, teamIds, section, includeSummary, operators, departmentTargets,
+  brand, scope, startDate, endDate, teamId, departmentId, userId, teamIds, section, includeSummary, operators, departmentTargets, projected,
 }: WeeklyScope & {
   userId?: string;
   teamIds: Set<string>;
@@ -23,7 +24,8 @@ export async function readWeeklyReport({
   includeSummary?: string;
   operators: StoredMember[];
   departmentTargets: boolean;
-}, store: Pick<WorkbenchStore, 'goals' | 'brandGoals' | 'dailyReports'>, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>) {
+  projected?: boolean;
+}, store: Pick<WorkbenchStore, 'goals' | 'brandGoals' | 'dailyReports'>, crm: Pick<CrmGatewayClient, 'summary' | 'summaries'>&Partial<Pick<CrmGatewayClient,'reader'>>) {
   const month = endDate.slice(0,7);
   const monthStart = `${month}-01`;
   const monthEnd = [endDate, shiftDate(shiftMonth(month,1)+'-01',-1)].sort()[0];
@@ -31,8 +33,9 @@ export async function readWeeklyReport({
   const projectReadSkipped = scope.bindingRequired && !scope.crmEmployeeIds?.length;
 
   // Projects load from their own endpoint after the report summary.
+  const freshness = endDate === shanghaiDate() ? {allowCurrentSnapshot:true} : {};
   const {week, monthData} = await readWeeklySections(
-    crm, {startDate,endDate,...scope}, {startDate:monthStart,endDate:monthEnd,...scope}, section,
+    crm, {startDate,endDate,...scope,...freshness}, {startDate:monthStart,endDate:monthEnd,...scope,...freshness}, section,projected,
   );
   const resolveGoals = (goalMonth: string, memberIds: Set<string>) => {
     const target = (metric: string) => {
@@ -54,8 +57,9 @@ export async function readWeeklyReport({
     gmv: reliableSummaryValue(monthFacts,'gmv'),
     firstDispatchCustomers: reliableSummaryValue(monthFacts,'first_dispatch_customers'),
     syncStatus: monthFacts.syncStatus, warning: monthFacts.warning, syncedAt: monthFacts.syncedAt,
+    dataAsOf: monthFacts.dataAsOf, currentSnapshot: monthFacts.currentSnapshot,
   } : undefined;
-  const reportScope = {brand,startDate,endDate,month,teamId:teamId??null};
+  const reportScope = {brand,startDate,endDate,month,teamId:teamId??null,...(departmentId?{departmentId}:{})};
   if (section === 'month') return {...reportScope,goals,monthData:monthly};
   if (!week) return {error:'WEEKLY_SUMMARY_UNAVAILABLE'};
 
@@ -97,6 +101,7 @@ export async function readWeeklyReport({
     ...reportScope, syncStatus: week.syncStatus, syncedAt: week.syncedAt,
     cacheValidUntil: week.cacheValidUntil, cacheTtlSeconds: week.cacheTtlSeconds,
     warning: week.warning, funnelWarning: week.funnelWarning,
+    metricSource: week.metricSource, dataAsOf: week.dataAsOf, currentSnapshot: week.currentSnapshot,
     projectSyncStatus, projectWarning, goals, periodGoals, coreOutcomes, monthData: monthly,
     ...(includeSummary === 'true' ? {summary:week} : {}),
     week: {

@@ -17,6 +17,29 @@ beforeEach(()=>{
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 const controller=()=>createTestControllers({facts:vi.fn(async(_profile:string,scopes:any[])=>scopes.map(()=>structuredClone(summary))),customerSummaries:vi.fn(async(scopes:any[])=>scopes.map(()=>structuredClone(summary))),employees:vi.fn(async()=>[])});
 describe('production GET write separation',()=>{
+ it('reads only the personal dashboard metrics for the signed-in employee and preserves unknown values',async()=>{
+  state.store.teams[0].brand='YEMEI';
+  const snapshot={...summary,currentSnapshot:true,dataAsOf:'2026-10-27T09:57:00+08:00',
+    values:{total_customers:3,valid_leads:2,dispatch_customers:0,first_dispatch_customers:0}};
+  const facts=vi.fn(async()=>[snapshot]);
+  const fullSummary=vi.fn(async()=>summary);
+  const api=createTestControllers({facts,summary:fullSummary});
+  expect(await api.personalDashboard('operator','2026-10-27')).toMatchObject({
+   totalCustomers:3,validLeads:2,dispatchCustomers:0,firstDispatchCustomers:0,
+   currentSnapshot:true,dataAsOf:snapshot.dataAsOf,
+  });
+  expect(facts).toHaveBeenCalledExactlyOnceWith('management',[{
+   date:'2026-10-27',brand:'YEMEI',crmEmployeeIds:['123'],bindingRequired:true,allowCurrentSnapshot:true,
+  }],1);
+  expect(fullSummary).not.toHaveBeenCalled();
+  facts.mockResolvedValueOnce([{...snapshot,values:{...snapshot.values,total_customers:NaN}}]);
+  expect(await api.personalDashboard('operator','2026-10-26')).toMatchObject({
+   totalCustomers:null,validLeads:null,dispatchCustomers:null,firstDispatchCustomers:null,conversionRate:null,
+  });
+  expect(facts.mock.calls).toHaveLength(2);
+  expect(await api.personalDashboard('manager','2026-10-26')).toEqual({error:'FORBIDDEN'});
+  expect(facts.mock.calls).toHaveLength(2);
+ });
  it('filters learning library modules before limiting results and keeps the brand restriction',async()=>{
   Object.assign(state.store,{libraryResources:vi.fn(async()=>[]),
    libraryFavorites:vi.fn(async()=>[]),libraryRevisionsByIds:vi.fn(async()=>[])});

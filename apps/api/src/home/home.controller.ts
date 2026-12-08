@@ -23,10 +23,10 @@ export class HomeController {
   @Get('metrics/daily-guidance') async dailyGuidance(@Headers('x-demo-user') id?:string) {
     const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
     const date=shanghaiDate(),month=date.slice(0,7),onboarding=onboardingDispatchTarget(actor.joinedAt,date),manualDaily=dailyDispatchGoal(store.dailyGoals,actor.id,date),manualDailyTarget=Math.max(0,Number(manualDaily?.target??0)),requiredToday=Math.max(onboarding.target,manualDailyTarget),crmEmployeeIds=actor.crmEmployeeId?[actor.crmEmployeeId]:[],brand=brandForMember(store.teams,actor);
-    const todayResult=(await this.crm.facts('dispatch_goal',[{date,brand,crmEmployeeIds,bindingRequired:true}],1))[0];
+    const todayResult=(await this.crm.facts('dispatch_goal',[{date,brand,crmEmployeeIds,bindingRequired:true,allowCurrentSnapshot:true}],1))[0];
     if(!factsReady([todayResult],['first_dispatch_customers']))return CRM_DATA_UNAVAILABLE;
     const todayActual=Math.max(0,Number(todayResult.values.first_dispatch_customers));
-    return {date,month,todayActual,suggestedToday:requiredToday,remainingToday:Math.max(0,requiredToday-todayActual),requiredToday,onboarding,manualDailyTarget,basis:'MANAGER_SET_TARGET',syncStatus:todayResult.syncStatus==='SUCCESS'&& !todayResult.warning?'SUCCESS':'UNAVAILABLE'};
+    return {date,month,todayActual,suggestedToday:requiredToday,remainingToday:todayResult.currentSnapshot?null:Math.max(0,requiredToday-todayActual),requiredToday,onboarding,manualDailyTarget,dataAsOf:todayResult.dataAsOf,currentSnapshot:todayResult.currentSnapshot,basis:'MANAGER_SET_TARGET',syncStatus:todayResult.syncStatus==='SUCCESS'&& !todayResult.warning?'SUCCESS':'UNAVAILABLE'};
   }
 
   @Get('metrics/summary') async summary(@Headers('x-demo-user') id?: string, @Query('month') month = shanghaiMonth(), @Query('teamId') teamId?: string, @Query('userId') userId?: string, @Query('includeRate') includeRate='true') {
@@ -40,7 +40,7 @@ export class HomeController {
       selected = selected.filter((member) => member.role !== 'SUPER_ADMIN' && canAccessMemberScope(user, member) && memberInPeriod(member, periodStart, periodEnd));
     }
     const crmEmployeeIds = [...new Set(selected.map((m) => m.crmEmployeeId).filter((value): value is string => !!value))];
-    const scope={ month, brand:brandForMembers(store.teams,selected), crmEmployeeIds, bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId };
+    const scope={ month, brand:brandForMembers(store.teams,selected), crmEmployeeIds, allowCurrentSnapshot:month===shanghaiMonth(), bindingRequired: user.role !== 'SUPER_ADMIN' || !!userId || !!teamId };
     if(includeRate==='false')return (await this.crm.facts('summary_core',[scope],seed))[0];
     return this.crm.summary(scope,seed);
   }
@@ -51,9 +51,9 @@ export class HomeController {
     const brand=isBrandScopedAdmin(actor)?(actor.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):requested;
     const today=shanghaiDate();const month=today.slice(0,7);const startDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedStart??'')?String(requestedStart):`${month}-01`;const endDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedEnd??'')?String(requestedEnd):today;
     if(startDate>endDate)return {error:'INVALID_DATE_RANGE'};
-    const [rangeSummary,todaySummary]=await readSummaryPlan(this.crm,[{scope:{startDate,endDate,brand},seed:8},{scope:{date:today,brand},seed:8}]);
+    const [rangeSummary,todaySummary]=await readSummaryPlan(this.crm,[{scope:{startDate,endDate,brand,allowCurrentSnapshot:endDate===today},seed:8},{scope:{date:today,brand,allowCurrentSnapshot:true},seed:8}]);
     const goals=store.brandGoals.filter((goal)=>goal.month===startDate.slice(0,7)&&goal.brand===brand);
-    const completion=Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
+    const completion=rangeSummary.syncStatus!=='SUCCESS'||rangeSummary.warning||rangeSummary.currentSnapshot?{}:Object.fromEntries(goals.map((goal)=>[goal.metricCode,goal.target?Math.round(Number(rangeSummary.values[goal.metricCode]??0)/goal.target*10_000)/100:0]));
     return {brand,startDate,endDate,month:rangeSummary,today:todaySummary,goals,completion};
   }
 
@@ -81,19 +81,22 @@ export class HomeController {
     const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
     const date=requestedDate??shiftDate(shanghaiDate(),-1);
     try{salesPeriod(date,date,shanghaiDate());}catch{return {error:'INVALID_DATE'};}
-    const accounts=await store.operatingAccounts([actor.id]);
     const report=store.dailyReports.find(item=>item.userId===actor.id&&item.date===date);
     const brand=brandForMember(store.teams,actor);
-    const summary=await this.crm.summary({date,brand,crmEmployeeIds:actor.crmEmployeeId?[actor.crmEmployeeId]:[],bindingRequired:true},1,snapshotCacheMs(date));
-    const reliable=!!actor.crmEmployeeId&&summary.syncStatus==='SUCCESS'&&!summary.warning;
+    const scope={date,brand,allowCurrentSnapshot:date===shanghaiDate(),crmEmployeeIds:actor.crmEmployeeId?[actor.crmEmployeeId]:[],bindingRequired:true};
+    const [accounts,summary]=await Promise.all([
+      store.operatingAccounts([actor.id]),
+      directCrmQueries()?this.crm.reader('management').summary(scope):this.crm.summary(scope,1,snapshotCacheMs(date)),
+    ]);
+    const reliable=!!actor.crmEmployeeId&&factsReady([summary],['total_customers','valid_leads','dispatch_customers']);
     // Old open browser tabs still read these shapes. Preserve only explicit
     // unknown placeholders; never fetch references or invent zero benchmarks.
     const pendingBenchmark={memberCount:null,accountAverage:null,privateMessageAverage:null,customerAverage:null,conversionRate:null};
     const messages=report?.privateMessages??null,goal=dailyDispatchGoal(store.dailyGoals,actor.id,date),dailyLeadTarget=Math.max(onboardingDispatchTarget(actor.joinedAt,date).target,Number(goal?.target??0));
     return {date,accountCount:accounts.filter(a=>a.status==='NORMAL'&&['抖音','小红书'].includes(a.platform)).length,
-      privateMessages:messages,totalCustomers:reliable?Number(summary.values.total_customers??0):null,validLeads:reliable?Number(summary.values.valid_leads??0):null,dispatchCustomers:reliable?Number(summary.values.dispatch_customers??0):null,firstDispatchCustomers:reliable?summary.values.first_dispatch_customers??null:null,dailyLeadTarget,
-      conversionRate:reliable&&messages?Math.round(Number(summary.values.total_customers??0)/messages*10000)/100:null,
-      reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,syncedAt:summary.syncedAt,cacheValidUntil:summary.cacheValidUntil,cacheTtlSeconds:summary.cacheTtlSeconds,
+      privateMessages:messages,totalCustomers:reliable?summary.values.total_customers:null,validLeads:reliable?summary.values.valid_leads:null,dispatchCustomers:reliable?summary.values.dispatch_customers:null,firstDispatchCustomers:reliable?summary.values.first_dispatch_customers??null:null,dailyLeadTarget,
+      conversionRate:reliable&&messages?Math.round(summary.values.total_customers/messages*10000)/100:null,
+      dataAsOf:summary.dataAsOf,currentSnapshot:summary.currentSnapshot,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,syncedAt:summary.syncedAt,cacheValidUntil:summary.cacheValidUntil,cacheTtlSeconds:summary.cacheTtlSeconds,
       teamBenchmark:pendingBenchmark,brandBenchmark:{brand,...pendingBenchmark},benchmarksPending:true,warning:summary.warning??(!actor.crmEmployeeId?'尚未绑定 CRM 员工ID':null)};
   }
 
@@ -124,8 +127,8 @@ export class HomeController {
   }
 
   @Get('metrics/today') async today(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate()) {
-    const user=currentUser(id);const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=isGlobalAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'):isBrandScopedAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&canAccessMemberScope(user,member)):store.members.filter((member)=>member.active&&member.teamId===user.teamId&&member.role!=='SUPER_ADMIN');const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const brand=isGlobalAdmin(user)?'ALL':isBrandScopedAdmin(user)?(user.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brandForMember(store.teams,user);const [personal,teamSummary]=await readSummaryPlan(this.crm,[{scope:{date,brand,crmEmployeeIds:personalIds,bindingRequired:true},seed:1},{scope:{date,brand,crmEmployeeIds:teamIds,bindingRequired:!isGlobalAdmin(user)},seed:isGlobalAdmin(user)?8:4}]);const divisor=Math.max(1,teamIds.length);const benchmark={memberCount:teamIds.length,values:Object.fromEntries(Object.entries(teamSummary.values).map(([key,value])=>[key,Math.round(Number(value??0)/divisor*100)/100]))};return {date,personal,team:user.role==='OPERATOR'?undefined:teamSummary,benchmark};
+    const user=currentUser(id);const allowCurrentSnapshot=date===shanghaiDate();const personalIds=user.crmEmployeeId?[user.crmEmployeeId]:[];const teamMembers=isGlobalAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'):isBrandScopedAdmin(user)?store.members.filter((member)=>member.active&&member.role!=='SUPER_ADMIN'&&canAccessMemberScope(user,member)):store.members.filter((member)=>member.active&&member.teamId===user.teamId&&member.role!=='SUPER_ADMIN');const teamIds=[...new Set(teamMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const brand=isGlobalAdmin(user)?'ALL':isBrandScopedAdmin(user)?(user.role==='ZHENYAN_ADMIN'?'ZHENYAN':'YEMEI'):brandForMember(store.teams,user);const [personal,teamSummary]=await readSummaryPlan(this.crm,[{scope:{date,brand,allowCurrentSnapshot,crmEmployeeIds:personalIds,bindingRequired:true},seed:1},{scope:{date,brand,allowCurrentSnapshot,crmEmployeeIds:teamIds,bindingRequired:!isGlobalAdmin(user)},seed:isGlobalAdmin(user)?8:4}]);const divisor=Math.max(1,teamIds.length);const benchmark={memberCount:teamIds.length,values:Object.fromEntries(Object.entries(teamSummary.syncStatus==='SUCCESS'&&!teamSummary.warning&&!teamSummary.currentSnapshot?teamSummary.values:{}).map(([key,value])=>[key,Math.round(Number(value??0)/divisor*100)/100]))};return {date,personal,team:user.role==='OPERATOR'?undefined:teamSummary,benchmark};
   }
 
   @Get('metrics/team-ranking') async teamRanking(@Headers('x-demo-user') id?:string,@Query('date') date=shanghaiDate(),@Query('teamId') requestedTeamId?:string) {

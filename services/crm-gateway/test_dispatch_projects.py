@@ -87,7 +87,7 @@ class DispatchProjectsTest(unittest.TestCase):
     def test_internal_route_preserves_authorization_scope_and_range(self):
         body = app.DeepDiveQuery(date_from='2026-10-01', date_to='2026-10-13', brand='YEMEI', crm_employee_ids=['9'])
         reader = Mock(); reader.dispatch_projects.return_value = {'gmv': 0, 'deal_orders': 0, 'dispatch_projects': []}
-        with patch.object(app, 'authorize') as authorize, patch.object(app, 'direct_queries_enabled', return_value=True), patch.object(app, 'direct_queries', return_value=reader):
+        with patch.object(app, 'authorize') as authorize, patch.object(app, 'direct_queries', return_value=reader):
             self.assertEqual(app.dispatch_projects(body, 'Bearer test-token'), reader.dispatch_projects.return_value)
             authorize.assert_called_once_with('Bearer test-token')
             reader.dispatch_projects.assert_called_once_with('2026-10-01', '2026-10-13', 'YEMEI', ['9'])

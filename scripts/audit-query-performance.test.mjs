@@ -9,12 +9,13 @@ test('all registered GET routes enter the audit',()=>{
 });
 test('helper traversal exposes conditional GET writes rather than calling every GET read only',()=>{
  assert.deepEqual(find('operating-accounts').possibleBusinessWrites,[]);
- assert.ok(find('metrics/effectiveness').possibleBusinessWrites.includes('save'));
+ assert.ok(find('metrics/effectiveness').possibleBusinessWrites.includes('upsertEffectivenessSnapshots'));
  assert.ok(find('metrics/manager-dashboard').possibleBusinessWrites.includes('upsertManagementAlertState'));
  assert.ok(find('metrics/historical-dispatch-values').possibleBusinessWrites.includes('upsertHistoricalDispatchValueCache'));
 });
 test('parameter decorators and planner dependencies are preserved in the manifest',()=>{
  assert.ok(find('metrics/data-center').queryKeys.includes('rowsOnly'));
+ assert.ok(find('metrics/data-center').queryKeys.includes('departmentId'));
  assert.ok(find('metrics/sales-board').queryKeys.includes('section'));
  assert.ok(find('metrics/team-overview').crmMethods.includes('summaryPlan'));
  assert.deepEqual(find('daily-reports').crmMethods,['customerSummaries']);

@@ -1,0 +1,36 @@
+name: Workbench checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: services/crm-gateway/requirements.txt
+      - run: npm ci
+      - run: npm run prisma:generate --workspace=@zhenyan/api
+      - run: python -m pip install -r services/crm-gateway/requirements.txt
+      - run: scripts/check-workbench.sh
+  postgres-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/test-workbench-restore.sh

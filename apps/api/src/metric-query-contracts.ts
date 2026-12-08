@@ -30,7 +30,7 @@ export const METRIC_QUERY_CONTRACTS:Record<string,(body:any)=>boolean>={
      ['total_customers','valid_leads','dispatch_customers','gmv','deal_orders','dispatch_deal_customers'])),
  '/metrics/personal-dashboard':body=>record(body)&&typeof body.syncStatus==='string',
  '/metrics/personal-benchmarks':body=>record(body)&&record(body.benchmark)&&'customerAverage' in body.benchmark,
- '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary)&&!body.summary.funnelWarning:Array.isArray(body.rows)),
+ '/metrics/data-center':body=>record(body)&&('summary' in body?summary(body.summary)&&(!body.summary.funnelWarning||body.summary.currentSnapshot===true):Array.isArray(body.rows)),
  '/metrics/member-comparison':body=>record(body)&&(body.section==='history'?array(body.values,history)
    :body.section==='cities'?array(body.values,row=>record(row)&&typeof row[body.groupBy==='team'?'teamId':'memberId']==='string'
      &&(row.status==='LOADED'?record(row.cityReport)&&cityCoverage(row.cityReport,true):row.status==='UNBOUND'&&row.cityReport===null))

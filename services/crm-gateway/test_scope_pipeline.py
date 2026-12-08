@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 import threading
-import time
 import unittest
 from contextlib import ExitStack
+from unittest.mock import patch
 
+from metric_aggregation import Metrics
 from open_platform import OpenPlatformError
+from query_lifecycle import SharedSignal
 from query_scheduler import query_priority,query_request_id
 from scope_pipeline import prefetch_scope_dictionaries
 from search_query import SearchQueries
@@ -59,3 +62,84 @@ class ScopePipelineTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError):prefetch_scope_dictionaries(source)
         self.assertLessEqual(source.pages,2)
         self.assertNotIn('dictionary:channels',source._dictionaries)
+
+    def test_late_joiner_reuses_the_whole_live_directory_and_its_timestamp(self):
+        second_page = threading.Event()
+        follower_joined = threading.Event()
+        finished = threading.Event()
+        class PagedProvider(NativeProvider):
+            def request(self, method, path, payload):
+                response = super().request(method, path, payload)
+                if path.endswith('/channels/search') and 'channel_id' not in payload:
+                    if str(payload.get('after', '0')) == '0':
+                        return {**response, 'results': response['results'][:1], 'paging': {'next': {'after': '10'}}}
+                    second_page.set()
+                    if not finished.wait(timeout=2):
+                        raise RuntimeError('directory read was not released')
+                    return {**response, 'results': response['results'][1:], 'server_time': '2026-10-14 11:01:00'}
+                return response
+
+        provider = PagedProvider()
+        provider.datasets['channels'][0]['enable_flag'] = 0
+        provider.datasets['channels'].append({'channel_id': 40, 'channel_name': '帧颜已删除', 'channel_type_id': 1, 'del_flag': 1})
+        reader = SearchQueries(provider)
+        owner = SearchSource(reader, [reader.scope('2026-10-13', '2026-10-13', 'ZHENYAN', [])])
+        follower = SearchSource(reader, [reader.scope('2026-10-01', '2026-10-13', 'YEMEI', [])])
+        scoped = SearchSource(reader, [reader.scope('2026-10-13', '2026-10-13', 'ALL', ['1'])])
+        add = SharedSignal.add
+
+        def mark_joined(signal, parent):
+            add(signal, parent)
+            follower_joined.set()
+
+        with patch.object(SharedSignal, 'add', mark_joined), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(owner.records, 'channels')
+            try:
+                self.assertTrue(second_page.wait(timeout=2))
+                next_read = pool.submit(follower.records, 'channels')
+                self.assertTrue(follower_joined.wait(timeout=2))
+                self.assertEqual({row['channel_id'] for row in scoped.records('channels')}, {'10'})
+            finally:
+                finished.set()
+            self.assertEqual(first.result(timeout=2), next_read.result(timeout=2))
+        self.assertEqual(follower.data_as_of, '2026-10-14 11:00:00')
+        self.assertEqual(Metrics(owner).channel_scope('ALL', [])[0], {'10', '11', '20'})
+        requests = [body for _, path, body in provider.calls if path.endswith('/channels/search')]
+        self.assertEqual(len(requests), 3)
+        self.assertEqual([body['del_flag'] for body in requests], [[0], [0], [0]])
+
+        provider.datasets['channels'][0].update(channel_name='普通渠道', channel_type_id=3)
+        fresh = SearchSource(reader, owner.scopes)
+        self.assertEqual(Metrics(fresh).channel_scope('ZHENYAN', [])[0], {'11'})
+
+    def test_follower_can_finish_after_the_owners_page_budget_expires(self):
+        running = threading.Event()
+        follower_joined = threading.Event()
+        finish = threading.Event()
+        reader = SearchQueries(NativeProvider())
+        result = ([{'channel_id': '10'}], '2026-10-14 11:00:00')
+        add = SharedSignal.add
+
+        def fail_owner():
+            running.set()
+            if not finish.wait(timeout=2):
+                raise RuntimeError('directory read was not released')
+            raise OpenPlatformError(503, 'OPEN_PLATFORM_SEARCH_QUERY_BUDGET')
+
+        def mark_joined(signal, parent):
+            add(signal, parent)
+            follower_joined.set()
+
+        owner = SearchSource(reader, self.scopes(reader))
+        with patch.object(SharedSignal, 'add', mark_joined), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(reader.read_channel_directory, ['10'], fail_owner, owner.deadline)
+            try:
+                self.assertTrue(running.wait(timeout=2))
+                follower = pool.submit(reader.read_channel_directory, ['10'], lambda: result, owner.deadline)
+                self.assertTrue(follower_joined.wait(timeout=2))
+            finally:
+                finish.set()
+            with self.assertRaises(OpenPlatformError) as failed:
+                first.result(timeout=2)
+            self.assertEqual(failed.exception.detail, 'OPEN_PLATFORM_SEARCH_QUERY_BUDGET')
+            self.assertEqual(follower.result(timeout=2), result)

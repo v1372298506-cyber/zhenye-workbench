@@ -1,9 +1,6 @@
-"""Signed v14 client plus disabled legacy-mirror implementation.
+"""Signed Open Platform client for on-demand CRM reads.
 
-Active SearchQueries uses only this client's signing, throttling and transport;
-it never instantiates CrmMirror or persists CRM records/results. Historical
-mirror code remains for old-release recovery, not as a v14 data fallback.
-Neither credentials nor raw provider responses are exposed to browsers.
+The gateway retains no customer or reporting data between completed reads.
 Provider IDs stay decimal strings, preserving 64-bit identifiers exactly.
 """
 from __future__ import annotations
@@ -19,20 +16,18 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from query_observation import record_source
+from read_transport import ReadConnectionClosed, ReadTransport, ReadTransportError
 from source_pacing import PacingStopped, SourcePacer
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
-STATISTICS_PATHS = frozenset("/api/open/crm/v1/" + path for path in (
-    "aggregates/performance", "aggregates/performance/batch", "aggregates/performance/search",
-    "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel",
-    "analytics/catalog", "analytics/query", "analytics/query/batch",
-    "aggregates/channel-performance", "aggregates/channel-performance/series", "aggregates/channel-performance/search"))
+STATISTICS_PATHS = frozenset("/api/open/crm/v1/analytics/" + path for path in ("catalog", "query", "query/batch", "people/search"))
+PAGED_REPORT_PATHS = frozenset(("/api/open/crm/v1/channels/search", "/api/open/crm/v1/deals/search"))
 INDEPENDENT_PACING_PATHS = STATISTICS_PATHS | frozenset(
     "/api/open/crm/v1/" + name + "/search" for name in (
         "customers", "dispatches", "deals", "employees", "departments", "channels",
@@ -116,7 +111,7 @@ def search_payload(filters: list[dict[str, Any]] | None = None, after: str = "0"
     return payload
 
 
-_SAFE_SYNC_ERROR_CODES = frozenset(
+_SAFE_PROVIDER_ERROR_CODES = frozenset(
     {
         "OPEN_PLATFORM_NOT_CONFIGURED",
         "OPEN_PLATFORM_UNREACHABLE",
@@ -130,23 +125,18 @@ _SAFE_SYNC_ERROR_CODES = frozenset(
 )
 
 
-def safe_sync_error_code(error: OpenPlatformError) -> str:
+def safe_provider_error_code(error: OpenPlatformError) -> str:
     """Return a durable diagnostic code without retaining provider content.
 
     Provider response bodies may contain operational details and must never be
     persisted.  The gateway consequently retains only an allow-listed internal
     code, or a coarse HTTP class/status when a new provider failure is seen.
     """
-    if error.detail in _SAFE_SYNC_ERROR_CODES:
+    if error.detail in _SAFE_PROVIDER_ERROR_CODES:
         return error.detail
     if 400 <= error.status <= 599:
         return f"OPEN_PLATFORM_HTTP_{error.status}"
     return "OPEN_PLATFORM_SYNC_FAILED"
-
-
-class MirrorSyncing(OpenPlatformError):
-    def __init__(self, detail: str = "CRM historical sync is still running"):
-        super().__init__(503, detail)
 
 
 @dataclass(frozen=True)
@@ -155,22 +145,9 @@ class OpenPlatformSettings:
     app_key: str
     app_secret: str
     user_agent: str
-    bootstrap_start: str
     request_interval_seconds: float = 1.1
     retry_max_attempts: int = 6
     retry_base_seconds: float = 8.0
-    priority_days: int = 30
-    history_step_days: int = 7
-    # Historical ledgers can intentionally start earlier than the customer
-    # index bootstrap.  Keeping this optional preserves existing deployments
-    # while allowing a controlled, resumable backfill when the business asks
-    # for a longer historical dispatch-value baseline.
-    history_start: str | None = None
-    # Optional provider-owned aggregate that uses exactly the same calculation
-    # as the CRM OA channel overview.  It remains opt-in until the provider
-    # supplies the endpoint and grants the corresponding permission.
-    oa_summary_path: str | None = None
-    oa_summary_cache_seconds: int = 300
     request_timeout_seconds: float = 25
     request_deadline_seconds: float | None = None
     # Explicitly enabled only by verified direct SearchQueries. Legacy and
@@ -182,7 +159,6 @@ class OpenPlatformSettings:
         base_url = os.environ.get("OPEN_PLATFORM_BASE_URL", "https://api.taoxiplan.com").rstrip("/")
         app_key = os.environ.get("OPEN_PLATFORM_APP_KEY", "").strip()
         app_secret = os.environ.get("OPEN_PLATFORM_APP_SECRET", "").strip()
-        bootstrap_start = os.environ.get("OPEN_PLATFORM_BOOTSTRAP_START", "2024-01-01").strip()
         if not app_key or not app_secret:
             raise OpenPlatformError(503, "OPEN_PLATFORM_NOT_CONFIGURED")
         return cls(
@@ -191,17 +167,11 @@ class OpenPlatformSettings:
             app_secret=app_secret,
             user_agent=os.environ.get("OPEN_PLATFORM_USER_AGENT", "Zhenye-Workbench-CRM/1.0").strip()
             or "Zhenye-Workbench-CRM/1.0",
-            bootstrap_start=bootstrap_start,
             # Stay below the documented 60 requests/minute shared-app limit
             # while still letting the one-time customer index finish promptly.
             request_interval_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS", "1.1"))),
             retry_max_attempts=max(0, int(os.environ.get("OPEN_PLATFORM_RETRY_MAX_ATTEMPTS", "6"))),
             retry_base_seconds=max(1.0, float(os.environ.get("OPEN_PLATFORM_RETRY_BASE_SECONDS", "8"))),
-            priority_days=max(7, min(90, int(os.environ.get("OPEN_PLATFORM_PRIORITY_DAYS", "30")))),
-            history_step_days=max(1, min(30, int(os.environ.get("OPEN_PLATFORM_HISTORY_STEP_DAYS", "7")))),
-            history_start=os.environ.get("OPEN_PLATFORM_HISTORY_START", "").strip() or bootstrap_start,
-            oa_summary_path=os.environ.get("OPEN_PLATFORM_OA_SUMMARY_PATH", "").strip() or None,
-            oa_summary_cache_seconds=max(30, min(900, int(os.environ.get("OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS", "300")))),
         )
 
 
@@ -237,7 +207,10 @@ class OpenPlatformClient:
         transport: Callable[[Request, float], tuple[int, bytes, str] | tuple[int, bytes, str, dict]] | None = None,
     ):
         self.settings = settings or OpenPlatformSettings.from_env()
-        self.transport = transport or self._urlopen
+        self._read_transport = None
+        if transport is None and self.settings.per_path_pacing:
+            self._read_transport = ReadTransport.for_url(self.settings.base_url)
+        self.transport = transport or self._transport
         self._last_request_at = 0.0
         self._rate_limited_until = 0.0
         self._statistics_limited_until = 0.0
@@ -246,8 +219,8 @@ class OpenPlatformClient:
         self._source_pacer = SourcePacer(
             self.settings.request_interval_seconds, condition=self._rate_condition,
             clock=lambda: time.monotonic(),
-            cooldowns=lambda: (self._rate_limited_until, self._statistics_limited_until))
-        self.last_server_time: str | None = None
+            cooldowns=lambda: (self._rate_limited_until, self._statistics_limited_until),
+            paged_paths=PAGED_REPORT_PATHS if self._read_transport is not None else ())
 
     @staticmethod
     def _urlopen(request: Request, timeout: float) -> tuple[int, bytes, str, dict]:
@@ -259,14 +232,21 @@ class OpenPlatformClient:
         except URLError as error:
             raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
 
-    def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "") -> None:
+    def _transport(self, request: Request, timeout: float):
+        path = request.selector.partition("?")[0]
+        if self._read_transport is not None and request.method == "POST" and path in INDEPENDENT_PACING_PATHS:
+            return self._read_transport(request, timeout)
+        return self._urlopen(request, timeout)
+
+    def _throttle(self, deadline: float | None = None, statistics: bool = False, path: str = "", *, continuation=False) -> None:
         from query_lifecycle import check_cancelled,current_work
         check_cancelled()
         if self.settings.per_path_pacing:
             try:
                 self._last_request_at = self._source_pacer.acquire(
                     path, independent=path in INDEPENDENT_PACING_PATHS,
-                    statistics=statistics, deadline=deadline,cancel_check=check_cancelled if current_work.get() is not None else None)
+                    statistics=statistics, deadline=deadline, cancel_check=check_cancelled if current_work.get() is not None else None,
+                    continuation=continuation)
                 return
             except PacingStopped as error:
                 if str(error) == "GLOBAL_COOLDOWN":
@@ -307,10 +287,15 @@ class OpenPlatformClient:
         own_deadline = time.monotonic() + request_budget if request_budget is not None else None
         if own_deadline is not None:
             deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
-        for attempt in range(self.settings.retry_max_attempts + 1):
+        cursor = payload.get("after") if isinstance(payload, dict) else None
+        continuation = (method.upper() == "POST" and path in PAGED_REPORT_PATHS
+                        and isinstance(cursor, str) and cursor.isascii() and cursor.isdigit() and cursor != "0")
+        attempt = 0
+        retried_connection = False
+        while attempt <= self.settings.retry_max_attempts:
             throttling = time.monotonic()
             try:
-                self._throttle(deadline, statistics, path)
+                self._throttle(deadline, statistics, path, continuation=continuation)
                 from query_lifecycle import check_cancelled
                 check_cancelled()
             except OpenPlatformError as error:
@@ -349,6 +334,15 @@ class OpenPlatformClient:
                 transport_result = self.transport(request, timeout)
                 status, response_body, content_type = transport_result[:3]
                 metadata = transport_result[3] if len(transport_result)>3 else {}
+            except ReadConnectionClosed as error:
+                # The pooled read might have reached CRM. Count recovery as
+                # another start and sign it again using the original deadline.
+                if retried_connection:
+                    raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
+                retried_connection = True
+                continue
+            except ReadTransportError as error:
+                raise OpenPlatformError(503, "OPEN_PLATFORM_UNREACHABLE") from error
             except TimeoutError as error:
                 raise OpenPlatformError(504, "OPEN_PLATFORM_QUERY_TIMEOUT") from error
             finally:
@@ -360,9 +354,6 @@ class OpenPlatformClient:
                     raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE") from error
                 if not isinstance(parsed, dict):
                     raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
-                server_time = parsed.get("server_time") or parsed.get("serverTime")
-                if server_time is not None:
-                    self.last_server_time = str(server_time)
                 return parsed
 
             # Provider responses must not be reflected into logs or UI.  Only
@@ -410,53 +401,11 @@ class OpenPlatformClient:
             if status not in {429, 502, 503} or attempt >= self.settings.retry_max_attempts:
                 raise last_error
             time.sleep(min(300.0, self.settings.retry_base_seconds * (2**attempt)))
+            attempt += 1
         raise last_error or OpenPlatformError(503, "OPEN_PLATFORM_REQUEST_FAILED")
 
     def ping(self) -> dict[str, Any]:
         return self.request("GET", "/api/open/ping")
-
-    def oa_channel_summary(self, start_date: str, end_date: str, channel_ids: list[str]) -> dict[str, Any] | None:
-        """Fetch the provider-owned OA channel overview when it is available.
-
-        The Open Platform object APIs are intentionally still used for all
-        drill-downs.  This small optional boundary is only for the four
-        headline counters whose OA implementation may apply rules not exposed
-        on the individual business objects.  A configured endpoint is
-        authoritative: malformed responses fail closed instead of silently
-        falling back to a different calculation.
-        """
-        path = self.settings.oa_summary_path
-        if not path:
-            return None
-        response = self.request(
-            "POST",
-            path,
-            {
-                "start_date": start_date,
-                "end_date": end_date,
-                "channel_ids": channel_ids,
-                "timezone": "Asia/Shanghai",
-            },
-        )
-        payload = response.get("data", response)
-        if not isinstance(payload, dict):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
-        required = ("total_customer_count", "valid_customer_count", "dispatch_customer_count", "deal_amount")
-        if any(key not in payload for key in required):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
-        try:
-            values = {key: float(payload[key]) for key in required}
-        except (TypeError, ValueError) as error:
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE") from error
-        if any(value < 0 for value in values.values()):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_INVALID_RESPONSE")
-        return {
-            "total_customers": int(values["total_customer_count"]),
-            "valid_customers": int(values["valid_customer_count"]),
-            "dispatch_customers": int(values["dispatch_customer_count"]),
-            "deal_amount": round(values["deal_amount"], 2),
-            "data_as_of": str(payload.get("data_as_of") or payload.get("dataAsOf") or "") or None,
-        }
 
     def search_page(self, object_name: str, after: str = "0", filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> tuple[list[dict[str, Any]], str | None]:
         if object_name in {"dispatch-items", "deal-items"}:
@@ -472,26 +421,14 @@ class OpenPlatformClient:
         selected = [{key: row[key] for key in properties if key in row} if properties else row for row in rows if isinstance(row, dict)]
         return selected, next_after
 
-    def search(self, object_name: str, filters: list[dict[str, Any]] | None = None, properties: list[str] | None = None) -> list[dict[str, Any]]:
-        after = "0"
-        results: list[dict[str, Any]] = []
-        while True:
-            rows, next_after = self.search_page(object_name, after, filters, properties)
-            results.extend(rows)
-            if not next_after:
-                return results
-            after = next_after
-
 
 OBJECTS: dict[str, tuple[str, str | None, str]] = {
     "customers": ("customer_id", "create_time", "customers"),
     "dispatches": ("dispatch_id", "create_time", "dispatches"),
     "dispatch_items": ("item_id", "create_time", "dispatch-items"),
     # The workbench counts current-period deals by record creation time, so
-    # bootstrap on the same field rather than the business deal date.
+    # use that field rather than the business deal date.
     "deals": ("deal_id", "create_time", "deals"),
-    # The provider accepts create_time for the 90-day deletion rescan, while
-    # the returned event date is handled separately as deal_date below.
     "deal_items": ("item_id", "create_time", "deal-items"),
     "employees": ("crm_employee_id", None, "employees"),
     "departments": ("dept_id", None, "departments"),
@@ -504,15 +441,6 @@ OBJECTS: dict[str, tuple[str, str | None, str]] = {
     "channel_types": ("type_id", None, "channel-types"),
     "organization_types": ("type_id", None, "organization-types"),
 }
-BUSINESS_OBJECTS = {"dispatches", "dispatch_items", "deals", "deal_items"}
-READ_CACHE_SCHEMA_VERSION = "3"
-# v3 returns the canonical label on every dispatch/deal item.  This does not
-# require discarding a healthy cache: a one-time bounded re-read below fills
-# data_name into its current operating window while legacy rows keep a safe
-# dictionary fallback.
-PROJECT_LABEL_BACKFILL_VERSION = "open-platform-v3-data-name"
-LEDGER_DIMENSION_BACKFILL_VERSION = "v1"
-
 # Local safe projection only: v14 does not accept properties on the wire.
 # Active reads strip personal information before request-local retention.
 OBJECT_PROPERTIES: dict[str, list[str]] = {
@@ -523,7 +451,6 @@ OBJECT_PROPERTIES: dict[str, list[str]] = {
     "deal_items": ["item_id", "deal_id", "dispatch_id", "customer_id", "org_id", "data_id", "data_name", "data_type", "amount", "deal_date", "deal_status", "transaction_type", "update_time", "del_flag"],
     # Employee relationships are projected separately by the active adapter.
     "employees": [],
-    # Kept for the disabled legacy mirror; active reads never scan departments.
     "departments": [],
     # Some dictionary times are filter-only, not response fields.
     "channels": ["channel_id", "channel_name", "channel_type_id", "customer_pool_id", "enable_flag", "del_flag"],
@@ -539,14 +466,3 @@ BEIJING = timezone(timedelta(hours=8))
 
 def beijing_now() -> datetime:
     return datetime.now(BEIJING)
-
-
-def day_windows(start_text: str, end_text: str) -> list[tuple[str, str]]:
-    start = date.fromisoformat(start_text[:10])
-    end = date.fromisoformat(end_text[:10])
-    windows: list[tuple[str, str]] = []
-    while start <= end:
-        high = min(end, start + timedelta(days=29))
-        windows.append((start.isoformat(), high.isoformat()))
-        start = high + timedelta(days=1)
-    return windows

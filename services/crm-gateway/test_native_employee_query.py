@@ -165,7 +165,7 @@ class NativeEmployeeTest(unittest.TestCase):
         filters=[{'field':'date','op':'eq','value':'2026-10-13'},{'field':'brand','op':'eq','value':'ZHENYAN'},{'field':'crm_employee_ids','op':'eq','value':'1'}]
         body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],limit=1,measures=['dispatch_customers','deal_amount'],filters=filters)])
         reader=self.reader()
-        with patch.dict('os.environ',{'CRM_GATEWAY_TOKEN':'fixture-token'}),patch.object(app,'direct_queries_enabled',return_value=True),patch.object(app,'direct_queries',return_value=reader):
+        with patch.dict('os.environ',{'CRM_GATEWAY_TOKEN':'fixture-token'}),patch.object(app,'direct_queries',return_value=reader):
             with self.assertRaises(app.HTTPException): app.historical_value_batch(body,None)
             result=app.historical_value_batch(body,'Bearer fixture-token')
             self.assertEqual(result['results'][0]['rows'][0]['deal_amount'],.3)
@@ -201,7 +201,7 @@ class NativeEmployeeTest(unittest.TestCase):
     def test_new_profile_routes_reject_unknown_names_and_extra_facts(self):
         filters=[{'field':'date','op':'eq','value':'2026-10-13'},{'field':'brand','op':'eq','value':'ZHENYAN'},{'field':'crm_employee_ids','op':'eq','value':'1'}]
         body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],limit=1,measures=['total_customers'],filters=filters)])
-        with patch.dict('os.environ',{'CRM_GATEWAY_TOKEN':'fixture-token'}),patch.object(app,'direct_queries_enabled',return_value=True),patch.object(app,'direct_queries',return_value=self.reader()):
+        with patch.dict('os.environ',{'CRM_GATEWAY_TOKEN':'fixture-token'}),patch.object(app,'direct_queries',return_value=self.reader()):
             with self.assertRaises(app.HTTPException):app.facts_batch('unknown',body,'Bearer fixture-token')
             with self.assertRaises(app.HTTPException):app.customer_count_batch(body,None)
             self.assertEqual(app.customer_count_batch(body,'Bearer fixture-token')['results'][0]['rows'][0]['total_customers'],2)

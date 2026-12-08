@@ -1,7 +1,7 @@
-import type {GatewayScope,MetricSummary} from './crm-gateway';
+import type {CrmGatewayClient,GatewayScope} from './crm-gateway';
 import {summaryScopeKey} from './crm-scope-key';
 
-type Reader={summaries:(scopes:GatewayScope[],seed?:number,cacheMs?:number)=>Promise<MetricSummary[]>;summary:(scope:GatewayScope,seed?:number,cacheMs?:number)=>Promise<MetricSummary>;reader?:(profile:'performance')=>Reader};
+type Reader=Pick<CrmGatewayClient,'summary'|'summaries'>&Partial<Pick<CrmGatewayClient,'reader'>>;
 /** Reuse overlapping ranges in one request; demo seeds retain the old values. */
 export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewayScope;seed:number}>,cacheMs?:number){
   if(process.env.CRM_GATEWAY_MODE==='gateway')return reader.summaries(items.map(item=>item.scope),items[0]?.seed??1,cacheMs);
@@ -9,7 +9,18 @@ export async function readSummaryPlan(reader:Reader,items:Array<{scope:GatewaySc
 }
 
 /** Optional workbench sections: a fast week never waits for a slow month. */
-export async function readWeeklySections(reader:Reader,week:GatewayScope,month:GatewayScope,section:'all'|'week'|'month'){
+export async function readWeeklySections(reader:Reader,week:GatewayScope,month:GatewayScope,section:'all'|'week'|'month',projected=false){
+  if(projected&&reader.reader){
+    if(section==='week')return {week:await reader.reader('weekly_report').summary(week,8)};
+    if(section==='month')return {monthData:await reader.reader('weekly_month').summary(month,8)};
+    const report=reader.reader('weekly_report').summary(week,8);
+    if(summaryScopeKey(week)===summaryScopeKey(month)){
+      const value=await report;
+      return {week:value,monthData:value};
+    }
+    const [weekData,monthData]=await Promise.all([report,reader.reader('weekly_month').summary(month,8)]);
+    return {week:weekData,monthData};
+  }
   if(section==='week')return {week:await reader.summary(week,8)};
   if(section==='month'){
     // Monthly dispatch targets require confirmed lifetime-first dispatch facts.

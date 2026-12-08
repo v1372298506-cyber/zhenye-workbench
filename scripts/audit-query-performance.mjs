@@ -7,16 +7,28 @@ import { resolve } from 'node:path';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const require = createRequire(resolve(root, 'package.json'));
 const ts = require('typescript');
-const files = ['apps/api/src/main.ts'];
+const moduleFile = 'apps/api/src/app.module.ts';
+const parseSource = file => ts.createSourceFile(file, readFileSync(resolve(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
+const decorators = node => ts.getDecorators(node) ?? [];
+const moduleSource = parseSource(moduleFile);
+const appModule = moduleSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'AppModule');
+const registration = decorators(appModule).find(item => ts.isCallExpression(item.expression) && item.expression.expression.getText(moduleSource) === 'Module');
+const controllers = registration.expression.arguments[0].properties.find(item => item.name?.getText(moduleSource) === 'controllers');
+const controllerNames = new Set(controllers.initializer.elements.map(item => item.getText(moduleSource)));
+const files = moduleSource.statements.filter(ts.isImportDeclaration)
+  .filter(node => node.importClause?.namedBindings?.elements?.some(item => controllerNames.has(item.name.text)))
+  .map(node => 'apps/api/src/' + node.moduleSpecifier.text.replace(/^\.\//, '') + '.ts');
 const inventorySource = readFileSync(resolve(root, 'apps/api/src/query-inventory.ts'), 'utf8');
 const expected = [...inventorySource.match(/GET_QUERY_ROUTES=\[([\s\S]*?)\] as const/)[1].matchAll(/'([^']+)'/g)].map(match => '/api/' + match[1]);
 const output = [];
 for (const file of files) {
-  const source = ts.createSourceFile(file, readFileSync(resolve(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
+  const source = parseSource(file);
   for (const node of source.statements.filter(ts.isClassDeclaration)) {
+    if (!controllerNames.has(node.name?.text)) continue;
     const controller = (ts.getDecorators(node) ?? []).find(d => ts.isCallExpression(d.expression) && d.expression.expression.getText(source) === 'Controller');
     if (!controller) continue;
     const prefix = controller.expression.arguments[0]?.text ?? '';
+    if (prefix !== 'api') continue;
     const methods = new Map(node.members.filter(ts.isMethodDeclaration).map(method => [method.name.getText(source), method]));
     const inspect = (method, seen = new Set()) => {
       const crm = new Set(), store = new Set(), helpers = new Set(), queries = new Set();
@@ -30,8 +42,8 @@ for (const file of files) {
       const visit = value => {
         if (ts.isCallExpression(value)) {
           const expression = value.expression.getText(source);
-          if (expression.startsWith('this.crm.')) crm.add(expression.slice(9));
-          else if (expression.startsWith('store.')) store.add(expression.slice(6));
+          if (/^this\.crm\.\w+$/.test(expression)) crm.add(expression.slice(9));
+          else if (/^store\.\w+$/.test(expression)) store.add(expression.slice(6));
           else if (expression.startsWith('this.') && methods.has(expression.slice(5))) {
             const helper = expression.slice(5);
             helpers.add(helper);
@@ -61,6 +73,10 @@ for (const file of files) {
   }
 }
 const found = new Set(output.map(row => row.route));
-if (expected.some(route => !found.has(route)) || found.size !== expected.length) throw Error('GET_INVENTORY_MISMATCH');
-console.log(JSON.stringify({ baseline: '#237 / 0cc9ac7', readOnlyStaticAudit: true, routes: output.length, jsonRoutes: output.filter(row => !row.stream).length,
-  note: 'Dependencies include possible conditional helper branches; this is not runtime speed or authorization evidence.', entries: output }, null, 2));
+const missing=expected.filter(route => !found.has(route));
+const extra=[...found].filter(route => !expected.includes(route));
+if (missing.length || extra.length || output.length !== found.size) {
+  throw Error('GET_INVENTORY_MISMATCH '+JSON.stringify({missing,extra,duplicateCount:output.length-found.size}));
+}
+console.log(JSON.stringify({ moduleFile, readOnlyStaticAudit: true, routes: output.length, jsonRoutes: output.filter(row => !row.stream).length,
+  note: 'Reports controller-local calls, method helpers and recognized planners. Imported business logic also needs runtime tests.', entries: output }, null, 2));

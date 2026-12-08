@@ -1,5 +1,7 @@
 """Statistics add-ons. Request-local facts; no business records are retained."""
+import json
 import re
+from datetime import date, timedelta
 from decimal import Decimal
 from analytics_query import CONTRACT, FACTS, fact_values, scalar, row_window, invalid
 from statistics_query import period
@@ -11,6 +13,7 @@ S01 = {'first_dispatched_customers':'first_dispatch_customers',
 CYCLE = ['dispatched_customers','dispatch_cohort_cycle_avg_days','dispatch_cohort_cycle_samples']
 DISPATCH = [CYCLE[0],'dispatch_cohort_deal_customers','dispatch_cohort_deal_gmv',*CYCLE[1:]]
 DEAL = ['deal_project_customers','deal_project_orders','deal_project_gmv']
+FIRST_DISPATCH_METRIC = 'first_dispatched_customers'
 
 
 def request(start, end, filters, fields, people=(), dimension=None):
@@ -27,13 +30,15 @@ def optional(item, amount=False):
     return scalar(item,amount)
 
 
-def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
+def summary(analytics, plans, deadline, *, explicit_batch_scope=False, allow_current_snapshot=False):
     def parse(response, body, count, batch=False):
-        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
-                        explicit_batch_scope=explicit_batch_scope)
+        freshness = analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
+                                    explicit_batch_scope=explicit_batch_scope, allow_current_snapshot=allow_current_snapshot)
         rows=response.get('rows');paging=response.get('paging',{})
         grouped=body.get('dimensions')==['employee']
         people=set(body['filters'].get('employee_ids',[])) if grouped else set()
+        if grouped and body.get('granularity')=='day':
+            return employee_day_rows(rows,paging,body,people,response['meta'])
         expected=len(people) if grouped else 1
         if not isinstance(rows,list) or len(rows)!=expected or not isinstance(paging,dict) or 'next_page_token' not in paging or paging['next_page_token'] is not None or type(paging.get('row_count')) is not int or paging['row_count']!=expected:raise invalid()
         parsed={}
@@ -45,7 +50,7 @@ def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
                 if not isinstance(identity,str) or identity not in people or identity in parsed:raise invalid()
             elif dimensions!={}:raise invalid()
             row_window(row,body,response.get('effective_period') if batch else response['meta'].get('effective_period'))
-            try:value=summary_values(row,body,response['meta'])
+            try:value={**summary_values(row,body,response['meta']), **freshness}
             except OpenPlatformError as error:
                 if not grouped:raise
                 value={'error':{'status':error.status,'detail':error.detail}}
@@ -54,6 +59,99 @@ def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
         if set(parsed)!=people:raise invalid()
         return {'employees':parsed}
     return analytics._plans(plans,deadline,parse)
+
+
+def employee_day_rows(rows, paging, body, people, meta):
+    start = date.fromisoformat(body['period']['start'][:10])
+    end = date.fromisoformat(body['period']['end'][:10])
+    day_windows = {}
+    for offset in range((end-start).days):
+        day = (start+timedelta(days=offset)).isoformat()
+        day_windows[day] = period(day, day)
+    expected = len(people) * len(day_windows)
+    if (not people or not day_windows or not isinstance(rows,list) or len(rows)!=expected
+            or not isinstance(paging,dict) or paging.get('next_page_token',False) is not None
+            or type(paging.get('row_count')) is not int or paging['row_count']!=expected):
+        raise invalid()
+    result = {day:{'employees':{}} for day in day_windows}
+    for row in rows:
+        dimensions = row.get('dimensions') if isinstance(row,dict) else None
+        employee = dimensions.get('employee') if isinstance(dimensions,dict) and set(dimensions)=={'employee'} else None
+        identity = employee.get('employee_id') if isinstance(employee,dict) else None
+        bucket = row.get('bucket') if isinstance(row,dict) else None
+        stamp = bucket.get('start') if isinstance(bucket,dict) else None
+        day = stamp[:10] if isinstance(stamp,str) else None
+        if (not isinstance(identity,str) or identity not in people or day not in day_windows
+                or bucket!=day_windows[day] or identity in result[day]['employees']):
+            raise invalid()
+        result[day]['employees'][identity] = summary_values(row,body,meta)
+    return {'employee_days':result}
+
+
+def read_first_dispatch_days(plans, read, today):
+    """Combine only adjacent closed days with exactly the same employee and channel scope."""
+    series = {}
+    for index, (body, count) in enumerate(plans):
+        start = date.fromisoformat(body['period']['start'][:10])
+        if (body.get('dimensions')!=['employee'] or body['metrics']!=[FIRST_DISPATCH_METRIC]
+                or start>=today or body['period']!=period(start.isoformat(),start.isoformat())):
+            continue
+        key = json.dumps([count, {k:v for k,v in body.items() if k!='period'}], sort_keys=True)
+        series.setdefault(key, []).append((start,index))
+
+    combined = {}
+    consumed = set()
+    for candidates in series.values():
+        days = sorted(candidates)
+        offset = 0
+        while offset < len(days):
+            group = [days[offset]]
+            for day, index in days[offset+1:offset+4]:
+                if day-group[-1][0]!=timedelta(days=1):
+                    break
+                group.append((day,index))
+            offset += len(group)
+            if len(group)<2:
+                continue
+            first, last = group[0][0].isoformat(), group[-1][0].isoformat()
+            anchor = min(index for _, index in group)
+            body, count = plans[anchor]
+            packed = {**body,'period':period(first,last),'granularity':'day'}
+            combined[anchor] = ((packed,count), group)
+            consumed.update(index for _, index in group if index!=anchor)
+
+    if not combined:
+        return read(plans)
+    anchors = [index for index in range(len(plans)) if index not in consumed]
+    responses = read([combined[index][0] if index in combined else plans[index] for index in anchors])
+    results = [None] * len(plans)
+    retry = []
+    rejected_batch_shape = any(index in combined and response.get('error',{}).get('status') in {400,501}
+                               for index,response in zip(anchors,responses))
+    for index, response in zip(anchors,responses):
+        if index not in combined:
+            # Older servers can reject the whole envelope for the new query shape.
+            if rejected_batch_shape and response.get('error',{}).get('status') in {400,501}:
+                retry.append(index)
+            else:
+                results[index] = response
+            continue
+        _, group = combined[index]
+        error = response.get('error', {})
+        can_retry = error.get('status') in {400,501} or error.get('detail')=='OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE'
+        for day, original in group:
+            value = response.get('employee_days',{}).get(day.isoformat())
+            # A multi-day unavailable metric can cover a wider fault than the
+            # original date. Recheck that date via the exact pre-existing plan.
+            if can_retry or (value is not None and any(row.get('first_dispatch_customers') is None for row in value['employees'].values())):
+                retry.append(original)
+            else:
+                results[original] = response if value is None else value
+    if retry:
+        retry.sort(key=lambda index: plans[index][0]['period']['start'],reverse=True)
+        for index,value in zip(retry,read([plans[index] for index in retry])):
+            results[index] = value
+    return results
 
 
 def summary_values(row, body, meta):

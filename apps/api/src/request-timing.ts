@@ -79,7 +79,9 @@ export function requestTimingMiddleware(req:Request, res:Response, next:NextFunc
   if (!query) return next();
 
   const section=String(req.query?.section ?? 'performance');
-  const variant=query.route==='/metrics/sales-board'&&['summary','current','previous','members'].includes(section)?section
+  const variant=query.route==='/metrics/weekly-report'&&req.query?.section==null?'all'
+    :query.route==='/metrics/weekly-report'&&['week','month','all'].includes(section)?section
+    :query.route==='/metrics/sales-board'&&['summary','current','previous','members'].includes(section)?section
     :query.route==='/metrics/member-comparison'&&['performance','history','projects','cities','cycle','deal-breakdown'].includes(section)?section
     :query.route==='/metrics/yesterday-lead-completion'?(['yesterday','history'].includes(section)?section:'full')
     :query.route==='/metrics/member-progress'?(section==='rate'?'rate':req.query.includeRate==='false'?'core':'full'):undefined;

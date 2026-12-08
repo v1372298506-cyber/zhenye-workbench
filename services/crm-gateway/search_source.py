@@ -82,6 +82,7 @@ class SearchSource:
         self.scopes = scopes
         self.global_scope = any(not scope["crm_employee_ids"] for scope in scopes)
         self.data_as_of: str | None = None
+        self._channel_data_as_of: str | None = None
         self.request_state = request_state if request_state is not None else {}
         self._dictionaries = self.request_state.setdefault('dictionaries',{})
         self._loaded: dict[str, Any] = {}
@@ -90,7 +91,6 @@ class SearchSource:
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
         self._pending_employee_ids: set[str] = set()
-        self.statistics_counts: dict[tuple, Any] = {}
         self._cancelled: threading.Event | None = None
         self._page_reservation = None
 
@@ -132,17 +132,17 @@ class SearchSource:
             if str(new_time) > str(old_time):
                 target[key] = row
 
-    def search(self, kind: str, filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def search(self, kind: str, filters: list[dict[str, Any]] | None = None, *, include_deleted: bool = True) -> list[dict[str, Any]]:
         if kind in {"dispatch_items", "deal_items"}:
             raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_RETIRED_ENDPOINT")
-        key = json.dumps([kind, filters], sort_keys=True)
+        key = json.dumps([kind, filters, include_deleted], sort_keys=True)
         if key in self._loaded:
             return self._loaded[key]
         after = "0"
         result: dict[str, dict[str, Any]] = {}
         while True:
             self.check_budget()
-            conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1]}]
+            conditions = [*(filters or []), {"field": "del_flag", "op": "in", "values": [0, 1] if include_deleted else [0]}]
             payload = search_payload(conditions, after)
             direct = kind in {"dispatches", "deals"}
             response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/search", payload)
@@ -225,6 +225,8 @@ class SearchSource:
                 # The earliest response timestamp, not proof of atomicity:
                 # individual requests may see different provider snapshots.
                 self.data_as_of = min(self.data_as_of, stamp) if self.data_as_of else stamp
+                if kind == "channels":
+                    self._channel_data_as_of = min(self._channel_data_as_of, stamp) if self._channel_data_as_of else stamp
             paging = response.get("paging")
             if not isinstance(paging, dict):
                 raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
@@ -303,10 +305,26 @@ class SearchSource:
             return self._dictionaries[cache_key]
         if kind == "employees":
             rows = self._scoped_employees()
-        elif kind == "channels" and not self.global_scope:
-            employees = self.records("employees")
-            channels = {str(item["channel_id"]) for row in employees if live(row) for item in row.get("managed_channels", []) if isinstance(item, dict) and item.get("channel_id") is not None}
-            rows = [row for batch in chunks(channels) for row in self.search(kind, [id_filter("channel_id", batch)])]
+        elif kind == "channels":
+            channels = None
+            if not self.global_scope:
+                employees = self.records("employees")
+                channels = sorted({str(item["channel_id"]) for row in employees if live(row)
+                                   for item in row.get("managed_channels", []) if isinstance(item, dict)
+                                   and item.get("channel_id") is not None})
+
+            def read_channels():
+                if channels is None:
+                    records = self.search("channels", include_deleted=False)
+                else:
+                    records = [row for batch in chunks(channels)
+                               for row in self.search("channels", [id_filter("channel_id", batch)], include_deleted=False)]
+                return records, self._channel_data_as_of
+
+            shared = getattr(self.client, "read_channel_directory", None)
+            rows, stamp = shared(channels, read_channels, self.deadline) if shared is not None else read_channels()
+            if stamp:
+                self.data_as_of = min(self.data_as_of, stamp) if self.data_as_of else stamp
         elif kind in {"channel_types", "organization_types", "project_types"}:
             self.check_budget()
             response = self._read_page(f"/api/open/crm/v1/{OBJECTS[kind][2]}/tree", {})
@@ -465,41 +483,7 @@ class SearchSource:
         return {"total_customers": len(customers), "valid_customers": sum(row.get("customer_type") is None or int(row["customer_type"]) != 6 for row in customers.values()), "dispatch_customers": len(dispatched), "new_customer_dispatch_customers": len(dispatched & customers.keys()), "dispatch_organizations": len({str(row["org_id"]) for row in dispatches if row.get("org_id") is not None}), "deal_customers": len(dealt), "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}), "deal_orders": len(deals), "dispatch_deal_customers": len(dispatched & dealt), "deal_amount": amount, "metric_source": "OPEN_PLATFORM_QUERY", **({} if history_only or getattr(self, 'skip_dispatch_rate', False) else dispatch_rate.rate_facts(self, channels, start, end))}
 
     def historical_summary(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
-        count = self.statistics_counts.get((start, end, tuple(sorted(channels))))
-        if count is not None:
-            if isinstance(count, dict):
-                error = count["error"]
-                raise OpenPlatformError(error["status"], error["detail"])
-            return self._historical_with_count(channels, start, end, count)
         return self.metric_summary(channels, start, end, history_only=True)
-
-    def _historical_with_count(self, channels, start, end, dispatched_count):
-        # The new GMV basis is incompatible. Keep current-customer-channel
-        # attribution and the original validity rule for every deal.
-        deals = [row for row in self.records_in_range_for_channels("deals", start, end, channels) if Metrics._valid_deal(row)]
-        dealt = {str(row["customer_id"]) for row in deals}
-        dispatched_dealt = set()
-        if dispatched_count and dealt:
-            for customers in chunks(dealt):
-                for channel_batch in chunks(channels):
-                    rows = self.period("dispatches", start, end, [id_filter("channel_id", channel_batch), id_filter("customer_id", customers)])
-                    dispatched_dealt.update(str(row["customer_id"]) for row in rows if live(row))
-        if len(dispatched_dealt) > dispatched_count:
-            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_CONFLICT")
-        try:
-            amounts = [Decimal(str(row["amount"])) for row in deals]
-            if any(not value.is_finite() or value < 0 for value in amounts):
-                raise InvalidOperation()
-            amount = float(sum(amounts, Decimal(0)).quantize(Decimal(".01")))
-        except (KeyError, InvalidOperation, ValueError):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
-        # Historical APIs consume these facts, not dispatch organization counts.
-        # Omit uncomputed metrics rather than making up zero values.
-        return {"dispatch_customers": dispatched_count, "deal_customers": len(dealt),
-                "deal_orders": len(deals), "deal_amount": amount,
-                "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}),
-                "dispatch_deal_customers": len(dispatched_dealt),
-                "metric_source": "OPEN_PLATFORM_QUERY", "dispatch_count_source": "OPEN_PLATFORM_STATISTICS"}
 
     def recent_deal_ledger_rows(self, channels: set[str], start: str, end: str, limit: int) -> list[dict[str, Any]]:
         rows = [row for row in self.records_in_range_for_channels("deals", start, end, channels) if Metrics._valid_deal(row)]

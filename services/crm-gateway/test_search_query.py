@@ -87,6 +87,11 @@ class SearchQueryTest(unittest.TestCase):
     def query(self, provider=None):
         return SearchQueries(provider or Provider())
 
+    def test_recent_deals_use_the_validated_month_and_employee_scope(self):
+        result = self.query().recent_deals("2026-10-01", "2026-10-31", "ZHENYAN", ["1"], 8)
+        self.assertEqual([deal["id"] for deal in result["deals"]], ["302", "301"])
+        self.assertEqual([deal["amount"] for deal in result["deals"]], [0.2, 0.1])
+
     def test_deal_filing_breakdown_uses_each_deals_month_and_only_scoped_effective_orders(self):
         provider = Provider()
         template = provider.datasets["deals"][0]
@@ -333,7 +338,7 @@ class SearchQueryTest(unittest.TestCase):
 
     def test_sales_analysis_route_respects_optional_organization_flag(self):
         provider = Provider()
-        with patch.object(app, "authorize"), patch.object(app, "direct_queries_enabled", return_value=True), patch.object(app, "direct_queries", return_value=self.query(provider)):
+        with patch.object(app, "authorize"), patch.object(app, "direct_queries", return_value=self.query(provider)):
             result = app.deep_dive(app.DeepDiveQuery(date="2026-10-13", crm_employee_ids=["1"], include_organizations=False))
         self.assertEqual(result["gmv"], .3)
         self.assertFalse(any("organizations/" in path or "organization-types/" in path for _, path, _ in provider.calls))

@@ -6,18 +6,18 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {DataCenterPage} from './DataCenterPage';
 import {api} from '../../api';
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path,isAbsoluteUrl:()=>false,downloadEvidence:vi.fn(),uploadEvidence:vi.fn(),uploadToTicket:vi.fn()}));
-vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(props:any)=><div data-testid="historical-week-value" data-month={props.month} data-user={props.userId??''} data-team={props.teamId??''} data-brand={props.brand}>历史派单客户价值</div>}));
+vi.mock('./WeeklyHistoricalDispatchValue',()=>({WeeklyHistoricalDispatchValue:(props:any)=><div data-testid="historical-week-value" data-month={props.month} data-department={props.departmentId??''} data-user={props.userId??''} data-team={props.teamId??''} data-brand={props.brand}>历史派单客户价值</div>}));
 vi.mock('./WeeklyDispatchTopFive',()=>({WeeklyDispatchTopFive:(props:any)=><div data-testid="weekly-top-five" data-query={props.query} data-active={String(props.active)}>派单项目 TOP5</div>}));
 vi.mock('./WeeklyDispatchCities',()=>({WeeklyDispatchCities:(props:any)=><div data-testid="weekly-cities" data-query={props.query} data-active={String(props.active)}>派单地区</div>}));
 vi.mock('./WeeklyAverageDealCycle',()=>({WeeklyAverageDealCycle:(props:any)=><div data-testid="weekly-cycle" data-query={props.query} data-active={String(props.active)}>平均成交周期</div>}));
 vi.mock('./WeeklyFiledDealAmount',()=>({weeklyFiledDealLabel:'当月建档成交金额',WeeklyFiledDealAmount:(props:any)=><div data-testid="weekly-filed-deal" data-query={props.query} data-active={String(props.active)}>当月建档成交金额</div>}));
-vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales">成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
+vi.mock('../sales/SalesBoard',()=>({SalesBoard:(props:any)=><div data-testid="sales" data-department={props.scopeDepartmentId??''}>成交看板:{props.scopeUserId??'团队'}:{props.teamId}:{props.scopeBrand}:{props.scopeRange.join('~')}</div>}));
 const state=vi.hoisted(()=>({rangeChange:undefined as any,memberChange:undefined as any,teamChange:undefined as any,qualityTeamChange:undefined as any}));
-vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra,className}:any)=><section className={className}><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Pagination:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options}:any)=>{
+vi.mock('antd',()=>{const Box=({children}:any)=><div>{children}</div>;const DatePicker=Object.assign(()=>null,{RangePicker:({onChange}:any)=>{state.rangeChange=onChange;return null;}});return {Result:({title,subTitle,extra}:any)=><div>{title}{subTitle}{extra}</div>,Alert:({children,message,description}:any)=><div>{message}{description}{children}</div>,Avatar:Box,Badge:Box,Button:({children,onClick,loading,disabled}:any)=><button onClick={onClick} disabled={loading||disabled}>{children}</button>,Card:({children,title,extra,className}:any)=><section className={className}><h3>{title}</h3>{extra}{children}</section>,Col:Box,DatePicker,Drawer:({children,title,extra}:any)=><section><h3>{title}</h3>{extra}{children}</section>,Empty:Box,Flex:Box,Form:Box,Input:Box,InputNumber:Box,Layout:{Header:Box,Sider:Box,Content:Box},Menu:Box,Modal:Box,Pagination:Box,Progress:Box,Row:Box,Segmented:({options,onChange}:any)=><div>{options?.map((item:any)=><button key={item.value} onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>,Select:({placeholder,onChange,value,options,'aria-label':ariaLabel}:any)=>{
   if(placeholder==='全部成员')state.memberChange=onChange;
   if(placeholder==='当前范围全部团队')state.teamChange=onChange;
   if(placeholder==='全部可见小组')state.qualityTeamChange=onChange;
-  return <select aria-label={placeholder} value={value??''} onChange={event=>onChange(event.target.value)}>
+  return <select aria-label={placeholder??ariaLabel} value={value??''} onChange={event=>onChange(event.target.value)}>
     {options?.map((option:any)=><option key={option.value} value={option.value}>{option.label}</option>)}
   </select>;
 },Space:Box,Spin:Box,Skeleton:Box,Statistic:({title,value}:any)=><div>{title}:{value}</div>,Switch:Box,Tabs:Box,Tag:Box,Timeline:Box,Typography:{Title:Box,Paragraph:Box,Text:Box},message:{warning:vi.fn(),success:vi.fn(),error:vi.fn()}};});
@@ -41,6 +41,26 @@ const fallback=(path:string)=>{
     ...(query.get('startDate')===dayjs(query.get('endDate')).startOf('month').format('YYYY-MM-DD')?month:{})};
 };
 const render=async()=>{await act(async()=>root.render(<DataCenterPage data={data}/>));await act(async()=>vi.advanceTimersByTime(220));await flush();};
+it('shows confirmed figures and the Beijing cutoff without reporting complete progress',async()=>{
+  const freshness={currentSnapshot:true,dataAsOf:'2026-10-19T13:56:00+08:00',metricSource:'OPEN_PLATFORM_QUERY'};
+  vi.mocked(api).mockImplementation(path=>{
+    const query=new URL(path,'http://localhost').searchParams;
+    if(query.get('section')==='week'){
+      return Promise.resolve({...week,...freshness,summary:{...summary.summary,...freshness}}) as any;
+    }
+    if(query.get('section')==='month'){
+      return Promise.resolve({...month,monthData:{...month.monthData,...freshness}}) as any;
+    }
+    return Promise.resolve(fallback(path)) as any;
+  });
+  await render();
+  expect(container.textContent).toContain('CRM 已确认');
+  expect(container.textContent).toContain('13:56:00（北京时间）');
+  expect(container.textContent).toContain('4,200');
+  expect(container.textContent).toContain('本期进度 —');
+  expect(container.textContent).toContain('月进度 —');
+  expect([...container.querySelectorAll('button')].find(button=>button.textContent==='导出数据')?.disabled).toBe(true);
+});
 it('loads weekly and sales without project or member-detail requests',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(container.textContent).toContain('4,200');expect(container.querySelector('[data-testid="sales"]')).toBeNull();expect(container.textContent).not.toContain('成员经营明细');expect(container.textContent).not.toContain('派单项目占比');expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('/projects')||path.includes('rowsOnly'))).toBe(false);});
 it('member selection refreshes week and month for that person and passes identical scope to sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('userId=member-a'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('成交看板:member-a:team-a:YEMEI');});
 it('date changes are shared with weekly and sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(1);expect(coreCalls()[0][0]).toContain('includeSummary=true');expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('2026-10-01~2026-10-17');});
@@ -66,7 +86,7 @@ it('stops in-flight weekly reads on sales and only refreshes sales summary for a
   await act(async()=>vi.advanceTimersByTime(220));
   await flush();
   expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual([
-    '/metrics/data-center?brand=YEMEI&startDate=2026-10-01&endDate=2026-10-17&teamId=team-a&summaryOnly=true',
+    '/metrics/data-center?brand=YEMEI&startDate=2026-10-01&endDate=2026-10-17&teamId=team-a&summaryProfile=report&summaryOnly=true',
   ]);
 });
 
@@ -285,4 +305,53 @@ it('shows all four stars in one request and supports team and personal compariso
   await act(async()=>state.qualityTeamChange(undefined));
   expect(mock.mock.lastCall?.[0]).not.toContain('teamId=');
   expect(mock.mock.lastCall?.[0]).toContain('full=true');
+});
+
+it('shares the selected department across both reports, comparison, sales and quality',async()=>{
+  const admin={...data,user:{id:'admin-departments',role:'SUPER_ADMIN'},teams:[
+    {...data.teams[0],name:'甲组',departmentId:'dept-a'},
+    {id:'team-b',name:'乙组',brand:'YEMEI',departmentId:'dept-b'},
+    {id:'team-c',name:'丙组',brand:'ZHENYAN',departmentId:'dept-c'},
+  ],members:[...data.members,{id:'member-b',name:'乙',username:'b',teamId:'team-b',role:'OPERATOR',active:true}]};
+  vi.mocked(api).mockImplementation(path=>{
+    if(path==='/departments')return Promise.resolve([
+      {id:'dept-a',name:'野美一部',brand:'YEMEI'},{id:'dept-b',name:'野美二部',brand:'YEMEI'},{id:'dept-c',name:'帧颜一部',brand:'ZHENYAN'},
+    ]) as any;
+    if(path.startsWith('/metrics/member-comparison'))return Promise.resolve({rows:[],teams:[]}) as any;
+    return Promise.resolve(fallback(path)) as any;
+  });
+  await act(async()=>root.render(<DataCenterPage data={admin}/>));
+  await flush();
+  await act(async()=>state.teamChange('team-b'));
+  await act(async()=>state.memberChange('member-b'));
+  vi.mocked(api).mockClear();
+  const choose=async (selector:string,value:string)=>await act(async()=>{
+    const select=container.querySelector(selector) as HTMLSelectElement;
+    select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await choose('select[aria-label="筛选部门"]','dept-a');
+  await act(async()=>vi.advanceTimersByTime(220));await flush();
+  expect(container.querySelector('select[aria-label="当前范围全部团队"]')?.textContent).toContain('甲组');
+  expect(container.querySelector('select[aria-label="当前范围全部团队"]')?.textContent).not.toContain('乙组');
+  expect(container.querySelector('select[aria-label="全部成员"]')?.textContent).not.toContain('乙');
+  expect(coreCalls()).toHaveLength(2);
+  for(const [path] of vi.mocked(api).mock.calls){
+    const params=new URL(path,'http://localhost').searchParams;
+    expect(params.get('departmentId')).toBe('dept-a');
+    expect(params.has('teamId')).toBe(false);
+    expect(params.has('userId')).toBe(false);
+  }
+  const top=container.querySelector('[data-testid="weekly-top-five"]');
+  expect(top?.getAttribute('data-query')).toContain('departmentId=dept-a');
+  expect(container.querySelector('[data-testid="historical-week-value"]')?.getAttribute('data-department')).toBe('dept-a');
+  const tab=async(name:string)=>await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent===name)!.click());
+  await tab('成交分析');await flush();
+  expect(container.querySelector('[data-testid="sales"]')?.getAttribute('data-department')).toBe('dept-a');
+  await tab('成员对比');await act(async()=>vi.advanceTimersByTime(220));await flush();
+  expect(vi.mocked(api).mock.calls.some(([path])=>path.startsWith('/metrics/member-comparison?')&&path.includes('departmentId=dept-a'))).toBe(true);
+  await tab('帧颜');await flush();
+  const deptSelect=container.querySelector('select[aria-label="筛选部门"]') as HTMLSelectElement;
+  expect(deptSelect.value).toBe('');
+  expect(deptSelect.textContent).toContain('帧颜一部');
+  expect(deptSelect.textContent).not.toContain('野美一部');
 });

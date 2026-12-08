@@ -5,6 +5,7 @@ type ReportScope = {
   startDate: string;
   endDate: string;
   teamId: string | null;
+  departmentId?:string;
 };
 
 type SummaryRow = {
@@ -40,6 +41,9 @@ type MonthData = {
   firstDispatchCustomers: number | null;
   syncStatus: Summary['syncStatus'];
   warning?: string;
+  syncedAt?: string;
+  dataAsOf?: string;
+  currentSnapshot?: boolean;
 };
 
 type PeriodData = {
@@ -75,6 +79,9 @@ export type WeeklyCore = ReportScope & {
   cacheTtlSeconds?: number;
   warning?: string;
   funnelWarning?: string;
+  metricSource?: Summary['metricSource'];
+  dataAsOf?: string;
+  currentSnapshot?: boolean;
   goals: Goals;
   monthData?: MonthData;
   week: PeriodData;

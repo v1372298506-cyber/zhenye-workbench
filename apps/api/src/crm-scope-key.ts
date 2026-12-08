@@ -28,5 +28,5 @@ export function summaryDateWindow(scope:GatewayScope):{startDate:string;endDate:
 export function summaryScopeKey(scope:GatewayScope):string{
   const window=summaryDateWindow(scope);
   const dates=window?{kind:'window',...window}:{kind:'unparsed',month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate};
-  return JSON.stringify({dates,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired});
+  return JSON.stringify({dates,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired,allowCurrentSnapshot:!!scope.allowCurrentSnapshot});
 }

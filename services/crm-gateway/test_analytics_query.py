@@ -103,6 +103,98 @@ class AnalyticsContractTest(unittest.TestCase):
         with self.assertRaises(OpenPlatformError):
             reader.summary("2026-10-13", "2026-10-13", "YEMEI", ["1"])
 
+    def test_verified_refresh_through_window_preserves_single_and_batched_facts(self):
+        provider = AnalyticsProvider()
+        def verified(response, body):
+            if "queries" in body:
+                requested = {item["key"]: item["query"] for item in body["queries"]}
+                for item in response["results"]:
+                    meta = provider.response(requested[item["key"]])["meta"]
+                    meta.update(watermark_status="verified_refresh", data_complete_through=item["effective_period"]["end"])
+                    item["meta"] = meta
+            else:
+                response["meta"].update(watermark_status="verified_refresh", data_complete_through=body["period"]["end"])
+            return response
+        provider.transform = verified
+        reader = self.reader(provider)
+        args = ("2026-10-13", "2026-10-13")
+        self.assertEqual(reader.summary(*args, "ZHENYAN", ["1"])["deal_amount"], .3)
+        scopes = [reader.scope(*args, "ZHENYAN", ["1"]), reader.scope(*args, "YEMEI", ["2"])]
+        results = reader.summaries(scopes)
+        self.assertEqual(results[0]["rows"][0]["deal_amount"], .3)
+        self.assertEqual(results[1]["rows"][0]["total_customers"], 1)
+
+    def test_verified_refresh_requires_beijing_timestamp_covering_effective_window(self):
+        for cutoff in (None, "2026-10-14T00:00:00", "2026-10-14T00:00:00+00:00", "2026-10-13T23:59:59+08:00"):
+            with self.subTest(cutoff=cutoff):
+                provider = AnalyticsProvider()
+                def verified(response, _body):
+                    response["meta"].update(watermark_status="verified_refresh", data_complete_through=cutoff)
+                    return response
+                provider.transform = verified
+                with self.assertRaisesRegex(OpenPlatformError, "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE"):
+                    self.reader(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+                scope = self.reader(provider).scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+                current_only = self.reader(provider).summaries([{**scope, "allow_current_snapshot": True}])[0]
+                self.assertIn("error", current_only)
+
+    def test_current_refresh_is_display_only_even_when_strict_scope_shares_the_same_plan(self):
+        end = "2026-10-13T18:00:00+08:00"
+        cutoff = "2026-10-13T17:56:00+08:00"
+
+        class CurrentProvider(AnalyticsProvider):
+            def response(self, body):
+                base_body = {**body, "metrics": [name for name in body["metrics"] if name in FACTS]}
+                response = super().response(base_body)
+                if "first_dispatched_customers" in body["metrics"]:
+                    response["rows"][0]["metrics"]["first_dispatched_customers"] = metric(1)
+                return response
+
+        provider = CurrentProvider()
+        provider.catalog_metrics.add("first_dispatched_customers")
+        def verified(response, body):
+            if "queries" in body:
+                requests = {item["key"]: item["query"] for item in body["queries"]}
+                items = response["results"]
+            else:
+                requests, items = {None: body}, [response]
+            for item in items:
+                request = requests[item.get("key")]
+                effective = {**request["period"], "end": end}
+                item["effective_period"] = effective
+                item["meta"] = provider.response(request)["meta"]
+                item["meta"].update(effective_period=effective, watermark_status="verified_refresh", data_complete_through=cutoff)
+                if "queries" in body and "first_dispatched_customers" not in request["metrics"]:
+                    item.pop("meta")
+                item["rows"][0]["bucket"] = effective
+            return response
+        provider.transform = verified
+        reader = self.reader(provider)
+        scope = reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        display = {**scope, "allow_current_snapshot": True}
+        yemei = {**reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2"]), "allow_current_snapshot": True}
+        with patch("analytics_query.beijing_now", return_value=datetime.fromisoformat(end)):
+            single = reader.summaries([display])[0]["rows"][0]
+            first, strict, second = reader.summaries([display, scope, yemei])
+            guidance, warning = reader.projected_summaries([display, scope], "dispatch_goal")
+            personal, assessment = reader.projected_summaries([display, scope], "management")
+        self.assertEqual(single["dispatch_customers"], 2)
+        self.assertEqual(first["rows"][0], single)
+        self.assertEqual(second["rows"][0]["total_customers"], 1)
+        self.assertEqual(single["data_as_of"], cutoff)
+        self.assertIs(single["current_snapshot"], True)
+        self.assertEqual(guidance["rows"][0]["first_dispatch_customers"], 1)
+        self.assertEqual(guidance["rows"][0]["data_as_of"], cutoff)
+        self.assertEqual(personal["rows"][0]["total_customers"], single["total_customers"])
+        self.assertEqual(personal["rows"][0]["first_dispatch_customers"], 1)
+        self.assertEqual(personal["rows"][0]["data_as_of"], cutoff)
+        self.assertNotIn("deal_amount", personal["rows"][0])
+        self.assertIn("error", assessment)
+        self.assertIn("error", strict)
+        self.assertIn("error", warning)
+        self.assertFalse(any(path.endswith("/query/batch") for _, path, _ in provider.calls))
+        self.assertFalse(any(path.endswith("/dispatches/search") for _, path, _ in provider.calls))
+
     def test_batch_without_bucket_uses_each_source_window_and_isolates_invalid_item(self):
         provider = AnalyticsProvider()
         def alter(response, body):
@@ -374,7 +466,8 @@ class AnalyticsContractTest(unittest.TestCase):
         from threading import get_ident
         owner = get_ident()
         calls = []
-        def facts(requests, _deadline):
+        def facts(requests, _deadline, *, allow_current_snapshot=False):
+            self.assertFalse(allow_current_snapshot)
             self.assertEqual(get_ident(), owner)
             calls.append(requests)
             return [{'tag': value} for value in requests]
@@ -388,7 +481,7 @@ class AnalyticsContractTest(unittest.TestCase):
     def test_internal_distribution_route_authorizes_before_read(self):
         body = app.DeepDiveQuery(date_from="2026-10-01", date_to="2026-10-13", brand="YEMEI", crm_employee_ids=["2"])
         reader = self.reader()
-        with patch.object(app, "authorize") as authorize, patch.object(app, "direct_queries_enabled", return_value=True), patch.object(app, "direct_queries", return_value=reader):
+        with patch.object(app, "authorize") as authorize, patch.object(app, "direct_queries", return_value=reader):
             self.assertEqual(app.dispatch_distribution(body, "Bearer fixture")["dispatch_customers"], 0)
             authorize.assert_called_once_with("Bearer fixture")
         with patch.object(app, "authorize", side_effect=app.HTTPException(401)), patch.object(app, "direct_queries") as factory:

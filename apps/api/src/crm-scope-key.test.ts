@@ -86,6 +86,24 @@ describe('direct summary date aliases share pending work, not results',()=>{
     expect((client as any).summaryFlights.pending.size).toBe(0);
   });
 
+  it('keeps a display snapshot separate from a complete-window read in one batch',async()=>{
+    const cutoff='2026-10-20T13:56:00+08:00';
+    const fetch=vi.fn(async(_url:string,init:RequestInit)=>{
+      const {queries}=JSON.parse(String(init.body));
+      return {ok:true,json:async()=>({results:queries.map((query:{allow_current_snapshot?:boolean})=>
+        query.allow_current_snapshot
+          ? {rows:[{...row,metric_source:'OPEN_PLATFORM_QUERY',data_as_of:cutoff,current_snapshot:true}]}
+          : {error:{status:502,detail:'OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE'}})})};
+    });
+    vi.stubGlobal('fetch',fetch);
+    const client=new CrmGatewayClient();
+    const day={...identity,date:'2026-10-20'};
+    const [display,strict]=await client.summaries([{...day,allowCurrentSnapshot:true},day]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(display).toMatchObject({currentSnapshot:true,dataAsOf:cutoff,values:{dispatch_customers:4}});
+    expect(strict).toMatchObject({syncStatus:'STALE',values:{}});
+  });
+
   it('shares the same effective day even if unused month fields differ',async()=>{
     const slow=deferred<any>(),fetch=vi.fn(()=>slow.promise);vi.stubGlobal('fetch',fetch);
     const client=new CrmGatewayClient();
