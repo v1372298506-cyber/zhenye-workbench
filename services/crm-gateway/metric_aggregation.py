@@ -1,4 +1,4 @@
-"""Scoped customer, dispatch and deal aggregations shared by gateway read modes."""
+"""Scoped customer, dispatch and deal aggregations."""
 from __future__ import annotations
 from collections import defaultdict
 from datetime import date
@@ -378,8 +378,7 @@ class Metrics:
         delta = (end - start).days
         return delta if delta >= 0 else None
 
-    def recent_deals(self, month: str, brand: str, employee_ids: list[str], limit: int) -> list[dict[str, Any]]:
-        start, end = month_range(month)
+    def recent_deals(self, start: str, end: str, brand: str, employee_ids: list[str], limit: int) -> list[dict[str, Any]]:
         channels, warning = self.channel_scope(brand, employee_ids)
         if warning:
             return []

@@ -35,7 +35,7 @@ services:
       CRM_GATEWAY_URL: ${CRM_GATEWAY_URL:-}
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN:-}
       CRM_GATEWAY_TIMEOUT_MS: ${CRM_GATEWAY_TIMEOUT_MS:-8000}
-      CRM_GATEWAY_READ_MODE: ${OPEN_PLATFORM_READ_MODE:-direct}
+      CRM_GATEWAY_READ_MODE: direct
       CRM_DIRECT_TIMEOUT_MS: ${CRM_DIRECT_TIMEOUT_MS:-50000}
       DATA_FILE: /app/data/workbench.json
       AUTH_MODE: ${AUTH_MODE:-local}
@@ -80,9 +80,7 @@ services:
     restart: unless-stopped
     environment:
       CRM_GATEWAY_TOKEN: ${CRM_GATEWAY_TOKEN}
-      # Direct mode needs the provider query contract before production cutover.
-      # Only an explicit legacy-mirror setting starts the old sync worker.
-      OPEN_PLATFORM_READ_MODE: ${OPEN_PLATFORM_READ_MODE:-direct}
+      OPEN_PLATFORM_READ_MODE: direct
       OPEN_PLATFORM_DIRECT_QUERY_PATH: ${OPEN_PLATFORM_DIRECT_QUERY_PATH:-}
       OPEN_PLATFORM_DIRECT_TIMEOUT_SECONDS: ${OPEN_PLATFORM_DIRECT_TIMEOUT_SECONDS:-5}
       OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS: ${OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS:-0.3}
@@ -90,21 +88,7 @@ services:
       OPEN_PLATFORM_APP_KEY: ${OPEN_PLATFORM_APP_KEY:-}
       OPEN_PLATFORM_APP_SECRET: ${OPEN_PLATFORM_APP_SECRET:-}
       OPEN_PLATFORM_USER_AGENT: ${OPEN_PLATFORM_USER_AGENT:-Zhenye-Workbench-CRM/1.0}
-      OPEN_PLATFORM_BOOTSTRAP_START: ${OPEN_PLATFORM_BOOTSTRAP_START:-2024-01-01}
-      # Optional independent start for the resumable historical dispatch/deal
-      # ledger.  Leave blank to use OPEN_PLATFORM_BOOTSTRAP_START.
-      OPEN_PLATFORM_HISTORY_START: ${OPEN_PLATFORM_HISTORY_START:-}
       OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS: ${OPEN_PLATFORM_REQUEST_INTERVAL_SECONDS:-1.1}
-      OPEN_PLATFORM_MIRROR_PATH: /app/data/open_platform.sqlite3
-      OPEN_PLATFORM_REFRESH_SECONDS: ${OPEN_PLATFORM_REFRESH_SECONDS:-300}
-      OPEN_PLATFORM_PRIORITY_DAYS: ${OPEN_PLATFORM_PRIORITY_DAYS:-30}
-      OPEN_PLATFORM_HISTORY_STEP_DAYS: ${OPEN_PLATFORM_HISTORY_STEP_DAYS:-7}
-      # Optional OA-owned channel overview.  It is off until the provider
-      # supplies the endpoint and grants its read permission.
-      OPEN_PLATFORM_OA_SUMMARY_PATH: ${OPEN_PLATFORM_OA_SUMMARY_PATH:-}
-      OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS: ${OPEN_PLATFORM_OA_SUMMARY_CACHE_SECONDS:-300}
-    volumes:
-      - crm_gateway_data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
@@ -133,5 +117,4 @@ services:
 
 volumes:
   postgres_data:
-  crm_gateway_data:
   workbench_data:

@@ -59,7 +59,7 @@ class ReadTransportTest(TestCase):
         self.assertEqual(len(transport._idle), 1)
 
     def test_stale_read_recovery_has_a_new_nonce_and_a_limit(self):
-        settings = OpenPlatformSettings("https://example.test", "offline", "offline", "offline", "2024-01-01",
+        settings = OpenPlatformSettings("https://example.test", "offline", "offline", "offline",
                                         request_interval_seconds=0, retry_max_attempts=0)
         calls = []
 

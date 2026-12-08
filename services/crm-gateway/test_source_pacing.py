@@ -246,12 +246,12 @@ class SourcePacingTest(unittest.TestCase):
 
 class SourcePacingClientTest(unittest.TestCase):
     def settings(self, enabled=True):
-        return OpenPlatformSettings("https://example.test", "fake-key", "fake-secret", "offline", "2024-01-01",
+        return OpenPlatformSettings("https://example.test", "fake-key", "fake-secret", "offline",
                                     request_interval_seconds=.3, retry_max_attempts=0,
                                     request_timeout_seconds=5, request_deadline_seconds=6, per_path_pacing=enabled)
 
     def test_legacy_default_is_not_enabled_or_changed(self):
-        self.assertFalse(OpenPlatformSettings("https://example.test", "fake", "fake", "offline", "2024-01-01").per_path_pacing)
+        self.assertFalse(OpenPlatformSettings("https://example.test", "fake", "fake", "offline").per_path_pacing)
         client = OpenPlatformClient(self.settings(False), lambda *_args: (200, b'{}', 'application/json'))
         with patch("open_platform.time.monotonic", return_value=100):
             client.request("POST", CUSTOMERS, {})
@@ -261,7 +261,7 @@ class SourcePacingClientTest(unittest.TestCase):
     def test_verified_search_configuration_enables_pacing_without_new_io_or_capacity(self):
         from search_query import SearchQueries
         for raw, interval, total in ((".3", .3, 200), (".1", .3, 200), ("2", 2, 30)):
-            with self.subTest(interval=raw), patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS":raw}, clear=True), patch("search_query.OpenPlatformSettings.from_env", return_value=self.settings(False)), patch("legacy_mirror.CrmMirror") as mirror, patch.object(OpenPlatformClient, "_urlopen") as transport:
+            with self.subTest(interval=raw), patch.dict("os.environ", {"OPEN_PLATFORM_DIRECT_SEARCH_INTERVAL_SECONDS":raw}, clear=True), patch("search_query.OpenPlatformSettings.from_env", return_value=self.settings(False)), patch.object(OpenPlatformClient, "_urlopen") as transport:
                 reader = SearchQueries.configured()
                 self.assertTrue(reader.client.settings.per_path_pacing)
                 self.assertEqual(reader.client.settings.request_interval_seconds, interval)
@@ -276,7 +276,7 @@ class SourcePacingClientTest(unittest.TestCase):
                     with reader.statistics.slots.try_admit() as extra:
                         self.assertFalse(extra)
                 self.assertEqual(reader.statistics.slots.active, 0)
-                mirror.assert_not_called(); transport.assert_not_called()
+                transport.assert_not_called()
 
     def test_known_paths_start_without_unrelated_spacing_and_failures_stay_private(self):
         calls = []

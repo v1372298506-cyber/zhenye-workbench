@@ -222,7 +222,7 @@ class SearchQueries(DirectQueries):
                     elif operation == "distribution_only":
                         value = metrics.dispatch_distribution(*args)
                     elif operation == "recent_deals":
-                        value = {"deals":metrics.recent_deals(scope["date_from"][:7],scope["brand"],scope["crm_employee_ids"],limit)}
+                        value = {"deals": metrics.recent_deals(*args, limit)}
                     elif operation == DEAL_FILING_PROFILE:
                         value = source.deal_filing_breakdown(channels, scope["date_from"], scope["date_to"])
                     elif operation == "historical_summary":

@@ -27,7 +27,7 @@ class HistoricalStatisticsTest(unittest.TestCase):
 
 class StatisticsTransportTest(unittest.TestCase):
     def settings(self):
-        return OpenPlatformSettings("https://example.test", "fake-key", "fake-secret", "offline", "2024-01-01", 0, 0, 0,
+        return OpenPlatformSettings("https://example.test", "fake-key", "fake-secret", "offline", 0, 0, 0,
                                     request_timeout_seconds=5, request_deadline_seconds=6)
 
     def test_stats_budget_is_ten_seconds_but_never_exceeds_outer_deadline(self):

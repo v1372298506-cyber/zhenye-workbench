@@ -330,14 +330,14 @@ class GroupedDispatchTest(unittest.TestCase):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
         body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],measures=['first_dispatch_customers','dispatch_rate_total_customers'],
             filters=[app.Filter(field='date',op='eq',value='2026-10-13'),app.Filter(field='crm_employee_ids',op='eq',value='1')],limit=1)])
-        with patch.object(app,'authorize'),patch.object(app,'direct_queries_enabled',return_value=True),patch.object(app,'direct_queries',return_value=reader):
+        with patch.object(app,'authorize'),patch.object(app,'direct_queries',return_value=reader):
             result=app.facts_batch('member_progress_rate',body)
         self.assertEqual(result['results'][0]['rows'][0]['first_dispatch_customers'],2)
 
     def test_route_accepts_only_first_dispatch_measure_for_daily_profile(self):
         provider=GroupedProvider();reader=SearchQueries(provider,analytics_enabled=True)
         body=app.BatchQuery(queries=[app.Query(version='1.0',dimensions=[],measures=['first_dispatch_customers'],filters=[app.Filter(field='date',op='eq',value='2026-10-13'),app.Filter(field='crm_employee_ids',op='eq',value='1')],limit=1)])
-        with patch.object(app,'authorize'),patch.object(app,'direct_queries_enabled',return_value=True),patch.object(app,'direct_queries',return_value=reader):
+        with patch.object(app,'authorize'),patch.object(app,'direct_queries',return_value=reader):
             result=app.facts_batch('dispatch_goal',body)
         self.assertEqual(result['results'][0]['rows'][0]['first_dispatch_customers'],2)
 

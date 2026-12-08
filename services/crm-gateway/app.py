@@ -11,11 +11,9 @@ import json
 import logging
 import os
 import re
-import threading
 import time
 import uuid
 from calendar import monthrange
-from contextvars import ContextVar
 from datetime import date, datetime
 from functools import lru_cache
 from typing import Any, Optional
@@ -24,10 +22,8 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from legacy_mirror import CrmMirror
-from metric_aggregation import Metrics
-from open_platform import OpenPlatformClient, OpenPlatformError, safe_sync_error_code
-from direct_query import DirectQueries, direct_queries_enabled
+from open_platform import OpenPlatformError, safe_provider_error_code
+from direct_query import DirectQueries
 from customer_quality_query import QUALITY_FIELDS, QUALITY_PROFILE
 from search_query import CURRENT_SNAPSHOT_OPERATIONS, DEAL_FILING_PROFILE, SearchQueries
 from search_source import DEAL_FILING_MEASURES
@@ -40,7 +36,6 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # Uvicorn configures this logger at INFO and routes it to the container log.
 # A custom logger inherits Python's WARNING root level and silently drops timing events.
 _timing_logger = logging.getLogger("uvicorn.error")
-_request_id_context: ContextVar[str | None] = ContextVar("workbench_request_id", default=None)
 
 
 @app.middleware("http")
@@ -50,7 +45,6 @@ async def request_timing_middleware(request, call_next):
         return await call_next(request)
     supplied_id = request.headers.get("x-request-id", "")
     request_id = supplied_id if re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}", supplied_id) else str(uuid.uuid4())
-    context_token = _request_id_context.set(request_id)
     priority = request.headers.get('x-workbench-query-priority', 'interactive')
     priority_token = query_priority.set(priority if priority in PRIORITIES else 'interactive')
     query_id_token = query_request_id.set(request_id)
@@ -68,7 +62,7 @@ async def request_timing_middleware(request, call_next):
         return response
     except OpenPlatformError as error:
         status=error.status
-        return JSONResponse(status_code=status,content={'detail':safe_sync_error_code(error)},headers={'X-Request-ID':request_id})
+        return JSONResponse(status_code=status,content={'detail':safe_provider_error_code(error)},headers={'X-Request-ID':request_id})
     finally:
         _timing_logger.info(json.dumps({
             "event": "crm_gateway_request_timing",
@@ -78,15 +72,11 @@ async def request_timing_middleware(request, call_next):
             "status": status,
             "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
         }, separators=(",", ":")))
-        _request_id_context.reset(context_token)
         query_priority.reset(priority_token)
         query_request_id.reset(query_id_token)
 
 ALLOWED_MEASURES = {"total_customers", "valid_customers", "dispatch_customers", "new_customer_dispatch_customers", "dispatch_organizations", "deal_customers", "deal_organizations", "deal_amount"}
 ALLOWED_FILTERS = {"month", "date", "date_from", "date_to", "crm_employee_ids", "brand"}
-REFRESH_SECONDS = max(60, int(os.environ.get("OPEN_PLATFORM_REFRESH_SECONDS", "300")))
-_sync_worker_stop = threading.Event()
-_sync_worker: threading.Thread | None = None
 
 
 class Filter(BaseModel):
@@ -195,133 +185,19 @@ def query_range(values: dict[str, str]) -> tuple[str, str]:
 
 
 @lru_cache(maxsize=1)
-def _legacy_mirror() -> CrmMirror:
-    return CrmMirror(OpenPlatformClient())
-
-
-def mirror() -> CrmMirror:
-    if direct_queries_enabled():
-        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
-    return _legacy_mirror()
-
-
-@lru_cache(maxsize=1)
 def direct_queries() -> DirectQueries | SearchQueries:
-    # Existing /search APIs are the default. Never require a proposed provider
-    # aggregate endpoint simply because direct mode was selected.
+    if os.environ.get("OPEN_PLATFORM_READ_MODE", "direct") != "direct":
+        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_NOT_CONFIGURED")
     if os.environ.get("OPEN_PLATFORM_DIRECT_QUERY_PATH", "").strip():
         return DirectQueries.configured()
     return SearchQueries.configured()
 
 
-def _background_sync_cycle(source: CrmMirror, sync_run_id: str | None = None) -> bool:
-    """Give current data priority, then advance one bounded history step."""
-    run_id = sync_run_id or uuid.uuid4().hex
-    if source.meta("bootstrap_status") != "COMPLETE":
-        source.bootstrap(sync_run_id=run_id)
-        return True
-    if source.meta("customer_index_status") != "COMPLETE":
-        source.sync_customer_index(sync_run_id=run_id)
-        # Current events may have changed while the index was catching up.
-        source.sync_incremental(sync_run_id=run_id)
-        return True
-    if source.incremental_age_seconds() is None or source.incremental_age_seconds() >= REFRESH_SECONDS:
-        source.sync_incremental(sync_run_id=run_id)
-        return True
-    if source.meta("history_status") != "COMPLETE":
-        source.sync_history(sync_run_id=run_id)
-        return True
-    return False
-
-
-def _sync_worker_loop() -> None:
-    # All provider work is serialized inside CrmMirror.  A failure is recorded
-    # as a stable status and retried on the next short cycle without taking the
-    # HTTP server down.
-    while not _sync_worker_stop.is_set():
-        started_at = time.perf_counter()
-        outcome = "ok"
-        did_work = False
-        sync_run_id = uuid.uuid4().hex
-        try:
-            source = mirror()
-            did_work = _background_sync_cycle(source, sync_run_id)
-            # Schema additions to the compact ledger are recovered in bounded
-            # local batches.  This uses no upstream request and never blocks a
-            # dashboard HTTP response behind a full raw-cache scan.
-            source.enrich_operational_ledger_dimensions()
-        except OpenPlatformError as error:
-            outcome = safe_sync_error_code(error)
-            try:
-                # The mirror stores a stable reason before raising.  Preserve
-                # it here instead of replacing it with an opaque worker error.
-                mirror().set_meta("last_sync_error", safe_sync_error_code(error))
-            except Exception:
-                pass
-        except Exception as error:
-            outcome = type(error).__name__
-            try:
-                mirror().set_meta("last_sync_error", "OPEN_PLATFORM_BACKGROUND_SYNC_FAILED")
-            except Exception:
-                pass
-        if did_work or outcome != "ok":
-            _timing_logger.info(json.dumps({
-                "event": "crm_gateway_sync_timing",
-                "runId": sync_run_id,
-                "outcome": outcome,
-                "durationMs": round((time.perf_counter() - started_at) * 1000, 1),
-            }, separators=(",", ":")))
-        _sync_worker_stop.wait(5)
-
-
-@app.on_event("startup")
-def start_sync_worker() -> None:
-    global _sync_worker
-    if direct_queries_enabled():
-        return
-    if _sync_worker and _sync_worker.is_alive():
-        return
-    _sync_worker_stop.clear()
-    _sync_worker = threading.Thread(target=_sync_worker_loop, name="crm-open-platform-sync", daemon=True)
-    _sync_worker.start()
-
-
-@app.on_event("shutdown")
-def stop_sync_worker() -> None:
-    _sync_worker_stop.set()
-
-
-def data(start_date: str | None = None) -> Metrics:
-    source = mirror()
-    source.require_ready(start_date)
-    # HTTP requests never start a competing object-mirror scan. Most values
-    # come from local ledgers; a configured OA-authoritative headline may make
-    # its own coalesced provider request on a cold summary-cache key.
-    return Metrics(source)
-
-
 @app.get("/health")
 def health() -> dict[str, str]:
     try:
-        if direct_queries_enabled():
-            direct_queries()
-            return {"status": "configured", "source": "OPEN_PLATFORM_SEARCH" if isinstance(direct_queries(), SearchQueries) else "OPEN_PLATFORM_QUERY"}
-        source = mirror()
-        # Docker calls this endpoint frequently.  It must only report local
-        # gateway readiness, not turn every container health probe into an
-        # upstream API request and exhaust the Open Platform rate limit.
-        # Business endpoints and scheduled syncs still fail closed when the
-        # provider is unavailable.
-        status = source.meta("bootstrap_status")
-        if status == "COMPLETE":
-            if source.meta("customer_index_status") != "COMPLETE":
-                return {"status": "syncing"}
-            return {"status": "ok"}
-        if status == "PAUSED_RATE_LIMIT":
-            return {"status": "rate_limited"}
-        if status == "PAUSED_ERROR":
-            return {"status": "paused"}
-        return {"status": "syncing"}
+        reader = direct_queries()
+        return {"status": "configured", "source": "OPEN_PLATFORM_SEARCH" if isinstance(reader, SearchQueries) else "OPEN_PLATFORM_QUERY"}
     except OpenPlatformError as error:
         if error.detail in {"OPEN_PLATFORM_NOT_CONFIGURED", "OPEN_PLATFORM_QUERY_NOT_CONFIGURED"}:
             # Local/mock compose runs must remain usable without production
@@ -338,10 +214,7 @@ def employees(body: EmployeeQuery, authorization: Optional[str] = Header(default
     if not body.crm_employee_ids or any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        if direct_queries_enabled():
-            return direct_queries().employees(body.crm_employee_ids)
-        values = data().employees
-        return {"employees": [{"crm_employee_id": employee_id, "created_at": parse_iso(values[employee_id].get("create_time"))} for employee_id in body.crm_employee_ids if employee_id in values]}
+        return direct_queries().employees(body.crm_employee_ids)
     except Exception as error:
         raise to_http(error)
 
@@ -361,16 +234,14 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
     if any(not employee_id.isdigit() for employee_id in employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        if direct_queries_enabled():
-            reader = direct_queries()
-            if body.allow_current_snapshot and isinstance(reader, SearchQueries):
-                scope = DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), employee_ids)
-                item = reader.summaries([{**scope, "allow_current_snapshot": True}])[0]
-                if "error" in item:
-                    raise OpenPlatformError(item["error"]["status"], item["error"]["detail"])
-                return item
-            return {"rows": [reader.summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
-        return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids, _request_id_context.get())]}
+        reader = direct_queries()
+        if body.allow_current_snapshot and isinstance(reader, SearchQueries):
+            scope = DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), employee_ids)
+            item = reader.summaries([{**scope, "allow_current_snapshot": True}])[0]
+            if "error" in item:
+                raise OpenPlatformError(item["error"]["status"], item["error"]["detail"])
+            return item
+        return {"rows": [reader.summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
     except Exception as error:
         raise to_http(error)
 
@@ -408,43 +279,19 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         except Exception as error:
             raise to_http(error)
     try:
-        if profile in {DEAL_FILING_PROFILE, QUALITY_PROFILE}:
-            reader = direct_queries() if direct_queries_enabled() else None
-            if isinstance(reader, SearchQueries):
+        reader = direct_queries()
+        if isinstance(reader, SearchQueries):
+            if profile:
                 return {"results": reader.projected_summaries(scopes, profile)}
-            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
-        if direct_queries_enabled():
-            reader = direct_queries()
-            if profile and isinstance(reader, SearchQueries):
-                return {"results": reader.projected_summaries(scopes, profile)}
-            if leads_only and isinstance(reader, SearchQueries):
+            if leads_only:
                 return {"results": reader.lead_summaries(scopes)}
-            results = reader.summaries(scopes, historical)
-            if leads_only or profile:
-                # Existing explicit aggregate contract, not a guessed new
-                # external operation. This compatibility path still reads all.
-                results = [{"rows": [{key: value for key, value in item["rows"][0].items()
-                           if key in allowed_measures | {"metric_source", "data_as_of", "warning"}}]}
-                           if "rows" in item else item for item in results]
-            return {"results": results}
-        # Explicit rollback mode only. No new mirror source is introduced.
-        metrics = Metrics(mirror())
-        results = []
-        for scope in scopes:
-            try:
-                if historical:
-                    metrics.source.require_history_ready(scope["date_from"], scope["date_to"])
-                    value = metrics.historical_summary(scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"])
-                else:
-                    metrics.source.require_ready(scope["date_from"])
-                    value = metrics.summary(scope["date_from"], scope["date_to"], scope["brand"], scope["crm_employee_ids"], _request_id_context.get())
-                if leads_only or profile:
-                    value = {key: entry for key, entry in value.items()
-                             if key in allowed_measures | {"metric_source", "data_as_of", "warning"}}
-                results.append({"rows": [value]})
-            except Exception as error:
-                failure = to_http(error)
-                results.append({"error": {"status": failure.status_code, "detail": failure.detail}})
+        elif profile in {DEAL_FILING_PROFILE, QUALITY_PROFILE}:
+            raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_REQUIRED")
+        results = reader.summaries(scopes, historical)
+        if leads_only or profile:
+            results = [{"rows": [{key: value for key, value in item["rows"][0].items()
+                       if key in allowed_measures | {"metric_source", "data_as_of", "warning"}}]}
+                       if "rows" in item else item for item in results]
         return {"results": results}
     except Exception as error:
         raise to_http(error)
@@ -494,11 +341,7 @@ def historical_summary(body: HistoricalSummaryQuery, authorization: Optional[str
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({"date_from": body.date_from, "date_to": body.date_to})
     try:
-        if direct_queries_enabled():
-            return {"rows": [direct_queries().historical_summary(start, end, body.brand, body.crm_employee_ids)]}
-        source = mirror()
-        source.require_history_ready(start, end)
-        return {"rows": [Metrics(source).historical_summary(start, end, body.brand, body.crm_employee_ids)]}
+        return {"rows": [direct_queries().historical_summary(start, end, body.brand, body.crm_employee_ids)]}
     except Exception as error:
         raise to_http(error)
 
@@ -510,9 +353,7 @@ def dispatch_projects(body: DeepDiveQuery, authorization: Optional[str] = Header
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
-        if direct_queries_enabled():
-            return direct_queries().dispatch_projects(start, end, body.brand, body.crm_employee_ids)
-        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, dispatch_only=True)
+        return direct_queries().dispatch_projects(start, end, body.brand, body.crm_employee_ids)
     except Exception as error:
         raise to_http(error)
 
@@ -522,7 +363,7 @@ def dispatch_cities(body: DeepDiveQuery, authorization: Optional[str] = Header(d
     authorize(authorization)
     start, end = query_range(body.model_dump(exclude_none=True))
     try:
-        reader = direct_queries() if direct_queries_enabled() else None
+        reader = direct_queries()
         if not isinstance(reader, SearchQueries):
             raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
         return reader.dispatch_cities(start, end, body.brand, body.crm_employee_ids)
@@ -535,7 +376,7 @@ def dispatch_project_counts(body:DeepDiveQuery,authorization:Optional[str]=Heade
     authorize(authorization)
     start,end=query_range({key:value for key,value in {'month':body.month,'date':body.date,'date_from':body.date_from,'date_to':body.date_to}.items() if value})
     try:
-        reader=direct_queries() if direct_queries_enabled() else None
+        reader=direct_queries()
         if not isinstance(reader,SearchQueries):raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
         return reader.dispatch_project_counts(start,end,body.brand,body.crm_employee_ids)
     except Exception as error:raise to_http(error)
@@ -547,7 +388,7 @@ def dispatch_cities_batch(items: list[DeepDiveQuery], authorization: Optional[st
     if not 1 <= len(items) <= 10 or any(not item.crm_employee_ids for item in items):
         raise HTTPException(400, 'invalid batch scope')
     try:
-        reader = direct_queries() if direct_queries_enabled() else None
+        reader = direct_queries()
         if not isinstance(reader, SearchQueries):
             raise OpenPlatformError(503, 'OPEN_PLATFORM_QUERY_DISPATCH_CITY_UNAVAILABLE')
         scopes = [reader.scope(*query_range(item.model_dump(exclude_none=True)), item.brand, item.crm_employee_ids)
@@ -563,7 +404,7 @@ def dispatch_project_counts_batch(items: list[DeepDiveQuery], authorization: Opt
     if not 1 <= len(items) <= 10:
         raise HTTPException(400, "invalid batch size")
     try:
-        reader=direct_queries() if direct_queries_enabled() else None
+        reader=direct_queries()
         if not isinstance(reader,SearchQueries):
             raise OpenPlatformError(503,'OPEN_PLATFORM_QUERY_PROJECT_COUNTS_UNAVAILABLE')
         scopes=[]
@@ -584,13 +425,10 @@ def dispatch_distribution(body: DeepDiveQuery, authorization: Optional[str] = He
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
-        if direct_queries_enabled():
-            reader = direct_queries()
-            if isinstance(reader, SearchQueries):
-                return reader.dispatch_distribution(start, end, body.brand, body.crm_employee_ids)
-            full = reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
-        else:
-            full = data(start).deep_dive(start, end, body.brand, body.crm_employee_ids)
+        reader = direct_queries()
+        if isinstance(reader, SearchQueries):
+            return reader.dispatch_distribution(start, end, body.brand, body.crm_employee_ids)
+        full = reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
         projects = [{key: row[key] for key in ("name", "dispatch_customers", "share")} for row in full["dispatch_projects"]]
         return {"dispatch_projects": projects, "dispatch_customers": sum(row["dispatch_customers"] for row in projects),
                 "new_customer_dispatch_customers": full["new_customer_dispatch_customers"], **({"warning": full["warning"]} if full.get("warning") else {})}
@@ -605,12 +443,10 @@ def deep_dive(body: DeepDiveQuery, authorization: Optional[str] = Header(default
         raise HTTPException(400, "invalid crm employee ids")
     start, end = query_range({key: value for key, value in {"month": body.month, "date": body.date, "date_from": body.date_from, "date_to": body.date_to}.items() if value})
     try:
-        if direct_queries_enabled():
-            reader = direct_queries()
-            if not body.include_organizations and isinstance(reader, SearchQueries):
-                return reader.sales_analysis(start, end, body.brand, body.crm_employee_ids)
-            return reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
-        return data(start).deep_dive(start, end, body.brand, body.crm_employee_ids, include_organizations=body.include_organizations)
+        reader = direct_queries()
+        if not body.include_organizations and isinstance(reader, SearchQueries):
+            return reader.sales_analysis(start, end, body.brand, body.crm_employee_ids)
+        return reader.deep_dive(start, end, body.brand, body.crm_employee_ids)
     except Exception as error:
         raise to_http(error)
 
@@ -621,10 +457,7 @@ def recent_deals(body: RecentDealsQuery, authorization: Optional[str] = Header(d
     if any(not str(value).isdigit() for value in body.crm_employee_ids):
         raise HTTPException(400, "invalid crm employee ids")
     try:
-        start, _ = month_range(body.month)
-        if direct_queries_enabled():
-            _, end = month_range(body.month)
-            return direct_queries().recent_deals(start, end, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))
-        return {"deals": data(start).recent_deals(body.month, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))}
+        start, end = month_range(body.month)
+        return direct_queries().recent_deals(start, end, body.brand, body.crm_employee_ids, min(20, max(1, body.limit)))
     except Exception as error:
         raise to_http(error)

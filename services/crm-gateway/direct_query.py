@@ -18,13 +18,6 @@ from typing import Any
 from open_platform import OpenPlatformClient, OpenPlatformError, OpenPlatformSettings
 
 
-def direct_queries_enabled() -> bool:
-    mode = os.environ.get("OPEN_PLATFORM_READ_MODE", "direct")
-    if mode not in {"direct", "legacy-mirror"}:
-        raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_NOT_CONFIGURED")
-    return mode == "direct"
-
-
 SUMMARY_COUNTS = (
     "total_customers", "valid_customers", "dispatch_customers",
     "new_customer_dispatch_customers", "dispatch_organizations",

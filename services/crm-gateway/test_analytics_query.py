@@ -481,7 +481,7 @@ class AnalyticsContractTest(unittest.TestCase):
     def test_internal_distribution_route_authorizes_before_read(self):
         body = app.DeepDiveQuery(date_from="2026-10-01", date_to="2026-10-13", brand="YEMEI", crm_employee_ids=["2"])
         reader = self.reader()
-        with patch.object(app, "authorize") as authorize, patch.object(app, "direct_queries_enabled", return_value=True), patch.object(app, "direct_queries", return_value=reader):
+        with patch.object(app, "authorize") as authorize, patch.object(app, "direct_queries", return_value=reader):
             self.assertEqual(app.dispatch_distribution(body, "Bearer fixture")["dispatch_customers"], 0)
             authorize.assert_called_once_with("Bearer fixture")
         with patch.object(app, "authorize", side_effect=app.HTTPException(401)), patch.object(app, "direct_queries") as factory:
