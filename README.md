@@ -10,6 +10,7 @@
 | 开发协作、分支和授权 | [AGENTS.md](AGENTS.md)，日常唯一基础规则入口 |
 | 核对指标、权限、时间和例外 | [业务规则](docs/business-rules.md)，只读涉及的小节 |
 | 仅发布网页、构建复用与回滚 | [轻量网页发布](docs/web-release.md) |
+| 日常维护、自动回归、服务发布和数据库恢复 | [工作台维护手册](docs/maintenance.md) |
 | 接续工作、核对版本与未解决项 | [当前状态](docs/current-status.md) |
 | 追溯旧方案、接口迭代或发布证据 | [历史归档](docs/archive/README.md)，专项按需读取 |
 

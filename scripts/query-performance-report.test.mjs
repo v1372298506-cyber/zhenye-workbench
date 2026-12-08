@@ -37,3 +37,13 @@ test('recorded completion times show only the peak overlap of tracked JSON reque
   busiestFiveMinutes:{start:'2026-12-08T02:30:00.000Z',trackedRequests:3}});
  assert.equal(report.loadEvidence,'not-proven-by-timing-log-alone');
 });
+test('summarizes CRM call evidence without reporting operation identifiers or adding parallel calls',()=>{
+ const report=queryPerformanceReport([
+  event({crm:{summary:{calls:1,maxMs:300},secret:{calls:2,maxMs:420}}}),
+  event({crm:{bad:{calls:0,maxMs:9999}}}),
+ ]);
+ const summary=report.entries.find(row=>row.route==='/metrics/summary');
+ assert.equal(summary.crmTimedSamples,1);
+ assert.equal(summary.slowestCrmCallP95Ms,420);
+ assert.ok(!JSON.stringify(report).includes('"secret"'));
+});
