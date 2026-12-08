@@ -48,8 +48,8 @@ export function WeeklyReportPanel({
       <Row gutter={[14,14]}>{goalCards.map(item=>{
         const monthActual=monthReliable?item.monthValue:null;
         const periodActual=weeklyReliable?item.periodValue:null;
-        const monthProgress=item.target&&monthActual!=null?progress(monthActual,item.target):null;
-        const periodProgress=item.periodTarget&&periodActual!=null?progress(periodActual,item.periodTarget):null;
+        const monthProgress=!monthly?.monthData.currentSnapshot&&item.target&&monthActual!=null?progress(monthActual,item.target):null;
+        const periodProgress=!weekly?.currentSnapshot&&item.periodTarget&&periodActual!=null?progress(periodActual,item.periodTarget):null;
         return <Col xs={24} md={12} key={item.label}>
           <div className="weekly-goal-card">
             <b>{item.label}</b>
@@ -68,6 +68,7 @@ export function WeeklyReportPanel({
           </div>
         </Col>;
       })}</Row>
+      {monthly?.monthData.currentSnapshot&&monthly.monthData.dataAsOf!==weekly?.dataAsOf&&<CrmDataStatus compact data={{...monthly.monthData,source:'CRM_GATEWAY'}}/>}
       {monthly?.monthData.warning&&<Typography.Text type="warning">月度 CRM 数据暂不可用：{monthly.monthData.warning}</Typography.Text>}
       {monthReliable&&monthly?.monthData.firstDispatchCustomers==null&&<Typography.Text type="warning">月度派单进度待确认</Typography.Text>}
       <Row gutter={[14,14]} className="weekly-workload-row"><Col xs={24} md={8}><Statistic title={userId?'查看人数':'运营组员人数'} value={week?.memberCount??0} suffix="人"/><Typography.Text type="secondary">本期新增 {week?.joined??0} · 离职 {week?.left??0} · 净增长 {week?.netGrowth??0}</Typography.Text></Col><Col xs={24} md={8}><Statistic title="本期工作量" value={week?.privateMessages??0} suffix="次私信"/><Typography.Text type="secondary">内容 {week?.contentCount??0} 条</Typography.Text></Col><Col xs={24} md={8}><Statistic title="人均工作量" value={week?.workloadPerMember??0} suffix="次/条"/><Typography.Text type="secondary">私信次数与内容条数合计 ÷ 运营组员</Typography.Text></Col></Row>

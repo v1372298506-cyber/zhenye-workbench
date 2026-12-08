@@ -1,5 +1,6 @@
 import type { CrmGatewayClient, GatewayScope } from '../crm-gateway';
 import type { StoredMember, StoredTeam } from '../store';
+import { shanghaiDate } from '../report-period';
 
 export async function readDataCenterSummary({
   scope, brand, startDate, endDate, teamId, userId, teams, members, selected, summaryOnly, rowsOnly,
@@ -27,7 +28,7 @@ export async function readDataCenterSummary({
     const rows=await loadRows();
     return {rows};
   }
-  const summary=await crm.summary(scope,8);
+  const summary=await crm.summary(endDate===shanghaiDate()?{...scope,allowCurrentSnapshot:true}:scope,8);
   if(summaryOnly==='true')return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows:[]};
   const rows=await loadRows();
   return {brand,startDate,endDate,teamId:teamId??null,userId:userId??null,summary,rows};

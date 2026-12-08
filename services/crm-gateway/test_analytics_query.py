@@ -134,6 +134,60 @@ class AnalyticsContractTest(unittest.TestCase):
                 provider.transform = verified
                 with self.assertRaisesRegex(OpenPlatformError, "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE"):
                     self.reader(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+                scope = self.reader(provider).scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+                current_only = self.reader(provider).summaries([{**scope, "allow_current_snapshot": True}])[0]
+                self.assertIn("error", current_only)
+
+    def test_current_refresh_is_display_only_even_when_strict_scope_shares_the_same_plan(self):
+        end = "2026-10-13T18:00:00+08:00"
+        cutoff = "2026-10-13T17:56:00+08:00"
+
+        class CurrentProvider(AnalyticsProvider):
+            def response(self, body):
+                base_body = {**body, "metrics": [name for name in body["metrics"] if name in FACTS]}
+                response = super().response(base_body)
+                if "first_dispatched_customers" in body["metrics"]:
+                    response["rows"][0]["metrics"]["first_dispatched_customers"] = metric(1)
+                return response
+
+        provider = CurrentProvider()
+        provider.catalog_metrics.add("first_dispatched_customers")
+        def verified(response, body):
+            if "queries" in body:
+                requests = {item["key"]: item["query"] for item in body["queries"]}
+                items = response["results"]
+            else:
+                requests, items = {None: body}, [response]
+            for item in items:
+                request = requests[item.get("key")]
+                effective = {**request["period"], "end": end}
+                item["effective_period"] = effective
+                item["meta"] = provider.response(request)["meta"]
+                item["meta"].update(effective_period=effective, watermark_status="verified_refresh", data_complete_through=cutoff)
+                if "queries" in body and "first_dispatched_customers" not in request["metrics"]:
+                    item.pop("meta")
+                item["rows"][0]["bucket"] = effective
+            return response
+        provider.transform = verified
+        reader = self.reader(provider)
+        scope = reader.scope("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
+        display = {**scope, "allow_current_snapshot": True}
+        yemei = {**reader.scope("2026-10-13", "2026-10-13", "YEMEI", ["2"]), "allow_current_snapshot": True}
+        with patch("analytics_query.beijing_now", return_value=datetime.fromisoformat(end)):
+            single = reader.summaries([display])[0]["rows"][0]
+            first, strict, second = reader.summaries([display, scope, yemei])
+            guidance, warning = reader.projected_summaries([display, scope], "dispatch_goal")
+        self.assertEqual(single["dispatch_customers"], 2)
+        self.assertEqual(first["rows"][0], single)
+        self.assertEqual(second["rows"][0]["total_customers"], 1)
+        self.assertEqual(single["data_as_of"], cutoff)
+        self.assertIs(single["current_snapshot"], True)
+        self.assertEqual(guidance["rows"][0]["first_dispatch_customers"], 1)
+        self.assertEqual(guidance["rows"][0]["data_as_of"], cutoff)
+        self.assertIn("error", strict)
+        self.assertIn("error", warning)
+        self.assertFalse(any(path.endswith("/query/batch") for _, path, _ in provider.calls))
+        self.assertFalse(any(path.endswith("/dispatches/search") for _, path, _ in provider.calls))
 
     def test_batch_without_bucket_uses_each_source_window_and_isolates_invalid_item(self):
         provider = AnalyticsProvider()
@@ -406,7 +460,8 @@ class AnalyticsContractTest(unittest.TestCase):
         from threading import get_ident
         owner = get_ident()
         calls = []
-        def facts(requests, _deadline):
+        def facts(requests, _deadline, *, allow_current_snapshot=False):
+            self.assertFalse(allow_current_snapshot)
             self.assertEqual(get_ident(), owner)
             calls.append(requests)
             return [{'tag': value} for value in requests]

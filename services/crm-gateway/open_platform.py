@@ -28,11 +28,7 @@ from source_pacing import PacingStopped, SourcePacer
 
 
 _timing_logger = logging.getLogger("uvicorn.error")
-STATISTICS_PATHS = frozenset("/api/open/crm/v1/" + path for path in (
-    "aggregates/performance", "aggregates/performance/batch", "aggregates/performance/search",
-    "aggregates/performance-series", "analytics/people/search", "analytics/details", "aggregates/acquisition-funnel",
-    "analytics/catalog", "analytics/query", "analytics/query/batch",
-    "aggregates/channel-performance", "aggregates/channel-performance/series", "aggregates/channel-performance/search"))
+STATISTICS_PATHS = frozenset("/api/open/crm/v1/analytics/" + path for path in ("catalog", "query", "query/batch", "people/search"))
 INDEPENDENT_PACING_PATHS = STATISTICS_PATHS | frozenset(
     "/api/open/crm/v1/" + name + "/search" for name in (
         "customers", "dispatches", "deals", "employees", "departments", "channels",

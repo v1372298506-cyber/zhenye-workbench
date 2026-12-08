@@ -207,7 +207,8 @@ class AnalyticsQueries:
         finally:
             self._capability_lock.release()
 
-    def _meta(self, meta, requested, resolved_count, batch=False, effective=None, *, explicit_batch_scope=False):
+    def _meta(self, meta, requested, resolved_count, batch=False, effective=None, *, explicit_batch_scope=False,
+              allow_current_snapshot=False):
         if not isinstance(meta,dict):raise invalid()
         expected={'contract_version':CONTRACT,'basis_group':'channel_current','channel_basis':'customer_current','consistency':'source_snapshot'}
         if any((not batch or key in meta) and meta.get(key)!=value for key,value in expected.items()):raise invalid()
@@ -232,6 +233,7 @@ class AnalyticsQueries:
             if not isinstance(employee_scope,dict) or employee_scope.get('basis')!='employee_current_channels' or employee_scope.get('dedup')!='channel_union' or employee_scope.get('requested_employees')!=str(len(set(requested['filters']['employee_ids']))):
                 raise invalid()
         watermark, complete = meta.get("watermark_status"), meta.get("data_complete_through")
+        freshness = {}
         if watermark not in ("known", "unknown", "stopped", "verified_refresh"):
             raise invalid()
         if watermark in ("known", "verified_refresh"):
@@ -239,9 +241,15 @@ class AnalyticsQueries:
                 stamp = datetime.fromisoformat(complete)
                 if stamp.utcoffset() != BEIJING.utcoffset(None):
                     raise ValueError()
-                # This refresh status must confirm the entire effective window.
-                if watermark == "verified_refresh" and stamp < datetime.fromisoformat(effective_period["end"]):
-                    raise ValueError()
+                end = datetime.fromisoformat(effective_period["end"])
+                if watermark == "verified_refresh" and stamp < end:
+                    now = beijing_now()
+                    if not (allow_current_snapshot and end.date() == now.date()
+                            and end < datetime.fromisoformat(requested["period"]["end"])
+                            and stamp >= datetime.fromisoformat(effective_period["start"])
+                            and end - stamp <= timedelta(minutes=10)):
+                        raise ValueError()
+                    freshness = {"data_as_of": stamp.isoformat(), "current_snapshot": True}
             except (ValueError, TypeError):
                 raise invalid()
         elif complete is not None:
@@ -249,12 +257,15 @@ class AnalyticsQueries:
         for key in ("credential_channel_count", "scope_fingerprint"):
             if key in meta and (not isinstance(meta[key], str) or not meta[key]):
                 raise invalid()
+        return freshness
 
-    def _facts(self, response, requested, count, batch=False):
+    def _facts(self, response, requested, count, batch=False, *, allow_current_snapshot=False):
         if not isinstance(response, dict):
             raise invalid()
+        freshness = {}
         if not batch or response.get("meta") is not None:
-            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
+            freshness = self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"),
+                                   allow_current_snapshot=allow_current_snapshot)
         rows, paging = response.get("rows"), response.get("paging")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(paging, dict) or "next_page_token" not in paging or paging["next_page_token"] is not None or type(paging.get("row_count")) is not int or paging["row_count"] != 1:
             raise invalid()
@@ -264,15 +275,17 @@ class AnalyticsQueries:
         effective = response.get("effective_period") if batch else response.get("meta", {}).get("effective_period")
         row_window(row, requested, effective)
         # Never equate generated_at with source completeness.
-        return fact_values(row["metrics"], requested)
+        return {**fact_values(row["metrics"], requested), **freshness}
 
-    def _employees(self, response, requested, count, batch=False):
+    def _employees(self, response, requested, count, batch=False, *, allow_current_snapshot=False):
         if not isinstance(response, dict):
             raise invalid()
+        freshness = {}
         if not batch or response.get("meta") is not None:
             # This counts the explicit OUTER channel scope, not the sum or
             # union of individual employee rows. The rows may overlap.
-            self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"))
+            freshness = self._meta(response.get("meta"), requested, count, batch=batch, effective=response.get("effective_period"),
+                                   allow_current_snapshot=allow_current_snapshot)
         effective = response.get("effective_period") if batch else response.get("meta", {}).get("effective_period")
         window(effective, requested["period"])
         rows, paging = response.get("rows"), response.get("paging")
@@ -290,7 +303,7 @@ class AnalyticsQueries:
                 raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
             row_window(row, requested, effective)
             try:
-                parsed[identity] = fact_values(row.get("metrics"), requested)
+                parsed[identity] = {**fact_values(row.get("metrics"), requested), **freshness}
             except OpenPlatformError as error:
                 # One unavailable row is not zero and does not blank siblings.
                 parsed[identity] = {"error": {"status": error.status, "detail": error.detail}}
@@ -298,30 +311,41 @@ class AnalyticsQueries:
             raise invalid()
         return {"employees": parsed}
 
-    def facts(self, plans, deadline):
-        return self._plans(plans, deadline, self._facts)
+    def facts(self, plans, deadline, *, allow_current_snapshot=False):
+        return self._plans(plans, deadline, lambda r, q, c, batch=False:
+                           self._facts(r, q, c, batch=batch, allow_current_snapshot=allow_current_snapshot),
+                           require_current_watermark=allow_current_snapshot)
 
     def employee_facts(self, plans, deadline):
         return self._plans(plans, deadline, self._employees)
 
-    def mixed_facts(self, plans, deadline):
+    def mixed_facts(self, plans, deadline, *, allow_current_snapshot=False):
         def parse(response, requested, count, batch=False):
             reader = self._employees if requested.get('dimensions') == ['employee'] else self._facts
-            return reader(response, requested, count, batch=batch)
-        return self._plans(plans, deadline, parse)
+            return reader(response, requested, count, batch=batch, allow_current_snapshot=allow_current_snapshot)
+        return self._plans(plans, deadline, parse, require_current_watermark=allow_current_snapshot)
 
-    def _plans(self, plans, deadline, parse):
+    def _plans(self, plans, deadline, parse, *, require_current_watermark=False):
         """Independent scopes, bounded 20-item batches. Never sum distinct windows."""
         results = []
         offset = 0
+        today = beijing_now().date().isoformat() if require_current_watermark else None
         while offset < len(plans):
             chunk = []
             for plan in plans[offset:offset + 20]:
+                # The v40 batch shape can omit per-item metadata for C01–C10.
+                # Use the single response for open-period cards to get their cutoff.
+                period = plan[0]["period"]
+                needs_watermark = today is not None and period["start"][:10] <= today < period["end"][:10]
+                if needs_watermark and chunk:
+                    break
                 candidate = chunk + [plan]
                 body = {"queries": [{"key": str(offset + i), "query": p[0]} for i, p in enumerate(candidate)]}
                 if len(json.dumps(body, separators=(",", ":")).encode()) > MAX_BODY_BYTES:
                     break
                 chunk = candidate
+                if needs_watermark:
+                    break
             if not chunk:
                 raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_INVALID_SCOPE")
             try:

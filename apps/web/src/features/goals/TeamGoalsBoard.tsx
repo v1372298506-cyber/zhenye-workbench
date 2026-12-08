@@ -37,8 +37,12 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
   const periodSummary = summary?.month === month ? summary : undefined;
   const operators = members.filter((member) => member.teamId === teamId && member.active && member.employmentStatus !== 'LEFT' && member.role !== 'SUPER_ADMIN' && memberInMonth(member,month));
   const targetEligibleOperators=operators.filter((member)=>memberDate(member.joinedAt)?.slice(0,7)!==month);
+  const canUseDispatchSummary = dispatchSummary?.month===month&&dispatchSummary.syncStatus==='SUCCESS'&&!dispatchSummary.warning&&
+    ((!dispatchSummary.currentSnapshot&&!periodSummary?.currentSnapshot)||
+      (dispatchSummary.currentSnapshot===periodSummary?.currentSnapshot&&dispatchSummary.dataAsOf===periodSummary?.dataAsOf));
   const totals = metrics.map((metric) => {
-    const progress = goalProgress(metric.code==='first_dispatch_customers'?(periodSummary?.values.first_dispatch_customers??(dispatchSummary?.month===month&&dispatchSummary.syncStatus==='SUCCESS'&&!dispatchSummary.warning?dispatchSummary.values.first_dispatch_customers:undefined)):periodSummary?.values[metric.code], teamGoals.find((goal) => goal.metricCode === metric.code)?.target, pace.percent, periodSummary?.syncStatus === 'SUCCESS');
+    const progress = goalProgress(metric.code==='first_dispatch_customers'?(periodSummary?.values.first_dispatch_customers??(canUseDispatchSummary?dispatchSummary?.values.first_dispatch_customers:undefined)):periodSummary?.values[metric.code], teamGoals.find((goal) => goal.metricCode === metric.code)?.target, pace.percent, periodSummary?.syncStatus === 'SUCCESS'&&!periodSummary.warning&&!periodSummary.currentSnapshot);
+    if(periodSummary?.currentSnapshot) progress.percent=undefined;
     const memberTargets = periodGoals.filter((goal) => goal.scope === 'USER' && goal.metricCode === metric.code && targetEligibleOperators.some((member) => member.id === goal.userId));
     return { ...metric, progress, memberTarget: memberTargets.reduce((sum, goal) => sum + goal.target, 0), configured: memberTargets.filter((goal) => goal.target > 0).length };
   });
@@ -56,7 +60,7 @@ export function TeamGoalsBoard({ month, teamId, teamName, summary, goals, member
         <div className="goal-card-value"><b className={metric.code==='first_dispatch_customers'&&metric.progress.current!==undefined?'dispatch-value':undefined}>{number(metric.progress.current, metric.code === 'gmv')}</b><span>{metric.unit}</span></div>
         <div className="goal-card-target"><span>团队目标 {number(metric.progress.target, metric.code === 'gmv')} {metric.unit}</span><strong style={{ color: metric.color }}>{percent(metric.progress.percent)}</strong></div>
         <PaceBar progress={metric.progress} timePercent={pace.percent} color={metric.color} />
-        <div className="goal-card-gap"><span>按时间应完成 <b>{number(metric.progress.expected, metric.code === 'gmv')}</b></span><span>距目标还差 <b>{number(metric.progress.target !== undefined && metric.progress.current !== undefined ? Math.max(0, metric.progress.target - metric.progress.current) : undefined, metric.code === 'gmv')}</b></span></div>
+        <div className="goal-card-gap"><span>按时间应完成 <b>{number(metric.progress.expected, metric.code === 'gmv')}</b></span><span>距目标还差 <b>{number(!periodSummary.currentSnapshot && metric.progress.target !== undefined && metric.progress.current !== undefined ? Math.max(0, metric.progress.target - metric.progress.current) : undefined, metric.code === 'gmv')}</b></span></div>
         <div className="goal-assignment"><span>成员目标合计 <b>{number(metric.memberTarget, metric.code === 'gmv')} {metric.unit}</b></span><small>{metric.configured}/{targetEligibleOperators.length} 人已设置{operators.length!==targetEligibleOperators.length?'（本月入职不纳入）':''}</small></div>
       </Card>)}
     </div>

@@ -54,7 +54,7 @@ export function DataCenterPage({data,requestedView}:{data:{user?:User; teams:Tea
     &&result?.brand===brand&&result.startDate===range[0].format('YYYY-MM-DD')&&result.endDate===range[1].format('YYYY-MM-DD')
     &&(result.teamId??undefined)===teamId&&(result.userId??undefined)===userId
     ?{startDate:result.startDate,endDate:result.endDate,syncStatus:'SUCCESS' as const,
-      syncedAt:salesSummary.syncedAt??'',updatedAt:salesSummary.syncedAt??'',
+      syncedAt:salesSummary.syncedAt??'',updatedAt:salesSummary.syncedAt??'',dataAsOf:salesSummary.dataAsOf,currentSnapshot:salesSummary.currentSnapshot,
       summary:{gmv:salesFields.gmv,deal_orders:salesFields.deal_orders,deal_customers:salesFields.deal_customers,
         average_order_value:salesFields.deal_orders?Math.round(salesFields.gmv/salesFields.deal_orders*100)/100:null}}
     :undefined;
@@ -65,7 +65,7 @@ export function DataCenterPage({data,requestedView}:{data:{user?:User; teams:Tea
   const monthlyGoalLabel=userId?'个人月目标':departmentView&&!teamId?'部门月目标':teamId?'小组月目标':'月目标';
   const summaryMetrics:[string,string,string][]=[['总客户','total_customers','人'],['有效客户','valid_leads','人'],['本期首次派单','first_dispatch_customers','人'],['派单率','dispatch_rate','%'],['成交客户','deal_customers','人'],['成交金额','gmv','元']];
   return <div className="page data-center-page">
-    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{(centerView==='WEEK'||centerView==='SALES')&&<Button onClick={exportCsv} disabled={!result||!crmReliable}>导出数据</Button>}</Flex>
+    <Flex justify="space-between" align="center" wrap="wrap" gap={12}><div><Typography.Title level={2}>数据中心</Typography.Title><Typography.Paragraph type="secondary">当前查看：{brandLabel}。本期首次派单按客户去重，包含老客；派单率＝本期首次派单客户÷本期建档客户。报表按所选日期范围统计。</Typography.Paragraph></div>{(centerView==='WEEK'||centerView==='SALES')&&<Button onClick={exportCsv} disabled={!result||!crmReliable||result.summary.currentSnapshot}>导出数据</Button>}</Flex>
     <Card className="panel data-filter-card"><div className="data-current-scope">当前查看：{centerView==='COMPARE'?'当前对比范围（在下方继续筛选）':userId?(data.members.find(member=>member.id===userId)?.name??'所选成员'):(teamId?(data.teams.find(team=>team.id===teamId)?.name??'所选团队'):brandLabel)} · {range[0].format('YYYY年M月D日')}—{range[1].format('YYYY年M月D日')}</div><Flex gap={12} wrap="wrap"><Segmented value={brand} disabled={data.user?.role!=='SUPER_ADMIN'} onChange={(value)=>{setBrand(value as BrandKey);setTeamId(undefined);setUserId(undefined);}} options={data.user?.role==='SUPER_ADMIN'?[{label:'全部',value:'ALL'},{label:'帧颜',value:'ZHENYAN'},{label:'野美',value:'YEMEI'}]:[{label:'当前范围',value:brand}]}/><RangePicker allowClear={false} value={range} format="YYYY年M月D日" onChange={(values)=>values?.[0]&&values[1]&&setRange([values[0],values[1]])}/>{centerView!=='COMPARE'&&(isAdminRole(data.user?.role)||departmentView)&&<Select allowClear aria-label="筛选团队" placeholder="当前范围全部团队"
       value={teamId??''} style={{minWidth:180}}
       options={[{value:'',label:'当前范围全部团队'},...scopedTeams.map((team)=>({value:team.id,label:team.name}))]}

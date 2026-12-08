@@ -1,7 +1,7 @@
 import type { CrmGatewayClient, GatewayScope } from '../crm-gateway';
 import { withCrmPriority } from '../crm-priority';
 import { readWeeklySections } from '../crm-read-plan';
-import { beijingMemberDate, hasMissingDispatchBinding, memberInPeriod, shiftDate, shiftMonth } from '../report-period';
+import { beijingMemberDate, hasMissingDispatchBinding, memberInPeriod, shanghaiDate, shiftDate, shiftMonth } from '../report-period';
 import type { StoredMember, WorkbenchStore } from '../store';
 import { consistentAverageOrderValue, groupWeeklyDispatchProjects, prorateReportGoals, reliableSummaryValue, weeklyRate } from '../weekly-report';
 
@@ -31,8 +31,9 @@ export async function readWeeklyReport({
   const projectReadSkipped = scope.bindingRequired && !scope.crmEmployeeIds?.length;
 
   // Projects load from their own endpoint after the report summary.
+  const freshness = endDate === shanghaiDate() ? {allowCurrentSnapshot:true} : {};
   const {week, monthData} = await readWeeklySections(
-    crm, {startDate,endDate,...scope}, {startDate:monthStart,endDate:monthEnd,...scope}, section,
+    crm, {startDate,endDate,...scope,...freshness}, {startDate:monthStart,endDate:monthEnd,...scope,...freshness}, section,
   );
   const resolveGoals = (goalMonth: string, memberIds: Set<string>) => {
     const target = (metric: string) => {
@@ -54,6 +55,7 @@ export async function readWeeklyReport({
     gmv: reliableSummaryValue(monthFacts,'gmv'),
     firstDispatchCustomers: reliableSummaryValue(monthFacts,'first_dispatch_customers'),
     syncStatus: monthFacts.syncStatus, warning: monthFacts.warning, syncedAt: monthFacts.syncedAt,
+    dataAsOf: monthFacts.dataAsOf, currentSnapshot: monthFacts.currentSnapshot,
   } : undefined;
   const reportScope = {brand,startDate,endDate,month,teamId:teamId??null};
   if (section === 'month') return {...reportScope,goals,monthData:monthly};
@@ -97,6 +99,7 @@ export async function readWeeklyReport({
     ...reportScope, syncStatus: week.syncStatus, syncedAt: week.syncedAt,
     cacheValidUntil: week.cacheValidUntil, cacheTtlSeconds: week.cacheTtlSeconds,
     warning: week.warning, funnelWarning: week.funnelWarning,
+    metricSource: week.metricSource, dataAsOf: week.dataAsOf, currentSnapshot: week.currentSnapshot,
     projectSyncStatus, projectWarning, goals, periodGoals, coreOutcomes, monthData: monthly,
     ...(includeSummary === 'true' ? {summary:week} : {}),
     week: {

@@ -22,7 +22,7 @@ from customer_quality_query import QUALITY_PROFILE, quality_distributions, quali
 from query_scheduler import QueryScheduler, query_priority, query_request_id
 from query_observation import observe_source, record_source_wait, record_stage, source_timings, stage_timings
 from open_platform import OpenPlatformClient, OpenPlatformError, OpenPlatformSettings, beijing_now
-from statistics_query import StatisticsQueries, count_query
+from statistics_query import StatisticsQueries
 from monthly_pipeline import prefetch_summary
 from scope_pipeline import prefetch_scope_dictionaries
 from analytics_query import AnalyticsQueries, FACTS, FACT_PROFILES, MEMBER_PROGRESS_RATE_PROFILE, MEMBER_PROGRESS_RATE_FIELDS, MAX_ANALYTICS_CHANNEL_IDS, query as analytics_query, employee_query
@@ -32,6 +32,7 @@ import analytics_addons
 
 _logger = logging.getLogger("uvicorn.error")
 DEAL_FILING_PROFILE = "deal_filing_breakdown"
+CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "dispatch_goal"})
 
 class SearchQueries(DirectQueries):
     def __init__(self, client: OpenPlatformClient, budget_seconds: float = 40, *, analytics_enabled: bool = False):
@@ -152,8 +153,6 @@ class SearchQueries(DirectQueries):
                     results[index] = {"error":{"status":error.status,"detail":error.detail}}
                 pages += source.pages
                 continue
-            if operation == "historical_summary":
-                self._prepare_historical_counts(source, metrics, group)
             prefetch_attempted, prefetch_error = False, None
             broad_summary = (operation == "summary" and all(not scope["crm_employee_ids"] for _, scope in group)
                              and (date.fromisoformat(source.end) - date.fromisoformat(source.start)).days >= 7)
@@ -275,11 +274,15 @@ class SearchQueries(DirectQueries):
                 return quality_distributions(scopes, owners, queried, source, results)
             if operation=='comparison' and inline_addons:
                 queried=self._recover_comparison_core(scopes,owners,queried,metrics,deadline)
+            if operation in CURRENT_SNAPSHOT_OPERATIONS:
+                for index, planned, _, _ in owners:
+                    if queried[planned].get("current_snapshot") and not scopes[index].get("allow_current_snapshot"):
+                        results[index] = {"error": {"status": 502, "detail": "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE"}}
             addon_values={}
             if addon_available and not inline_addons:
                 extra_plans=[];extra_keys={};extra_owners=[]
                 for index,planned,channels,filters in owners:
-                    if 'error' in queried[planned]:continue
+                    if results[index] is not None or 'error' in queried[planned]:continue
                     scope=scopes[index]
                     body=analytics_addons.request(scope['date_from'],scope['date_to'],filters,addon_fields,
                         scope['crm_employee_ids'] if self.analytics.employee_filters else ())
@@ -288,15 +291,25 @@ class SearchQueries(DirectQueries):
                         extra_keys[key]=len(extra_plans);extra_plans.append((body,len(channels)))
                     extra_owners.append((index,extra_keys[key],channels,filters))
                 extra_values,addon_groups=self._analytics_scope_facts(operation,scopes,extra_owners,extra_plans,metrics,deadline,addon=True)
+                core_by_owner = {index: queried[planned] for index, planned, _, _ in owners}
                 for index,planned,_,_ in extra_owners:
                     value=extra_values[planned]
+                    core = core_by_owner[index]
+                    if "error" not in value and (core.get("current_snapshot") or value.get("current_snapshot")) and (
+                        core.get("current_snapshot") != value.get("current_snapshot") or core.get("data_as_of") != value.get("data_as_of")
+                    ):
+                        addon_values[index] = {"first_dispatch_customers": None, "funnel_warning": "附加指标与汇总的截止时间不同，数据待确认"}
+                        continue
                     addon_values[index]=value if 'error' not in value else {'first_dispatch_customers':None,'funnel_warning':'附加指标暂不可用：'+value['error']['detail']}
             rate_scopes = [scopes[index] for index, planned, _, _ in owners if "error" not in queried[planned]
+                           and not queried[planned].get("current_snapshot")
                            and (operation != "trend" or scopes[index]["date_to"] == max(item["date_to"] for item in scopes))]
             # Share one request-local read across successful member scopes;
             # neither retry failed facts nor scan six unused trend months.
             rate_source = SearchSource(self, rate_scopes, max(0, deadline-time.monotonic()), include_details=False, request_state=source.request_state) if rate_scopes and not addon_available and operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"} else None
             for index, planned, channels, filters in owners:
+                if results[index] is not None:
+                    continue
                 value = queried[planned]
                 if "error" in value:
                     results[index] = value
@@ -318,7 +331,7 @@ class SearchQueries(DirectQueries):
                         continue
                 if operation in {"summary", "comparison", "member_progress", "ranking", "trend", "management"}:
                     scope = scopes[index]
-                    if rate_source is not None and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
+                    if rate_source is not None and not value.get("current_snapshot") and (operation != "trend" or scope["date_to"] == max(item["date_to"] for item in scopes)):
                         value = {**value, **dispatch_rate.rate_facts(rate_source, channels, scope["date_from"], scope["date_to"])}
                 results[index] = {"rows": [{**value,**addon_values.get(index,{})}]}
         except OpenPlatformError as error:
@@ -470,7 +483,12 @@ class SearchQueries(DirectQueries):
         queries. First-dispatch groups rejected by the source can fall back
         to their original, independently authorized scopes.
         """
-        read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline)) if addon else (lambda requests:self.analytics.facts(requests,deadline))
+        allow_current_snapshot = operation in CURRENT_SNAPSHOT_OPERATIONS and any(
+            scopes[index].get("allow_current_snapshot") for index, _, _, _ in owners
+        )
+        read=(lambda requests:analytics_addons.summary(self.analytics,requests,deadline,
+              explicit_batch_scope=allow_current_snapshot,allow_current_snapshot=allow_current_snapshot)) if addon else (
+            lambda requests:self.analytics.facts(requests,deadline,allow_current_snapshot=allow_current_snapshot))
         def read_plans(requests, reader):
             if operation not in {'comparison', 'dispatch_goal', MEMBER_PROGRESS_RATE_PROFILE} or len(requests) <= 8:
                 return reader(requests)
@@ -518,7 +536,8 @@ class SearchQueries(DirectQueries):
         # Native member rows and independent team totals share the same bounded
         # batch transport, never a sum and never an extra sequential round trip.
         mixed=native_plans + [plans[i] for i in remaining]
-        responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(requests,deadline))
+        responses = read_plans(mixed,read if addon else lambda requests:self.analytics.mixed_facts(
+            requests,deadline,allow_current_snapshot=allow_current_snapshot))
         retry = []
         for chunk, response in zip(assignments, responses[:len(native_plans)]):
             detail = response.get("error", {}).get("detail")
@@ -588,74 +607,6 @@ class SearchQueries(DirectQueries):
             _logger.info(json.dumps({"event": "crm_gateway_summary_pipeline", "requestId": query_request_id.get(),
                 "mode": mode, "outcome": outcome, "durationMs": round((time.monotonic() - started) * 1000, 1),
                 "pages": source.pages}, separators=(",", ":")))
-
-    def _prepare_historical_counts(self, source, metrics, group):
-        """Only use v17 when its enabled channel union equals our exact scope.
-
-        Never send an empty scope, trim an employee's cross-brand channels, or
-        add per-person counts to derive a team total. Each scope is independent.
-        """
-        try:
-            channels_by_id = {str(row["channel_id"]): row for row in metrics.channels}
-            employees = metrics.employees
-        except OpenPlatformError:
-            return  # Existing per-item path reports the dictionary error.
-        queries, keys, planned = [], [], {}
-        for _, scope in group:
-            ids = scope["crm_employee_ids"]
-            if not ids or len(ids) > 1000 or any(identity not in employees for identity in ids):
-                continue
-            channels, warning = metrics.channel_scope(scope["brand"], ids)
-            if warning or not channels or scope["date_to"] >= source.today or scope["date_from"] < "2000-01-01":
-                continue
-            managed = {str(item["channel_id"]) for identity in ids for item in employees[identity].get("managed_channels", [])}
-            if managed != channels or any(type(channels_by_id.get(identity, {}).get("enable_flag")) is not int or channels_by_id[identity]["enable_flag"] != 1 for identity in channels):
-                continue
-            key = (scope["date_from"], scope["date_to"], tuple(sorted(channels)))
-            if key in keys:
-                continue
-            try:
-                query = count_query(scope["date_from"], scope["date_to"], ids, ["dispatch_customer_count"])
-            except OpenPlatformError:
-                continue
-            queries.append(query)
-            keys.append(key)
-            planned[key] = scope
-        for key, result in zip(keys, self.statistics.counts(queries, source.deadline)):
-            error = result.get("error")
-            # New read permission is independent. Compatibility for an app
-            # not yet enabled must not cause an outage or a broader query.
-            if error and error["status"] in {403, 404, 501}:
-                continue
-            source.statistics_counts[key] = result if error else result["dispatch_customer_count"]
-        successful = {key: scope for key, scope in planned.items() if type(source.statistics_counts.get(key)) is int}
-        if successful:
-            # Stats resolve employee channels inside the platform. Re-read
-            # their mapping after the call (without reusing preflight maps)
-            # so an in-flight reassignment cannot silently widen the brand.
-            fresh = SearchSource(self, list(successful.values()), max(0, source.deadline - time.monotonic()),
-                                 max(0, source.page_limit - source.pages), history_only=True, include_details=False)
-            try:
-                current = Metrics(fresh)
-                channel_rows = {str(row["channel_id"]): row for row in current.channels}
-                for key, scope in successful.items():
-                    channels, warning = current.channel_scope(scope["brand"], scope["crm_employee_ids"])
-                    managed = {str(item["channel_id"]) for identity in scope["crm_employee_ids"]
-                               for item in current.employees.get(identity, {}).get("managed_channels", [])}
-                    if (warning or channels != set(key[2]) or managed != channels
-                            or any(identity not in current.employees for identity in scope["crm_employee_ids"])
-                            or any(type(channel_rows.get(identity, {}).get("enable_flag")) is not int or channel_rows[identity]["enable_flag"] != 1 for identity in channels)):
-                        source.statistics_counts[key] = {"error": {"status": 503, "detail": "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED"}}
-            except OpenPlatformError:
-                for key in successful:
-                    source.statistics_counts[key] = {"error": {"status": 503, "detail": "OPEN_PLATFORM_QUERY_STATS_SCOPE_UNVERIFIED"}}
-            finally:
-                source.pages += fresh.pages
-        _logger.info(json.dumps({"event": "crm_gateway_statistics_plan", "requestId": query_request_id.get(),
-            "operation": "historical_summary", "items": len(group), "eligibleScopes": len(keys),
-            "optimizedScopes": sum(type(value) is int for value in source.statistics_counts.values()),
-            "unavailableScopes": sum(isinstance(value, dict) for value in source.statistics_counts.values()),
-            "compatibilityScopes": len(keys) - len(source.statistics_counts)}, separators=(",", ":")))
 
     def _operation(self, operation: str, scopes: list[dict[str, Any]], limit: int = 8):
         # A foreground read must not inherit a reference owner's queued slot.

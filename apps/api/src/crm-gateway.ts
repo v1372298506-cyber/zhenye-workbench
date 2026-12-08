@@ -8,7 +8,7 @@ import {currentQuerySignal,queryCheckpoint} from './query-lifecycle';
 import {gatewayReadFetch} from './gateway-read-fetch';
 import type {DispatchCityCounts} from './dispatch-city-coverage';
 
-export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
+export type GatewayScope = { month?: string; date?: string; startDate?:string; endDate?:string; crmEmployeeIds?: string[]; bindingRequired?: boolean; allowCurrentSnapshot?: boolean; brand?:'ALL'|'ZHENYAN'|'YEMEI' };
 type GatewayCycle = {cycle_days?:number|null;cycle_samples?:number|null};
 type GatewayCycleRow = GatewayCycle & {metric_source?:string;cycle_projects?:Array<GatewayCycle&{name:string}>};
 export type ProjectCycle = {name:string;days:number|null;samples:number|null};
@@ -18,7 +18,7 @@ const validatedCycle = ({cycle_days:days,cycle_samples:samples}:GatewayCycle) =>
   return typeof days==='number'&&Number.isFinite(days)&&days>=0?{days,samples}:null;
 };
 export const directCrmQueries = () => (process.env.CRM_GATEWAY_READ_MODE ?? 'direct') !== 'legacy-mirror';
-const scopeKey = (scope:GatewayScope) => JSON.stringify({month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired});
+const scopeKey = (scope:GatewayScope) => JSON.stringify({month:scope.month,date:scope.date,startDate:scope.startDate,endDate:scope.endDate,brand:scope.brand??'ZHENYAN',crmEmployeeIds:[...new Set(scope.crmEmployeeIds??[])].sort(),bindingRequired:!!scope.bindingRequired,allowCurrentSnapshot:!!scope.allowCurrentSnapshot});
 const periodFor = (scope:GatewayScope) => scope.startDate&&scope.endDate?`${scope.startDate}~${scope.endDate}`:scope.date??scope.month??'';
 // Finish the latest daily scopes before spending the request budget on older days.
 const orderDispatchScopes=(first:GatewayScope,second:GatewayScope)=>
@@ -47,6 +47,7 @@ export type MetricSummary = {
   metricSource?: 'OA_CHANNEL_SUMMARY' | 'WORKBENCH_DERIVED' | 'OPEN_PLATFORM_QUERY';
   /** CRM OA 返回的数据截点，区别于工作台本次读取时间。 */
   dataAsOf?: string;
+  currentSnapshot?: boolean;
   values: Record<string, number>;
   warning?: string;
   funnelWarning?: string;
@@ -97,6 +98,7 @@ export function buildGatewayQuery(scope: GatewayScope) {
   if(scope.brand)filters.push({field:'brand',op:'eq',value:scope.brand});
   return {
     version: '1.0',
+    ...(scope.allowCurrentSnapshot ? {allow_current_snapshot:true} : {}),
     dimensions: [],
     measures: ['total_customers', 'valid_customers', 'dispatch_customers', 'new_customer_dispatch_customers', 'dispatch_organizations', 'deal_customers', 'deal_organizations', 'deal_amount'],
     filters,
@@ -294,6 +296,7 @@ export class CrmGatewayClient {
         cacheTtlSeconds: Math.round(cacheMs/1000),
         metricSource: row.metric_source === 'OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source === 'OA_CHANNEL_SUMMARY' ? 'OA_CHANNEL_SUMMARY' : 'WORKBENCH_DERIVED',
         dataAsOf: typeof row.data_as_of === 'string' ? row.data_as_of : undefined,
+        ...(row.current_snapshot === true ? {currentSnapshot:true} : {}),
         values: {
           total_customers: total,
           valid_leads: valid,
@@ -441,7 +444,7 @@ export class CrmGatewayClient {
             values.set(itemKey,this.staleOrMock(itemKey,periodFor(scope),mockSeed,syncWarning('OPEN_PLATFORM_QUERY_INVALID_RESPONSE')));continue;
           }
           const total=toNumber(row.total_customers),valid=toNumber(row.valid_customers),dispatched=toNumber(row.dispatch_customers);
-          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,warning:typeof row.warning==='string'?row.warning:undefined,funnelWarning:optionalFactsWarning(row),values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),...funnelFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
+          const result:MetricSummary={month:periodFor(scope),source:'CRM_GATEWAY',syncStatus:'SUCCESS',syncedAt:new Date().toISOString(),cacheTtlSeconds:ttl/1000,cacheValidUntil:new Date(Date.now()+ttl).toISOString(),metricSource:row.metric_source==='OPEN_PLATFORM_QUERY'?'OPEN_PLATFORM_QUERY':row.metric_source==='OA_CHANNEL_SUMMARY'?'OA_CHANNEL_SUMMARY':'WORKBENCH_DERIVED',dataAsOf:typeof row.data_as_of==='string'?row.data_as_of:undefined,...(row.current_snapshot===true?{currentSnapshot:true}:{}),warning:typeof row.warning==='string'?row.warning:undefined,funnelWarning:optionalFactsWarning(row),values:{total_customers:total,valid_leads:valid,dispatch_customers:dispatched,new_customer_dispatch_customers:toNumber(row.new_customer_dispatch_customers),dispatch_organizations:toNumber(row.dispatch_organizations),valid_rate:total?Math.round(valid/total*10_000)/100:0,...dispatchRateFacts(row),...funnelFacts(row),deal_customers:toNumber(row.deal_customers),deal_organizations:toNumber(row.deal_organizations),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)}};
           if(historical)result.values={dispatch_customers:dispatched,deal_customers:toNumber(row.deal_customers),deal_orders:toNumber(row.deal_orders),dispatch_deal_customers:toNumber(row.dispatch_deal_customers),gmv:toNumber(row.deal_amount)};
           if(leadsOnly){
             if(typeof row.valid_customers!=='number'||!Number.isSafeInteger(row.valid_customers)){

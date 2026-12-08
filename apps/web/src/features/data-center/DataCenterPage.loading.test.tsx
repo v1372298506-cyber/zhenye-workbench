@@ -41,6 +41,26 @@ const fallback=(path:string)=>{
     ...(query.get('startDate')===dayjs(query.get('endDate')).startOf('month').format('YYYY-MM-DD')?month:{})};
 };
 const render=async()=>{await act(async()=>root.render(<DataCenterPage data={data}/>));await act(async()=>vi.advanceTimersByTime(220));await flush();};
+it('shows confirmed figures and the Beijing cutoff without reporting complete progress',async()=>{
+  const freshness={currentSnapshot:true,dataAsOf:'2026-10-19T13:56:00+08:00',metricSource:'OPEN_PLATFORM_QUERY'};
+  vi.mocked(api).mockImplementation(path=>{
+    const query=new URL(path,'http://localhost').searchParams;
+    if(query.get('section')==='week'){
+      return Promise.resolve({...week,...freshness,summary:{...summary.summary,...freshness}}) as any;
+    }
+    if(query.get('section')==='month'){
+      return Promise.resolve({...month,monthData:{...month.monthData,...freshness}}) as any;
+    }
+    return Promise.resolve(fallback(path)) as any;
+  });
+  await render();
+  expect(container.textContent).toContain('CRM 已确认');
+  expect(container.textContent).toContain('13:56:00（北京时间）');
+  expect(container.textContent).toContain('4,200');
+  expect(container.textContent).toContain('本期进度 —');
+  expect(container.textContent).toContain('月进度 —');
+  expect([...container.querySelectorAll('button')].find(button=>button.textContent==='导出数据')?.disabled).toBe(true);
+});
 it('loads weekly and sales without project or member-detail requests',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();expect(container.textContent).toContain('4,200');expect(container.querySelector('[data-testid="sales"]')).toBeNull();expect(container.textContent).not.toContain('成员经营明细');expect(container.textContent).not.toContain('派单项目占比');expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.some(([path])=>path.includes('/projects')||path.includes('rowsOnly'))).toBe(false);});
 it('member selection refreshes week and month for that person and passes identical scope to sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.memberChange('member-a'));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(2);expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('userId=member-a'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('成交看板:member-a:team-a:YEMEI');});
 it('date changes are shared with weekly and sales',async()=>{vi.mocked(api).mockImplementation(path=>Promise.resolve(fallback(path)) as any);await render();vi.mocked(api).mockClear();await act(async()=>state.rangeChange([dayjs('2026-10-01'),dayjs('2026-10-17')]));await act(async()=>vi.advanceTimersByTime(220));await flush();expect(coreCalls()).toHaveLength(1);expect(coreCalls()[0][0]).toContain('includeSummary=true');expect(vi.mocked(api).mock.calls.every(([path])=>path.includes('startDate=2026-10-01')&&path.includes('endDate=2026-10-17'))).toBe(true);await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='成交分析')!.click());expect(container.textContent).toContain('2026-10-01~2026-10-17');});

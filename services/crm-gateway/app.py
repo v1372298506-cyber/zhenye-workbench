@@ -29,7 +29,7 @@ from metric_aggregation import Metrics
 from open_platform import OpenPlatformClient, OpenPlatformError, safe_sync_error_code
 from direct_query import DirectQueries, direct_queries_enabled
 from customer_quality_query import QUALITY_FIELDS, QUALITY_PROFILE
-from search_query import DEAL_FILING_PROFILE, SearchQueries
+from search_query import CURRENT_SNAPSHOT_OPERATIONS, DEAL_FILING_PROFILE, SearchQueries
 from search_source import DEAL_FILING_MEASURES
 from query_scheduler import query_priority, query_request_id, PRIORITIES
 from query_lifecycle import registry
@@ -101,6 +101,7 @@ class Query(BaseModel):
     measures: list[str]
     filters: list[Filter]
     limit: int = 1
+    allow_current_snapshot: bool = False
 
 
 class BatchQuery(BaseModel):
@@ -361,7 +362,14 @@ def query(body: Query, authorization: Optional[str] = Header(default=None)) -> d
         raise HTTPException(400, "invalid crm employee ids")
     try:
         if direct_queries_enabled():
-            return {"rows": [direct_queries().summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
+            reader = direct_queries()
+            if body.allow_current_snapshot and isinstance(reader, SearchQueries):
+                scope = DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), employee_ids)
+                item = reader.summaries([{**scope, "allow_current_snapshot": True}])[0]
+                if "error" in item:
+                    raise OpenPlatformError(item["error"]["status"], item["error"]["detail"])
+                return item
+            return {"rows": [reader.summary(start, end, values.get("brand", "ZHENYAN"), employee_ids)]}
         return {"rows": [data(start).summary(start, end, values.get("brand", "ZHENYAN"), employee_ids, _request_id_context.get())]}
     except Exception as error:
         raise to_http(error)
@@ -393,7 +401,10 @@ def _query_batch(body: BatchQuery, authorization: str | None, historical: bool =
         start, end = query_range(values)
         ids = values.get("crm_employee_ids", "").split(",") if values.get("crm_employee_ids") else []
         try:
-            scopes.append(DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), ids))
+            scope = DirectQueries.scope(start, end, values.get("brand", "ZHENYAN"), ids)
+            if item.allow_current_snapshot and not historical and not leads_only and (profile or "summary") in CURRENT_SNAPSHOT_OPERATIONS:
+                scope["allow_current_snapshot"] = True
+            scopes.append(scope)
         except Exception as error:
             raise to_http(error)
     try:

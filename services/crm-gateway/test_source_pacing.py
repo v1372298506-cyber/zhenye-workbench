@@ -10,7 +10,7 @@ from source_pacing import PacingStopped, SourcePacer
 
 CUSTOMERS = "/api/open/crm/v1/customers/search"
 DEALS = "/api/open/crm/v1/deals/search"
-STATS = "/api/open/crm/v1/aggregates/performance"
+STATS = "/api/open/crm/v1/analytics/query"
 BATCH = STATS + "/batch"
 
 

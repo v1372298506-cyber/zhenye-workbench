@@ -4,7 +4,7 @@ import type { salesPeriod } from '../sales-period';
 import { dispatchCityCoverage } from '../dispatch-city-coverage';
 import { rankDispatchProjects } from '../dispatch-project-ranking';
 import { factsReady } from '../metric-readiness';
-import { hasMissingDispatchBinding } from '../report-period';
+import { hasMissingDispatchBinding, shanghaiDate } from '../report-period';
 import { consistentAverageOrderValue, groupDeepDiveDispatchProjects } from '../weekly-report';
 
 export async function readSalesBoard({
@@ -28,10 +28,10 @@ export async function readSalesBoard({
       return {section,teamId,brand:effectiveBrand,...period,projects,syncStatus:'SUCCESS',warning:partial?'部分成员未绑定 CRM，榜单仅覆盖已绑定成员。':undefined,updatedAt:new Date().toISOString()};
     }
     if(section==='summary'){
-      const [value]=await crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:scopeIds}],4);
+      const [value]=await crm.facts('sales_core',[{...scope,startDate,endDate,crmEmployeeIds:scopeIds,allowCurrentSnapshot:endDate===shanghaiDate()}],4);
       if(!factsReady([value],['deal_customers','gmv','deal_orders']))return {error:'CRM_QUERY_FAILED'};
       const gmv=value.values.gmv,orders=value.values.deal_orders;
-      return {section:'summary',teamId,brand,...period,summary:{gmv,deal_orders:orders,deal_customers:value.values.deal_customers,average_order_value:consistentAverageOrderValue(gmv,orders)},syncStatus:value.syncStatus,syncedAt:value.syncedAt,warning:value.warning,updatedAt:new Date().toISOString()};
+      return {section:'summary',teamId,brand,...period,summary:{gmv,deal_orders:orders,deal_customers:value.values.deal_customers,average_order_value:consistentAverageOrderValue(gmv,orders)},syncStatus:value.syncStatus,syncedAt:value.syncedAt,dataAsOf:value.dataAsOf,currentSnapshot:value.currentSnapshot,warning:value.warning,updatedAt:new Date().toISOString()};
     }
     if(section==='current'||section==='previous'){
       const start=section==='current'?startDate:period.previousStart,end=section==='current'?endDate:period.previousEnd;

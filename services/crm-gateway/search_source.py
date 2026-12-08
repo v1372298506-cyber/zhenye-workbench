@@ -90,7 +90,6 @@ class SearchSource:
         self._embedded_parents: dict[str, set[str]] = {"dispatch_items": set(), "deal_items": set()}
         self._query_channels: set[str] | None = None
         self._pending_employee_ids: set[str] = set()
-        self.statistics_counts: dict[tuple, Any] = {}
         self._cancelled: threading.Event | None = None
         self._page_reservation = None
 
@@ -465,41 +464,7 @@ class SearchSource:
         return {"total_customers": len(customers), "valid_customers": sum(row.get("customer_type") is None or int(row["customer_type"]) != 6 for row in customers.values()), "dispatch_customers": len(dispatched), "new_customer_dispatch_customers": len(dispatched & customers.keys()), "dispatch_organizations": len({str(row["org_id"]) for row in dispatches if row.get("org_id") is not None}), "deal_customers": len(dealt), "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}), "deal_orders": len(deals), "dispatch_deal_customers": len(dispatched & dealt), "deal_amount": amount, "metric_source": "OPEN_PLATFORM_QUERY", **({} if history_only or getattr(self, 'skip_dispatch_rate', False) else dispatch_rate.rate_facts(self, channels, start, end))}
 
     def historical_summary(self, channels: set[str], start: str, end: str) -> dict[str, Any]:
-        count = self.statistics_counts.get((start, end, tuple(sorted(channels))))
-        if count is not None:
-            if isinstance(count, dict):
-                error = count["error"]
-                raise OpenPlatformError(error["status"], error["detail"])
-            return self._historical_with_count(channels, start, end, count)
         return self.metric_summary(channels, start, end, history_only=True)
-
-    def _historical_with_count(self, channels, start, end, dispatched_count):
-        # The new GMV basis is incompatible. Keep current-customer-channel
-        # attribution and the original validity rule for every deal.
-        deals = [row for row in self.records_in_range_for_channels("deals", start, end, channels) if Metrics._valid_deal(row)]
-        dealt = {str(row["customer_id"]) for row in deals}
-        dispatched_dealt = set()
-        if dispatched_count and dealt:
-            for customers in chunks(dealt):
-                for channel_batch in chunks(channels):
-                    rows = self.period("dispatches", start, end, [id_filter("channel_id", channel_batch), id_filter("customer_id", customers)])
-                    dispatched_dealt.update(str(row["customer_id"]) for row in rows if live(row))
-        if len(dispatched_dealt) > dispatched_count:
-            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_CONFLICT")
-        try:
-            amounts = [Decimal(str(row["amount"])) for row in deals]
-            if any(not value.is_finite() or value < 0 for value in amounts):
-                raise InvalidOperation()
-            amount = float(sum(amounts, Decimal(0)).quantize(Decimal(".01")))
-        except (KeyError, InvalidOperation, ValueError):
-            raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_INVALID_RESPONSE")
-        # Historical APIs consume these facts, not dispatch organization counts.
-        # Omit uncomputed metrics rather than making up zero values.
-        return {"dispatch_customers": dispatched_count, "deal_customers": len(dealt),
-                "deal_orders": len(deals), "deal_amount": amount,
-                "deal_organizations": len({str(row["org_id"]) for row in deals if row.get("org_id") is not None}),
-                "dispatch_deal_customers": len(dispatched_dealt),
-                "metric_source": "OPEN_PLATFORM_QUERY", "dispatch_count_source": "OPEN_PLATFORM_STATISTICS"}
 
     def recent_deal_ledger_rows(self, channels: set[str], start: str, end: str, limit: int) -> list[dict[str, Any]]:
         rows = [row for row in self.records_in_range_for_channels("deals", start, end, channels) if Metrics._valid_deal(row)]

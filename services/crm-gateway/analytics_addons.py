@@ -27,10 +27,10 @@ def optional(item, amount=False):
     return scalar(item,amount)
 
 
-def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
+def summary(analytics, plans, deadline, *, explicit_batch_scope=False, allow_current_snapshot=False):
     def parse(response, body, count, batch=False):
-        analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
-                        explicit_batch_scope=explicit_batch_scope)
+        freshness = analytics._meta(response.get('meta'),body,count,batch=batch,effective=response.get('effective_period'),
+                                    explicit_batch_scope=explicit_batch_scope, allow_current_snapshot=allow_current_snapshot)
         rows=response.get('rows');paging=response.get('paging',{})
         grouped=body.get('dimensions')==['employee']
         people=set(body['filters'].get('employee_ids',[])) if grouped else set()
@@ -45,7 +45,7 @@ def summary(analytics, plans, deadline, *, explicit_batch_scope=False):
                 if not isinstance(identity,str) or identity not in people or identity in parsed:raise invalid()
             elif dimensions!={}:raise invalid()
             row_window(row,body,response.get('effective_period') if batch else response['meta'].get('effective_period'))
-            try:value=summary_values(row,body,response['meta'])
+            try:value={**summary_values(row,body,response['meta']), **freshness}
             except OpenPlatformError as error:
                 if not grouped:raise
                 value={'error':{'status':error.status,'detail':error.detail}}

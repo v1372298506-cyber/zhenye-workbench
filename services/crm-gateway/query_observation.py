@@ -10,8 +10,7 @@ _objects = frozenset({'customers','dispatches','dispatch-items','deals','deal-it
 _stages = frozenset({'statisticsSlotWaitMs','capabilityWaitMs','capabilityReadMs','responseParseMs','scopePlanningMs','directoryReadMs'})
 
 def _key(path):
-    statistics = {'aggregates/performance','aggregates/performance/batch','aggregates/performance/search','aggregates/performance-series','analytics/people/search','analytics/details','aggregates/acquisition-funnel','analytics/catalog','analytics/query','analytics/query/batch','aggregates/channel-performance','aggregates/channel-performance/series','aggregates/channel-performance/search'}
-    if path in {'/api/open/crm/v1/' + item for item in statistics}:
+    if path in {"/api/open/crm/v1/analytics/" + item for item in ("catalog", "query", "query/batch", "people/search")}:
         return path.removeprefix('/api/open/crm/v1/')
     match = re.fullmatch(r'/api/open/crm/v1/([a-z-]+)/(search|tree)', path)
     return f'{match[1]}/{match[2]}' if match and match[1] in _objects else 'other'
