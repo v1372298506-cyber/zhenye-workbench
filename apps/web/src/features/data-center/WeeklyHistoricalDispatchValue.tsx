@@ -4,10 +4,10 @@ import dayjs from 'dayjs';
 import {api} from '../../api';
 
 type Value={startDate:string;endDate:string;syncStatus:string;warning?:string|null;dispatchCustomerValue:number|null;memberCount?:number;sampleCount?:number};
-export function WeeklyHistoricalDispatchValue({month,brand,teamId,userId,active}:{month:string;brand:string;teamId?:string;userId?:string;active:boolean}){
+export function WeeklyHistoricalDispatchValue({month,brand,departmentId,teamId,userId,active}:{month:string;brand:string;departmentId?:string;teamId?:string;userId?:string;active:boolean}){
   const root=useRef<HTMLDivElement>(null),shown=useRef<{key:string;data:Value}|undefined>(undefined);
   const [visible,setVisible]=useState(false),[data,setData]=useState<Value>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[revision,setRevision]=useState(0);
-  const key=JSON.stringify([month,brand,teamId,userId,revision]);
+  const key=JSON.stringify([month,brand,departmentId,teamId,userId,revision]);
   useEffect(()=>{
     if(visible)return;
     if(typeof IntersectionObserver==='undefined'){setVisible(true);return;}
@@ -19,7 +19,7 @@ export function WeeklyHistoricalDispatchValue({month,brand,teamId,userId,active}
     if(!active||!visible){setBusy(false);return;}
     if(shown.current){setData(shown.current.data);setBusy(false);return;}
     const controller=new AbortController();setBusy(true);
-    const query=new URLSearchParams({month,brand,...(teamId?{teamId}:{}),...(userId?{userId}:{})});
+    const query=new URLSearchParams({month,brand,...(departmentId?{departmentId}:{}),...(teamId?{teamId}:{}),...(userId?{userId}:{})});
     api<Value>(`/metrics/historical-dispatch-value?${query}`,{signal:controller.signal}).then(value=>{
       if(controller.signal.aborted)return;
       if(typeof value.startDate!=='string'||typeof value.endDate!=='string'||!['SUCCESS','STALE'].includes(value.syncStatus)||!(value.dispatchCustomerValue===null||typeof value.dispatchCustomerValue==='number'&&Number.isFinite(value.dispatchCustomerValue)&&value.dispatchCustomerValue>=0))throw Error('invalid');

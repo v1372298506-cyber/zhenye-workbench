@@ -5,6 +5,7 @@ type ReportScope = {
   startDate: string;
   endDate: string;
   teamId: string | null;
+  departmentId?:string;
 };
 
 type SummaryRow = {

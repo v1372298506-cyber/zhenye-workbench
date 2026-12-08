@@ -29,7 +29,7 @@ export function useDataCenterReports({initialView, baseScope, userId, reportQuer
   const readSection=(section:DataSection,bundle=false)=>{
     const query=new URLSearchParams(reportQuery);
     query.set('summaryProfile','report');
-    const failure=(set:(value:string)=>void,label:string)=>(cause:unknown)=>set(cause instanceof Error&&cause.message==='OUTSIDE_SCOPE'?'所选团队不属于当前品牌，请重新选择。':`${label}暂时无法读取，可单独重试；其他模块不受影响。`);
+    const failure=(set:(value:string)=>void,label:string)=>(cause:unknown)=>set(cause instanceof Error&&cause.message==='OUTSIDE_SCOPE'?'所选部门、团队或成员不在当前数据范围内，请重新选择。':`${label}暂时无法读取，可单独重试；其他模块不受影响。`);
     if(section==='summary'){
       query.set('summaryOnly','true');
       return sectionReads.run(section,signal=>api<DataCenterResult>(`/metrics/data-center?${query}`,{signal}),{
@@ -52,7 +52,7 @@ export function useDataCenterReports({initialView, baseScope, userId, reportQuer
           setWeekly(value);
           if(!bundle)return;
           received=value;
-          if(value.summary)setResult({brand:value.brand,startDate:value.startDate,endDate:value.endDate,teamId:value.teamId,userId:userId??null,summary:value.summary,rows:[]});
+          if(value.summary)setResult({brand:value.brand,startDate:value.startDate,endDate:value.endDate,teamId:value.teamId,userId:userId??null,departmentId:value.departmentId,summary:value.summary,rows:[]});
           if(sameMonthRange&&value.monthData)setMonthly({goals:value.goals,monthData:value.monthData});
         },
         failed:cause=>{

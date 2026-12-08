@@ -11,11 +11,12 @@ type WeeklyScope = {
   startDate: string;
   endDate: string;
   teamId?: string | null;
+  departmentId?: string;
 };
 type OutcomeScope = {scope: GatewayScope; hasUnbound: boolean};
 
 export async function readWeeklyReport({
-  brand, scope, startDate, endDate, teamId, userId, teamIds, section, includeSummary, operators, departmentTargets, projected,
+  brand, scope, startDate, endDate, teamId, departmentId, userId, teamIds, section, includeSummary, operators, departmentTargets, projected,
 }: WeeklyScope & {
   userId?: string;
   teamIds: Set<string>;
@@ -58,7 +59,7 @@ export async function readWeeklyReport({
     syncStatus: monthFacts.syncStatus, warning: monthFacts.warning, syncedAt: monthFacts.syncedAt,
     dataAsOf: monthFacts.dataAsOf, currentSnapshot: monthFacts.currentSnapshot,
   } : undefined;
-  const reportScope = {brand,startDate,endDate,month,teamId:teamId??null};
+  const reportScope = {brand,startDate,endDate,month,teamId:teamId??null,...(departmentId?{departmentId}:{})};
   if (section === 'month') return {...reportScope,goals,monthData:monthly};
   if (!week) return {error:'WEEKLY_SUMMARY_UNAVAILABLE'};
 

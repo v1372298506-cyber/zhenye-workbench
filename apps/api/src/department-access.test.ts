@@ -169,6 +169,67 @@ describe('department organization',()=>{
     expect(summary).toHaveBeenCalledTimes(2);
   });
 
+  it('uses the selected department for brand admin reports, goals and all report sections',async()=>{
+    const api=createTestControllers();
+    const crm=(api as any).crm;
+    const summary=vi.fn(async()=>({values:{},syncStatus:'SUCCESS'}));
+    crm.summary=summary;
+    crm.dispatchCycleSummaries=vi.fn(async()=>[{days:5,samples:2}]);
+    crm.dealFilingBreakdowns=vi.fn(async()=>[{sameMonthFiledGmv:800}]);
+    crm.dispatchQuality=vi.fn(async()=>[]);
+    crm.dispatchCities=vi.fn(async()=>({cities:[],total_dispatch_customers:0}));
+    crm.dispatchDistribution=vi.fn(async()=>({dispatch_projects:[]}));
+    crm.historicalValueSummaries=vi.fn(async()=>[]);
+    crm.facts=vi.fn(async()=>[{syncStatus:'SUCCESS',values:{deal_customers:2,deal_orders:2,gmv:800}}]);
+    store.goals=['a','b','outside'].map((teamId,index)=>({
+      scope:'TEAM',month:'2026-10',teamId,metricCode:'gmv',target:[100,200,900][index],
+    }));
+    vi.stubEnv('CRM_GATEWAY_MODE','gateway');vi.stubEnv('CRM_GATEWAY_URL','http://unit.test');vi.stubEnv('CRM_GATEWAY_TOKEN','fixture-token');
+    const dates=['2026-10-01','2026-10-10'] as const;
+    const scope=expect.objectContaining({brand,bindingRequired:true,crmEmployeeIds:['crm-head','crm-ordinary','crm-member-a','crm-member-b']});
+    expect(await api.weeklyReport('brand-admin','ALL',...dates,undefined,'week',undefined,undefined,undefined,'one'))
+      .toMatchObject({brand,departmentId:'one',goals:{gmv:300}});
+    expect(summary).toHaveBeenLastCalledWith(scope,8);
+    await api.dataCenter('global','ALL',...dates,'b',undefined,'true',undefined,undefined,'one');
+    expect(summary).toHaveBeenLastCalledWith(expect.objectContaining({brand,bindingRequired:true,crmEmployeeIds:['crm-member-b']}),8);
+    expect(await api.weeklyReportCycle('head','ALL',...dates,undefined,undefined,'one')).toMatchObject({days:5,samples:2});
+    expect(crm.dispatchCycleSummaries).toHaveBeenCalledWith([scope]);
+    expect(await api.weeklyReportDealBreakdown('brand-admin','ALL',...dates,undefined,undefined,'one')).toMatchObject({sameMonthFiledGmv:800});
+    expect(crm.dealFilingBreakdowns).toHaveBeenCalledWith([scope]);
+    await api.customerQuality('brand-admin','ALL',...dates,undefined,undefined,'summary',undefined,undefined,undefined,undefined,undefined,undefined,undefined,'one');
+    expect(crm.dispatchQuality).toHaveBeenCalledWith([scope],false);
+    await api.salesBoard('global','',...dates,'ALL','summary',undefined,'one');
+    expect(crm.facts).toHaveBeenCalledWith('sales_core',[scope],4);
+    expect(await api.salesBoard('global','',...dates,'ALL','dispatch-city',undefined,'one')).toMatchObject({brand,syncStatus:'SUCCESS'});
+    expect(crm.dispatchCities).toHaveBeenCalledWith(scope);
+    expect(await api.weeklyReportProjects('head','ALL',...dates,undefined,'false','one')).toMatchObject({brand,projectSyncStatus:'SUCCESS'});
+    expect(crm.dispatchDistribution).toHaveBeenCalledWith(scope);
+    await api.historicalDispatchValue('global','2026-11',undefined,undefined,undefined,'ALL','one');
+    expect(crm.historicalValueSummaries.mock.lastCall[0].flatMap((item:any)=>item.crmEmployeeIds))
+      .toEqual(['crm-head','crm-ordinary','crm-member-a','crm-member-b']);
+  });
+
+  it('rejects department escalation and out-of-department detail requests',async()=>{
+    const api=createTestControllers();
+    const summary=vi.fn(async()=>({values:{},syncStatus:'SUCCESS'}));
+    (api as any).crm.summary=summary;
+    const dates=['2026-10-01','2026-10-10'] as const;
+    const read=(actor:string,departmentId:string,requestedBrand='ALL',teamId?:string,userId?:string)=>
+      api.dataCenter(actor,requestedBrand,...dates,teamId,userId,'true',undefined,undefined,departmentId);
+    expect(await read('brand-admin','other')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('head','two')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('ordinary','one')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('member-a','one')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('global','missing')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('global','one','YEMEI')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('global','one','ALL','outside')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await read('global','one','ALL',undefined,'member-three')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect((await scoped('head','b',()=>read('head','one'))).result).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await api.memberComparison('global','ALL',...dates,'history','member-three','member','','one')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(await api.memberComparison('global','ALL',...dates,'cities','','team','outside','one')).toEqual({error:'OUTSIDE_SCOPE'});
+    expect(summary).not.toHaveBeenCalled();
+  });
+
   it('allows department-scoped leave approval with a traceable reviewer',async()=>{
     const api=createTestControllers();
     store.leaveRequests=[

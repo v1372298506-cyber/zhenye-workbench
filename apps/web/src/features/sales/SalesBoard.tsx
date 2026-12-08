@@ -21,17 +21,17 @@ const errors:Record<string,string>={CRM_QUERY_FAILED:'CRM 查询暂时失败，�
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const filterProjects=(projects:Project[],search:string):Project[]=>{if(!search)return projects;return projects.flatMap(project=>{const children=filterProjects(project.children??[],search);return project.name.includes(search)||children.length?[{...project,children:children.length?children:project.children}]:[];});};
 const findProject=(projects:Project[],name:string):Project|undefined=>projects.find(project=>project.name===name)??projects.flatMap(project=>project.children??[]).map(project=>findProject([project],name)).find(Boolean);
-export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='ALL',scopeRange,sharedFilters=false,active=true,refreshKey=0,sharedSummary,sharedSummaryPending=false}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean;active?:boolean;refreshKey?:number;sharedSummary?:QuickSales;sharedSummaryPending?:boolean}){
+export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeDepartmentId,scopeBrand='ALL',scopeRange,sharedFilters=false,active=true,refreshKey=0,sharedSummary,sharedSummaryPending=false}:{teamId:string;month:string;personal?:boolean;scopeUserId?:string;scopeDepartmentId?:string;scopeBrand?:string;scopeRange?:[string,string];sharedFilters?:boolean;active?:boolean;refreshKey?:number;sharedSummary?:QuickSales;sharedSummaryPending?:boolean}){
   const [range,setRange]=useState(()=>scopeRange??[`${month}-01`,[dayjs(month).endOf('month').format('YYYY-MM-DD'),today()].sort()[0]]);
   const brand=scopeBrand;const [tab,setTab]=useState('DISPATCH');const [search,setSearch]=useState('');const [filtersOpen,setFiltersOpen]=useState(false);
-  const query=(section:string)=>new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand,section,...(scopeUserId?{userId:scopeUserId}:{})});
+  const query=(section:string)=>new URLSearchParams({teamId,startDate:range[0],endDate:range[1],brand,section,...(scopeDepartmentId?{departmentId:scopeDepartmentId}:{}),...(scopeUserId?{userId:scopeUserId}:{})});
   const [data,setData]=useState<SalesData>();const [error,setError]=useState('');const [loading,setLoading]=useState(false);const [reload,setReload]=useState(0);
   const [members,setMembers]=useState<Member[]>();const [memberLoading,setMemberLoading]=useState(false);const [memberError,setMemberError]=useState('');const [memberReload,setMemberReload]=useState(0);
   const [showPrior,setShowPrior]=useState(false);const projectActive=tab!=='MEMBER';
   const [priorData,setPriorData]=useState<Overview>();const [priorLoading,setPriorLoading]=useState(false);const [priorError,setPriorError]=useState('');const [priorReload,setPriorReload]=useState(0);
   const [quickResult,setQuickResult]=useState<{key:string;value:QuickSales}>();
   const [quickError,setQuickError]=useState('');const [summaryReload,setSummaryReload]=useState(0);
-  const readKey=JSON.stringify([teamId,range,brand,reload,refreshKey,personal,scopeUserId]);
+  const readKey=JSON.stringify([teamId,range,brand,reload,refreshKey,personal,scopeDepartmentId,scopeUserId]);
   const quickKey=JSON.stringify([readKey,summaryReload]);
   const projectRead=useRef<{key:string;value:SalesData}|undefined>(undefined);const memberRead=useRef<{key:string;value:Member[]}|undefined>(undefined);
   const previousRead=useRef<{key:string;value:Overview}|undefined>(undefined);
@@ -59,7 +59,7 @@ export function SalesBoard({teamId,month,personal=false,scopeUserId,scopeBrand='
     api<SalesData>(`/metrics/sales-board?${query('current')}`,{signal:controller.signal})
       .then(value=>{if(!controller.signal.aborted){projectRead.current={key:readKey,value};setData(value);}}).catch(e=>{if(!controller.signal.aborted)setError(personal&&e.message==='CRM_BINDING_REQUIRED'?'本人尚未绑定 CRM 员工，请联系组长完成绑定。':errors[e.message]??'成交数据加载失败，请稍后重试。');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[active,teamId,range,brand,reload,refreshKey,personal,scopeUserId,projectActive]);
+  },[active,teamId,range,brand,reload,refreshKey,personal,scopeDepartmentId,scopeUserId,projectActive]);
   useEffect(()=>{
     setPriorError('');
     if(!active||!showPrior||!projectActive){setPriorLoading(false);return;}

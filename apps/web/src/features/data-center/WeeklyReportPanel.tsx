@@ -15,10 +15,10 @@ import type { WeeklyCore, WeeklyMonth } from './report-types';
 import './weekly-dispatch-value.css';
 
 export function WeeklyReportPanel({
-  range, brand, teamId, userId, monthlyGoalLabel, weekly, monthly, weeklyLoading, monthLoading,
+  range, brand, departmentId, teamId, userId, monthlyGoalLabel, weekly, monthly, weeklyLoading, monthLoading,
   weeklyDispatchQuery, weeklyDispatchActive, qualitySummary, qualityKey, refreshWeek, refreshMonth,
 }: {
-  range: [Dayjs, Dayjs]; brand: BrandKey; teamId?: string; userId?: string; monthlyGoalLabel: string;
+  range: [Dayjs, Dayjs]; brand: BrandKey; departmentId?:string; teamId?: string; userId?: string; monthlyGoalLabel: string;
   weekly?: WeeklyCore; monthly?: WeeklyMonth; weeklyLoading: boolean; monthLoading: boolean;
   weeklyDispatchQuery: string; weeklyDispatchActive: boolean; qualitySummary: ReturnType<typeof useCustomerQualitySummary>;
   qualityKey: string; refreshWeek: () => void; refreshMonth: () => void;
@@ -85,7 +85,7 @@ export function WeeklyReportPanel({
         <Typography.Paragraph type="secondary">到院率 = 本期到院人数 ÷ 本期派单人数；到院成交率 = 本期成交人数 ÷ 本期到院人数。分子、分母可能不是同一批客户，比例可能超过 100%。当月建档成交金额统计所选期间内建档与成交同月的有效成交。<br/>当月派单客户价值按页面所选期间计算：成交总金额 ÷ 实际派单去重客户数。历史价值截至所选月份上月末，团队按成员历史价值取平均。</Typography.Paragraph>
         {renderMetrics(backMetrics,'weekly-back-metric-row',<>
           <Col xs={12} md={6} xl={4}><WeeklyAverageDealCycle query={weeklyDispatchQuery} active={weeklyDispatchActive}/></Col>
-          <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
+          <Col xs={12} md={6} xl={4}><WeeklyHistoricalDispatchValue month={range[1].format('YYYY-MM')} brand={brand} departmentId={departmentId} teamId={teamId} userId={userId} active={weeklyDispatchActive}/></Col>
         </>)}
       </div>
       {weeklyReliable&&week&&(week.firstDispatchCustomers==null||week.arrivalCustomers==null||week.wechatPassRate==null)&&

@@ -12,7 +12,7 @@ import { Controller, Get, Headers, Query } from "@nestjs/common";
 import { CrmGatewayClient, directCrmQueries, type GatewayScope } from "../crm-gateway";
 import { withCrmPriority } from "../crm-priority";
 import { type StoredMember } from "../store";
-import { departmentAdminScope } from "../department-access";
+import { canViewDepartment, departmentAdminScope } from "../department-access";
 import { acquisitionDirectionCycles, acquisitionDirections, groupDeepDiveDispatchProjects, weeklyCrmScope } from "../weekly-report";
 import { brandForMember, brandForTeam } from "../crm-brand-scope";
 import { adminBrand, isAdmin, isGlobalAdmin } from "../access-scope";
@@ -28,6 +28,32 @@ export class DataCenterController {
   constructor(private readonly crm: CrmGatewayClient) {}
 
   private readonly briefingDirectionCache = new Map<string,{expiresAt:number;value:any}>();
+
+  private reportScope(actor: ReturnType<typeof currentUser>, requestedTeamId: string | undefined,
+    requestedBrand: NonNullable<GatewayScope['brand']>, departmentId?: string):
+    (ReturnType<typeof reportTeamScope> & {brand:NonNullable<GatewayScope['brand']>;departmentId?:string;departmentScoped:boolean})
+    | {error:'OUTSIDE_SCOPE'} {
+    const base = reportTeamScope(actor, requestedTeamId);
+    if (base.department && requestedBrand !== 'ALL' && requestedBrand !== base.department.brand) {
+      return {error:'OUTSIDE_SCOPE'} as const;
+    }
+    const selected = departmentId
+      ? (store.departments ?? []).find(item => item.id === departmentId)
+      : undefined;
+    if (departmentId && (!selected
+      || !(isAdmin(actor) || base.department?.departmentIds.has(departmentId))
+      || !canViewDepartment(actor, selected, store.teams)
+      || (base.fixedBrand && base.fixedBrand !== selected.brand)
+      || (requestedBrand !== 'ALL' && requestedBrand !== selected.brand)
+      || (requestedTeamId && requestedTeamId !== base.teamId))) {
+      return {error:'OUTSIDE_SCOPE'} as const;
+    }
+    const brand = selected?.brand ?? base.fixedBrand ?? requestedBrand;
+    const teams = base.teams.filter(team => (!base.teamId || team.id === base.teamId)
+      && (brand === 'ALL' || (team.brand ?? 'ZHENYAN') === brand)
+      && (!selected || team.departmentId === selected.id));
+    return {...base, brand, teams, departmentId:selected?.id, departmentScoped:!!(selected || base.department)};
+  }
 
   private async historicalMemberDispatchValue(member:any,endDate:string,brand:string) {
     const startDate=beijingMemberDate(member.joinedAt)??'2000-01-01';
@@ -73,19 +99,21 @@ export class DataCenterController {
     return historicalValueAverage(values,endDate);
   }
 
-  @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('reference') reference?:string,@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('brand') requestedBrand?:string) {
+  @Get('metrics/historical-dispatch-value') async historicalDispatchValue(@Headers('x-demo-user') id?:string,@Query('month') month=shanghaiMonth(),@Query('reference') reference?:string,@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('brand') requestedBrand?:string,@Query('departmentId') requestedDepartmentId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}$/.test(month))return {error:'INVALID_MONTH'};
     const endDate=shiftDate(`${month}-01`,-1);
     if(reference!==undefined&&reference!=='TEAM'&&reference!=='BRAND')return {error:'INVALID_SCOPE'};
     const {teamId:reportTeamId,teams:reportTeams,personal}=reportTeamScope(actor,requestedTeamId);
     if(requestedTeamId&&!(isOperatingDepartment(actor)?canAdminTeam(actor,requestedTeamId):canAccessTeamScope(actor,requestedTeamId)))return {error:'OUTSIDE_SCOPE'};
     let members=boardMembers(actor,store.members,requestedTeamId).filter(member=>!requestedTeamId||member.teamId===requestedTeamId);
-    if(requestedUserId!==undefined||requestedBrand!==undefined){
+    if(requestedUserId!==undefined||requestedBrand!==undefined||requestedDepartmentId){
       if(reference!==undefined)return {error:'INVALID_SCOPE'};
       if(requestedBrand!==undefined&&!['ALL','ZHENYAN','YEMEI'].includes(requestedBrand))return {error:'INVALID_BRAND'};
       if(requestedBrand&&requestedBrand!=='ALL'&&!isGlobalAdmin(actor)&&!reportTeams.some(team=>(team.brand??'ZHENYAN')===requestedBrand))return {error:'OUTSIDE_SCOPE'};
+      const selection=this.reportScope(actor,requestedTeamId,requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI'?requestedBrand:'ALL',requestedDepartmentId);
+      if('error' in selection)return selection;
       const teamId=reportTeamId;
-      const teamIds=new Set(reportTeams.filter(team=>(!teamId||team.id===teamId)&&(!requestedBrand||requestedBrand==='ALL'||(team.brand??'ZHENYAN')===requestedBrand)).map(team=>team.id));
+      const teamIds=new Set(selection.teams.map(team=>team.id));
       if(teamId&&!teamIds.has(teamId))return {error:'OUTSIDE_SCOPE'};
       const allowed=store.members.filter(member=>member.active&&member.employmentStatus!=='LEFT'&&member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??''));
       const userId=personal?actor.id:requestedUserId;
@@ -119,18 +147,18 @@ export class DataCenterController {
     return {month,endDate,values,...(includeTeamAverage==='true'?{teamAverage:historicalValueAverage(readValues,endDate)}:{})};
   }
 
-  @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview',@Query('userId') requestedUserId?:string) {
+  @Get('metrics/sales-board') async salesBoard(@Headers('x-demo-user') id:string|undefined,@Query('teamId') requestedTeamId:string,@Query('startDate') startDate:string,@Query('endDate') endDate:string,@Query('brand') brand='ALL',@Query('section') section='overview',@Query('userId') requestedUserId?:string,@Query('departmentId') requestedDepartmentId?:string) {
     const actor=currentUser(id);
-    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    const {teamId,teams,personal}=reportTeamScope(actor,requestedTeamId);
     if(personal&&section==='members')return {error:'FORBIDDEN'};
     if(teamId&&!store.teams.some(team=>team.id===teamId))return {error:'INVALID_TEAM'};
     if(teamId&&!teams.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     let period;try{period=salesPeriod(startDate,endDate,shanghaiDate());}catch{return {error:'INVALID_DATE_RANGE'};}
     if(process.env.CRM_GATEWAY_MODE!=='gateway'||!process.env.CRM_GATEWAY_URL||!process.env.CRM_GATEWAY_TOKEN)return {error:'CRM_NOT_CONFIGURED'};
-    if(department&&brand!=='ALL'&&brand!==department.brand)return {error:'OUTSIDE_SCOPE'};
-    const effectiveBrand=fixedBrand??brand;
-    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(effectiveBrand==='ALL'||(team.brand??'ZHENYAN')===effectiveBrand));
+    const selection=this.reportScope(actor,requestedTeamId,brand as NonNullable<GatewayScope['brand']>,requestedDepartmentId);
+    if('error' in selection)return selection;
+    const {brand:effectiveBrand,teams:scopedTeams,departmentScoped}=selection;
     if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
     const teamIds=new Set(scopedTeams.map(team=>team.id));const userId=personal?actor.id:requestedUserId;
     const allowed=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));
@@ -138,28 +166,28 @@ export class DataCenterController {
     if(userId&&section==='members')return {error:'FORBIDDEN'};
     const members=userId?allowed.filter(member=>member.id===userId):allowed;
     const ids=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-    const bindingRequired=!!(department||teamId||userId);
+    const bindingRequired=!!(departmentScoped||teamId||userId);
     if(bindingRequired&&!ids.length)return {error:'CRM_BINDING_REQUIRED'};
     return readSalesBoard({brand,effectiveBrand:effectiveBrand as NonNullable<GatewayScope['brand']>,startDate,endDate,
       teamId,section,period,members,scopeIds:bindingRequired?ids:[],bindingRequired},this.crm);
   }
 
-  @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('summaryOnly') summaryOnly?:string,@Query('rowsOnly') rowsOnly?:string,@Query('summaryProfile') summaryProfile?:string) {
+  @Get('metrics/data-center') async dataCenter(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shanghaiDate(),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('summaryOnly') summaryOnly?:string,@Query('rowsOnly') rowsOnly?:string,@Query('summaryProfile') summaryProfile?:string,@Query('departmentId') requestedDepartmentId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return {error:'INVALID_DATE_RANGE'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
-    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
-    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
-    const brand=fixedBrand??requested;
+    const selection=this.reportScope(actor,requestedTeamId,requested,requestedDepartmentId);
+    if('error' in selection)return selection;
+    const {brand,teamId,teams:scopedTeams,personal,departmentId,departmentScoped}=selection;
     const userId=personal?actor.id:requestedUserId;
-    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
     const teamIds=new Set(scopedTeams.map((team)=>team.id));const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some((member)=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
-    const selected=userId?allowedMembers.filter((member)=>member.id===userId):(department||teamId)?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const scope={startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!(department||teamId||userId)};
-    return readDataCenterSummary({scope,brand,startDate,endDate,teamId,userId,teams:scopedTeams,
+    const selected=userId?allowedMembers.filter((member)=>member.id===userId):(departmentScoped||teamId)?allowedMembers:[];const selectedIds=[...new Set(selected.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
+    const scope={startDate,endDate,brand,crmEmployeeIds:selectedIds,bindingRequired:!!(departmentScoped||teamId||userId)};
+    return readDataCenterSummary({scope,brand,startDate,endDate,teamId,userId,departmentId,teams:scopedTeams,
       members:allowedMembers,selected,summaryOnly,rowsOnly,projected:summaryOnly==='true'&&summaryProfile==='report'&&directCrmQueries()},this.crm);
   }
 
-  @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='',@Query('groupBy') groupBy='member',@Query('teamIds') requestedTeamIds='') {
+  @Get('metrics/member-comparison') async memberComparison(@Headers('x-demo-user') id:string|undefined,@Query('brand') brand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('section') section='performance',@Query('memberIds') requestedIds='',@Query('groupBy') groupBy='member',@Query('teamIds') requestedTeamIds='',@Query('departmentId') requestedDepartmentId?:string) {
     // Use the authenticated account, not its temporary entered-team context.
     // The comparison permission is checked against its actual managed departments.
     const actor=accountUser(id);
@@ -175,7 +203,13 @@ export class DataCenterController {
     const visible=comparisonTeams(actor,store.teams,departments);
     if (brand !== 'ALL' && !visible.some(team => (team.brand ?? 'ZHENYAN') === brand)
       && department?.brand!==brand) return {error:'OUTSIDE_SCOPE'};
-    const teams=visible.filter(team=>brand==='ALL'||(team.brand??'ZHENYAN')===brand),teamIds=new Set(teams.map(team=>team.id));
+    const selected=requestedDepartmentId?departments.find(item=>item.id===requestedDepartmentId):undefined;
+    if(requestedDepartmentId&&(!selected||!canViewDepartment(actor,selected,store.teams)
+      ||(brand!=='ALL'&&brand!==selected.brand)))return {error:'OUTSIDE_SCOPE'};
+    const effectiveBrand=selected?.brand??brand;
+    const teams=visible.filter(team=>(effectiveBrand==='ALL'||(team.brand??'ZHENYAN')===effectiveBrand)
+      &&(!selected||team.departmentId===selected.id));
+    const teamIds=new Set(teams.map(team=>team.id));
     const context={
       crm:this.crm,departments,dailyReports:store.dailyReports,
       readHistory:(members:StoredMember[],cutoff:string)=>this.liveHistoricalMemberValues(members,cutoff),
@@ -189,31 +223,31 @@ export class DataCenterController {
     return readMemberComparison({teams,members,startDate,endDate,section,requestedIds},context);
   }
 
-  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string,@Query('summaryProfile') summaryProfile?:string) {
+  @Get('metrics/weekly-report') async weeklyReport(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('section') section='all',@Query('userId') requestedUserId?:string,@Query('includeSummary') includeSummary?:string,@Query('summaryProfile') summaryProfile?:string,@Query('departmentId') requestedDepartmentId?:string) {
     const actor=currentUser(id);
     const validDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
     if(!validDate(startDate)||!validDate(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     if(section!=='all'&&section!=='week'&&section!=='month')return {error:'INVALID_SECTION'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
-    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
-    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
-    const brand=fixedBrand??requested;
-    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const selection=this.reportScope(actor,requestedTeamId,requested,requestedDepartmentId);
+    if('error' in selection)return selection;
+    const {brand,teamId,teams:scopedTeams,personal,departmentId,departmentScoped}=selection;
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
     const teamIds=new Set(scopedTeams.map((team)=>team.id));const userId=personal?actor.id:requestedUserId;const allowedMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate));if(userId&&!allowedMembers.some(member=>member.id===userId))return {error:'OUTSIDE_SCOPE'};
     const periodMembers=userId?allowedMembers.filter(member=>member.id===userId):allowedMembers;const operators=userId?periodMembers:periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];
-    const scope={brand,...weeklyCrmScope(department?true:teamId||userId,crmEmployeeIds)};
-    return readWeeklyReport({brand,scope,startDate,endDate,teamId,userId,teamIds,section,includeSummary,operators,
-      departmentTargets:!!actor.departmentAccess,projected:summaryProfile==='report'&&directCrmQueries()},store,this.crm);
+    const scope={brand,...weeklyCrmScope(departmentScoped||teamId||userId,crmEmployeeIds)};
+    return readWeeklyReport({brand,scope,startDate,endDate,teamId,userId,departmentId,teamIds,section,includeSummary,operators,
+      departmentTargets:!!(departmentId||actor.departmentAccess),projected:summaryProfile==='report'&&directCrmQueries()},store,this.crm);
   }
 
-  @Get('metrics/weekly-report/cycle') async weeklyReportCycle(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
-    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId);
+  @Get('metrics/weekly-report/cycle') async weeklyReportCycle(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('departmentId') requestedDepartmentId?:string) {
+    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId,requestedDepartmentId);
     if('error' in selection)return selection;
     return readWeeklyReportCycle(selection,this.crm);
   }
 
-  @Get('metrics/weekly-report/deal-breakdown') async weeklyReportDealBreakdown(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string) {
-    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId);
+  @Get('metrics/weekly-report/deal-breakdown') async weeklyReportDealBreakdown(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,@Query('departmentId') requestedDepartmentId?:string) {
+    const selection=this.weeklyOutcomeScope(id,requestedBrand,startDate,endDate,requestedTeamId,requestedUserId,requestedDepartmentId);
     if('error' in selection)return selection;
     return readWeeklyReportDealBreakdown(selection,this.crm);
   }
@@ -223,19 +257,16 @@ export class DataCenterController {
     @Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('userId') requestedUserId?:string,
     @Query('section') section='summary',@Query('page') requestedPage='1',@Query('refresh') refresh='false',
     @Query('groupBy') groupBy='',@Query('sortStar') sortStar='',
-    @Query('sortBy') sortBy='count',@Query('sortDirection') sortDirection='desc',@Query('full') full='false') {
+    @Query('sortBy') sortBy='count',@Query('sortDirection') sortDirection='desc',@Query('full') full='false',@Query('departmentId') requestedDepartmentId?:string) {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     if(!['summary','breakdown'].includes(section))return {error:'INVALID_SECTION'};
     if(!['true','false'].includes(full))return {error:'INVALID_SCOPE'};
-    const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId);
+    const selection=this.weeklyOutcomeScope(id,brand,startDate,endDate,requestedTeamId,requestedUserId,requestedDepartmentId);
     if('error' in selection)return selection;
-    const actor=currentUser(id);
-    const {teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
+    const {teamId,teams:scopedTeams,fixedBrand,personal}=selection;
     if((requestedTeamId&&requestedTeamId!==teamId)||(fixedBrand&&brand!=='ALL'&&brand!==fixedBrand))
       return {error:'OUTSIDE_SCOPE'};
     const drillDown=personal||requestedUserId?null:teamId?'member':'team';
-    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)
-      &&(selection.scope.brand==='ALL'||(team.brand??'ZHENYAN')===selection.scope.brand));
     const read=(scopes:GatewayScope[])=>withCrmPriority('reference',()=>this.crm.dispatchQuality(scopes,refresh==='true'));
 
     if(section==='summary')return readCustomerQualitySummary(selection.scope,selection.hasUnbound,drillDown,scopedTeams,read);
@@ -254,34 +285,42 @@ export class DataCenterController {
     },read);
   }
 
-  private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string):{scope:GatewayScope;hasUnbound:boolean}|{error:string} {
-    if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'};
+  private weeklyOutcomeScope(id:string|undefined,requestedBrand:string,startDate:string,endDate:string,requestedTeamId?:string,requestedUserId?:string,requestedDepartmentId?:string) {
+    if(!validComparisonPeriod(startDate,endDate,shanghaiDate()))return {error:'INVALID_DATE_RANGE'} as const;
     const actor=currentUser(id);
     const requested=requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI'?requestedBrand:'ALL';
-    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
-    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
-    if(!department&&!teamId&&(actor.role==='MANAGER'||actor.role==='OPERATOR'))return {error:'OUTSIDE_SCOPE'};
-    const brand=fixedBrand??requested,userId=personal?actor.id:requestedUserId;
-    const scopedTeams=teams.filter(team=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));
-    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const selection=this.reportScope(actor,requestedTeamId,requested,requestedDepartmentId);
+    if('error' in selection)return selection;
+    const {departmentScoped,teamId,teams:scopedTeams,brand,personal}=selection;
+    if(!departmentScoped&&!teamId&&(actor.role==='MANAGER'||actor.role==='OPERATOR'))return {error:'OUTSIDE_SCOPE'} as const;
+    const userId=personal?actor.id:requestedUserId;
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'} as const;
     const teamIds=new Set(scopedTeams.map(team=>team.id));
-    const bindingRequired=!!(department||teamId||userId);
+    const bindingRequired=!!(departmentScoped||teamId||userId);
     const members=bindingRequired?store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')
       &&memberInPeriod(member,startDate,endDate)&&(!userId||member.id===userId)):[];
-    if(userId&&!members.length)return {error:'OUTSIDE_SCOPE'};
+    if(userId&&!members.length)return {error:'OUTSIDE_SCOPE'} as const;
     const crmEmployeeIds=[...new Set(members.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
-    return {scope:{startDate,endDate,brand,crmEmployeeIds,bindingRequired},
+    return {...selection,scope:{startDate,endDate,brand,crmEmployeeIds,bindingRequired},
       hasUnbound:bindingRequired&&(!crmEmployeeIds.length||members.some(member=>!member.crmEmployeeId))};
   }
 
-  @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true') {
+  @Get('metrics/weekly-report/projects') async weeklyReportProjects(@Headers('x-demo-user') id:string|undefined,@Query('brand') requestedBrand='ALL',@Query('startDate') startDate=shiftDate(shanghaiDate(),-6),@Query('endDate') endDate=shanghaiDate(),@Query('teamId') requestedTeamId?:string,@Query('includeOutcomes') includeOutcomes='true',@Query('departmentId') requestedDepartmentId?:string,@Query('userId') requestedUserId?:string) {
     const actor=currentUser(id);if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate||endDate>shanghaiDate())return {error:'INVALID_DATE_RANGE'};
     const requested=['ALL','ZHENYAN','YEMEI'].includes(requestedBrand)?requestedBrand as 'ALL'|'ZHENYAN'|'YEMEI':'ALL';
-    const {department,teamId,teams,fixedBrand,personal}=reportTeamScope(actor,requestedTeamId);
-    if(department&&requested!=='ALL'&&requested!==department.brand)return {error:'OUTSIDE_SCOPE'};
-    const brand=fixedBrand??requested;
-    const scopedTeams=teams.filter((team)=>(!teamId||team.id===teamId)&&(brand==='ALL'||(team.brand??'ZHENYAN')===brand));if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
-    const teamIds=new Set(scopedTeams.map((team)=>team.id));const periodMembers=store.members.filter((member)=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')&&memberInPeriod(member,startDate,endDate)&&(!personal||member.id===actor.id));const operators=periodMembers.filter((member)=>member.role==='OPERATOR');const crmEmployeeIds=[...new Set(periodMembers.map((member)=>member.crmEmployeeId).filter((value):value is string=>!!value))];const scope={brand,...weeklyCrmScope(department?true:teamId,crmEmployeeIds)};const unboundOperatorCount=operators.filter(hasMissingDispatchBinding).length;
+    const selection=this.reportScope(actor,requestedTeamId,requested,requestedDepartmentId);
+    if('error' in selection)return selection;
+    const {brand,teamId,teams:scopedTeams,personal,departmentScoped}=selection;
+    if(teamId&&!scopedTeams.length)return {error:'OUTSIDE_SCOPE'};
+    const userId=personal?actor.id:requestedUserId;
+    const teamIds=new Set(scopedTeams.map(team=>team.id));
+    const periodMembers=store.members.filter(member=>member.role!=='SUPER_ADMIN'&&teamIds.has(member.teamId??'')
+      &&memberInPeriod(member,startDate,endDate)&&(!userId||member.id===userId));
+    if(userId&&!periodMembers.length)return {error:'OUTSIDE_SCOPE'};
+    const operators=userId?periodMembers:periodMembers.filter(member=>member.role==='OPERATOR');
+    const crmEmployeeIds=[...new Set(periodMembers.flatMap(member=>member.crmEmployeeId?[member.crmEmployeeId]:[]))];
+    const scope={brand,...weeklyCrmScope(departmentScoped||teamId||userId,crmEmployeeIds)};
+    const unboundOperatorCount=operators.filter(hasMissingDispatchBinding).length;
     return readWeeklyReportProjects({brand,scope,startDate,endDate,teamId,unboundOperatorCount,includeOutcomes},this.crm);
   }
 
