@@ -32,7 +32,7 @@ import analytics_addons
 
 _logger = logging.getLogger("uvicorn.error")
 DEAL_FILING_PROFILE = "deal_filing_breakdown"
-CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "dispatch_goal"})
+CURRENT_SNAPSHOT_OPERATIONS = frozenset({"summary", "summary_core", "sales_core", "management", "dispatch_goal"})
 
 class SearchQueries(DirectQueries):
     def __init__(self, client: OpenPlatformClient, budget_seconds: float = 40, *, analytics_enabled: bool = False,

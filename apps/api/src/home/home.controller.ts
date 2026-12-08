@@ -81,18 +81,21 @@ export class HomeController {
     const actor=currentUser(id);if(actor.role!=='OPERATOR')return {error:'FORBIDDEN'};
     const date=requestedDate??shiftDate(shanghaiDate(),-1);
     try{salesPeriod(date,date,shanghaiDate());}catch{return {error:'INVALID_DATE'};}
-    const accounts=await store.operatingAccounts([actor.id]);
     const report=store.dailyReports.find(item=>item.userId===actor.id&&item.date===date);
     const brand=brandForMember(store.teams,actor);
-    const summary=await this.crm.summary({date,brand,allowCurrentSnapshot:date===shanghaiDate(),crmEmployeeIds:actor.crmEmployeeId?[actor.crmEmployeeId]:[],bindingRequired:true},1,snapshotCacheMs(date));
-    const reliable=!!actor.crmEmployeeId&&summary.syncStatus==='SUCCESS'&&!summary.warning;
+    const scope={date,brand,allowCurrentSnapshot:date===shanghaiDate(),crmEmployeeIds:actor.crmEmployeeId?[actor.crmEmployeeId]:[],bindingRequired:true};
+    const [accounts,summary]=await Promise.all([
+      store.operatingAccounts([actor.id]),
+      directCrmQueries()?this.crm.reader('management').summary(scope):this.crm.summary(scope,1,snapshotCacheMs(date)),
+    ]);
+    const reliable=!!actor.crmEmployeeId&&factsReady([summary],['total_customers','valid_leads','dispatch_customers']);
     // Old open browser tabs still read these shapes. Preserve only explicit
     // unknown placeholders; never fetch references or invent zero benchmarks.
     const pendingBenchmark={memberCount:null,accountAverage:null,privateMessageAverage:null,customerAverage:null,conversionRate:null};
     const messages=report?.privateMessages??null,goal=dailyDispatchGoal(store.dailyGoals,actor.id,date),dailyLeadTarget=Math.max(onboardingDispatchTarget(actor.joinedAt,date).target,Number(goal?.target??0));
     return {date,accountCount:accounts.filter(a=>a.status==='NORMAL'&&['抖音','小红书'].includes(a.platform)).length,
-      privateMessages:messages,totalCustomers:reliable?Number(summary.values.total_customers??0):null,validLeads:reliable?Number(summary.values.valid_leads??0):null,dispatchCustomers:reliable?Number(summary.values.dispatch_customers??0):null,firstDispatchCustomers:reliable?summary.values.first_dispatch_customers??null:null,dailyLeadTarget,
-      conversionRate:reliable&&messages?Math.round(Number(summary.values.total_customers??0)/messages*10000)/100:null,
+      privateMessages:messages,totalCustomers:reliable?summary.values.total_customers:null,validLeads:reliable?summary.values.valid_leads:null,dispatchCustomers:reliable?summary.values.dispatch_customers:null,firstDispatchCustomers:reliable?summary.values.first_dispatch_customers??null:null,dailyLeadTarget,
+      conversionRate:reliable&&messages?Math.round(summary.values.total_customers/messages*10000)/100:null,
       dataAsOf:summary.dataAsOf,currentSnapshot:summary.currentSnapshot,reportUpdatedAt:report?.updatedAt??null,reportStatus:report?.status??null,syncStatus:summary.syncStatus,syncedAt:summary.syncedAt,cacheValidUntil:summary.cacheValidUntil,cacheTtlSeconds:summary.cacheTtlSeconds,
       teamBenchmark:pendingBenchmark,brandBenchmark:{brand,...pendingBenchmark},benchmarksPending:true,warning:summary.warning??(!actor.crmEmployeeId?'尚未绑定 CRM 员工ID':null)};
   }
