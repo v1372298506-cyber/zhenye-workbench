@@ -825,6 +825,42 @@ describe('dispatch warning reports and inbox',()=>{
   expect((await notices('head')).every(item=>!item.actionPath.includes('outside'))).toBe(true);
   expect(read).toHaveBeenCalledTimes(count);
  });
+
+ it('intersects brand, department and team before reading warning snapshots',async()=>{
+  const {api}=prepare();
+  state.store.departments.push({id:'dept-c',brand:'ZHENYAN',headMemberId:null,name:'三部'});
+  state.store.teams.push({id:'team-3',brand:'ZHENYAN',name:'丙组',departmentId:'dept-c'});
+  state.store.members.push(operator('other-department','team-3','462'));
+  await api.refreshDispatchWarnings();
+  const readSnapshots=state.store.dispatchWarningDays;
+  readSnapshots.mockClear();
+
+  const brandReport=await api.dispatchWarnings('admin',undefined,'YEMEI');
+  expect(brandReport).toMatchObject({rows:[{memberId:'other-brand'}],pendingMembers:0,pendingTeams:0});
+  expect(readSnapshots).toHaveBeenLastCalledWith('2026-10-26',['outside']);
+  const departmentReport=await api.dispatchWarnings('admin',undefined,'ZHENYAN','dept-a');
+  expect(departmentReport).toMatchObject({
+   teams:expect.arrayContaining([{id:'team-3',name:'丙组',brand:'ZHENYAN',departmentId:'dept-c'}]),
+   departments:expect.arrayContaining([{id:'dept-b',name:'二部',brand:'YEMEI'}]),
+   pendingMembers:1,pendingTeams:0,
+  });
+  expect(readSnapshots).toHaveBeenLastCalledWith('2026-10-26',['team','team-2']);
+  expect(await api.dispatchWarnings('admin','team-2','ZHENYAN','dept-a')).toMatchObject({rows:[{memberId:'other-team'}]});
+  expect(readSnapshots).toHaveBeenLastCalledWith('2026-10-26',['team-2']);
+  expect(await api.dispatchWarnings('head',undefined,'ALL','dept-a')).toMatchObject({departments:[{id:'dept-a',name:'一部',brand:'ZHENYAN'}]});
+  readSnapshots.mockClear();
+  expect(await api.dispatchWarnings('head',undefined,'ALL','dept-c')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('brand-admin',undefined,'YEMEI')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('admin','outside','ZHENYAN','dept-a')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(await api.dispatchWarnings('operator',undefined,'ZHENYAN')).toEqual({error:'OUTSIDE_SCOPE'});
+  expect(readSnapshots).not.toHaveBeenCalled();
+
+  Object.assign(state.store.members.find((member:any)=>member.id==='head'),{role:'MANAGER',teamId:'team-3'});
+  const ownTeamReport=await api.dispatchWarnings('head','team-3') as any;
+  expect(ownTeamReport.rows).toMatchObject([{memberId:'other-department'}]);
+  expect(ownTeamReport.departments.map((department:any)=>department.id)).toEqual(['dept-a']);
+  expect(await api.dispatchWarnings('head',undefined,'ALL','dept-c')).toEqual({error:'OUTSIDE_SCOPE'});
+ });
 });
 
 describe('weekly dispatch queries',()=>{

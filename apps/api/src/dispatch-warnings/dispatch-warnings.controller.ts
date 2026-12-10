@@ -287,25 +287,40 @@ export class DispatchWarningsController {
     return {days,rows:visible.filter(row=>row.kinds.length>0),pending:pending+legacyPending};
   }
 
-  @Get('metrics/dispatch-warnings') async dispatchWarnings(@Headers('x-demo-user') id?:string,@Query('teamId') teamId?:string) {
+  @Get('metrics/dispatch-warnings') async dispatchWarnings(@Headers('x-demo-user') id?:string,@Query('teamId') teamId?:string,
+    @Query('brand') brand='ALL',@Query('departmentId') departmentId?:string) {
+    if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
     const actor=accountUser(id);
     const date=shiftDate(shanghaiDate(),-1),startDate=shiftDate(date,-6);
     if(this.hasPersonalDispatchWarnings(actor)){
-      if(teamId&&teamId!==actor.teamId)return {error:'OUTSIDE_SCOPE'};
+      if((teamId&&teamId!==actor.teamId)||brand!=='ALL'||departmentId)return {error:'OUTSIDE_SCOPE'};
       const teams=isDispatchWarningMember(actor)?teamsForActor(actor):[];
       const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,actor.id,true);
       return {date,startDate,rows,teams:[],pendingMembers:pending||teams.length>days.length?1:0,pendingTeams:0};
     }
     const departments=store.departments??[];
     const allowed=dispatchWarningScope(actor,store.teams,departments);
-    if(teamId&&actor.role==='MANAGER'&&actor.teamId===teamId&&!allowed.some(team=>team.id===teamId)){
-      const ownTeam=store.teams.find(team=>team.id===teamId);
-      if(ownTeam)allowed.push(ownTeam);
+    const ownTeam=teamId&&actor.role==='MANAGER'&&actor.teamId===teamId&&!allowed.some(team=>team.id===teamId)
+      ?store.teams.find(team=>team.id===teamId):undefined;
+    const accessible=ownTeam?[...allowed,ownTeam]:allowed;
+    const departmentById=new Map(departments.map(department=>[department.id,department]));
+    const options=accessible.map(team=>{
+      const teamBrand=team.brand??'ZHENYAN';
+      const department=team!==ownTeam&&team.departmentId?departmentById.get(team.departmentId):undefined;
+      return {id:team.id,name:team.name,brand:teamBrand,departmentId:department?.brand===teamBrand?department.id:null};
+    });
+    const brandOptions=options.filter(team=>brand==='ALL'||team.brand===brand);
+    if((brand!=='ALL'&&!brandOptions.length)||(departmentId&&!brandOptions.some(team=>team.departmentId===departmentId))){
+      return {error:'OUTSIDE_SCOPE'};
     }
-    if(teamId&&!allowed.some(team=>team.id===teamId))return {error:'OUTSIDE_SCOPE'};
-    const teams=teamId?allowed.filter(team=>team.id===teamId):allowed;
+    const selectedIds=new Set(brandOptions.filter(team=>(!departmentId||team.departmentId===departmentId)
+      &&(!teamId||team.id===teamId)).map(team=>team.id));
+    if(teamId&&!selectedIds.size)return {error:'OUTSIDE_SCOPE'};
+    const teams=accessible.filter(team=>selectedIds.has(team.id));
     const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,undefined,true);
-    return {date,startDate,rows,teams:allowed.map(team=>({id:team.id,name:team.name,brand:team.brand??'ZHENYAN'})),
+    const departmentIds=new Set(options.map(team=>team.departmentId));
+    return {date,startDate,rows,teams:options,
+      departments:departments.filter(department=>departmentIds.has(department.id)).map(({id,name,brand})=>({id,name,brand})),
       pendingMembers:pending,pendingTeams:teams.length-days.length};
   }
 

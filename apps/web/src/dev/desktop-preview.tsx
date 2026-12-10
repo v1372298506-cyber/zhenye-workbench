@@ -161,7 +161,8 @@ export function installDesktopPreview(){
     else if(path==='/metrics/dispatch-warnings'){
       const personal=role==='OPERATOR'&&!user.departmentLead;
       const accessible=allowedTeams;
-      const selected=accessible.filter(team=>!q.has('teamId')||team.id===q.get('teamId'));
+      const selected=accessible.filter(team=>(!q.has('brand')||team.brand===q.get('brand'))
+        &&(!q.has('departmentId')||team.departmentId===q.get('departmentId'))&&(!q.has('teamId')||team.id===q.get('teamId')));
       const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
         .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
           kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
@@ -169,6 +170,7 @@ export function installDesktopPreview(){
           tenure:newcomerInfo(index===0?dayjs(currentDate).subtract(11,'day').format('YYYY-MM-DD'):member.joinedAt,currentDate),
           ...(index===0?{monthlyDispatchGoal:{actual:46,target:45}}:{}),...(index===2?{onLeave:true}:{})})));
       payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
+        departments:personal?[]:departments.filter(department=>accessible.some(team=>team.departmentId===department.id)),
         rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
     }
     else if(path==='/notifications')payload={items:[...(['OPERATOR','MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length&&!viewedWarnings.has(previewWarningId)?[{
