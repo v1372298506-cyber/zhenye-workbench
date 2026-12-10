@@ -1,7 +1,7 @@
 import { salesPeriod } from "../sales-period";
 import { isCurrentTeamMember, memberInPeriod, shanghaiDate, shanghaiMonth, shiftDate, shiftMonth, snapshotCacheMs } from "../report-period";
 import { Controller, Get, Headers, Query } from "@nestjs/common";
-import { CrmGatewayClient, directCrmQueries } from "../crm-gateway";
+import { CrmGatewayClient, directCrmQueries, syncWarning } from "../crm-gateway";
 import { withCrmPriority } from "../crm-priority";
 import { personalBenchmark } from "../personal-benchmark";
 import { readSummaryPlan } from "../crm-read-plan";
@@ -68,13 +68,28 @@ export class HomeController {
     const brand=brandForTeam(store.teams,teamId);
     const scopes=members.map(member=>({startDate,endDate,brand,crmEmployeeIds:member.crmEmployeeId?[member.crmEmployeeId]:[],bindingRequired:true}));
     const rateOnly=section==='rate';
-    const summaries=rateOnly?await withCrmPriority('reference',()=>this.crm.facts('member_progress_rate',scopes,4))
-      :includeRate==='false'?await this.crm.facts('member_progress_core',scopes,4):await this.crm.memberProgressSummaries(scopes,4);
+    const readCore=(requested:typeof scopes)=>includeRate==='false'
+      ?this.crm.facts('member_progress_core',requested,4):this.crm.memberProgressSummaries(requested,4);
+    let summaries=rateOnly?await withCrmPriority('reference',()=>this.crm.facts('member_progress_rate',scopes,4)):await readCore(scopes);
+    let confirmedThrough:string|undefined;
+    const today=shanghaiDate();
+    if(!rateOnly&&startDate<today&&endDate>=today){
+      const invalidResponse=syncWarning('OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE');
+      const boundSummaries=summaries.filter((_,index)=>scopes[index].crmEmployeeIds.length>0);
+      if(boundSummaries.length&&boundSummaries.every(summary=>summary.syncStatus==='STALE'&&summary.warning===invalidResponse)){
+        const yesterday=shiftDate(today,-1);
+        const closed=await readCore(scopes.map(scope=>({...scope,endDate:yesterday})));
+        if(closed.some((summary,index)=>scopes[index].crmEmployeeIds.length>0&&summary.syncStatus==='SUCCESS'&&!summary.warning)){
+          summaries=closed;
+          confirmedThrough=yesterday;
+        }
+      }
+    }
     const rows=members.map((member,index)=>{
       const result=summaries[index];
       return {memberId:member.id,values:result.values,syncStatus:result.syncStatus,syncedAt:result.syncedAt,warning:result.warning,bound:!!member.crmEmployeeId};
     });
-    return {teamId:teamId??'',startDate,endDate,rows,...(rateOnly?{section:'rate'}:{})};
+    return {teamId:teamId??'',startDate,endDate,rows,...(confirmedThrough?{confirmedThrough}:{}),...(rateOnly?{section:'rate'}:{})};
   }
 
   @Get('metrics/personal-dashboard') async personalDashboard(@Headers('x-demo-user') id:string|undefined,@Query('date') requestedDate?:string){

@@ -14,7 +14,7 @@ import { newcomerInfo } from '../../newcomer';
 import './personal-goals.css';
 
 const metrics=[{code:'total_customers',name:'录入客户',unit:'人'},{code:'first_dispatch_customers',name:'派单客资',unit:'人'},{code:'gmv',name:'成交金额',unit:'元'}];
-type Result={teamId:string;startDate:string;endDate:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];syncedAt:string;warning?:string;bound:boolean}>};
+type Result={teamId:string;startDate:string;endDate:string;confirmedThrough?:string;rows:Array<{memberId:string;values:Record<string,number>;syncStatus:Summary['syncStatus'];syncedAt:string;warning?:string;bound:boolean}>};
 type HistoricalBenchmark={startDate:string;endDate:string;syncStatus:Summary['syncStatus'];warning:string|null;dispatchCustomerValue:number|null};
 type HistoricalDispatchValue={month:string;startDate:string;endDate:string;syncStatus:Summary['syncStatus'];warning:string|null;dispatchCustomerValue:number|null;cached?:boolean;cachedAt?:string|null;benchmarks?:{team:HistoricalBenchmark;brand:HistoricalBenchmark;brandName:string}};
 type MemberHistoricalDispatchValue=Omit<HistoricalDispatchValue,'month'>&{memberId:string};
@@ -57,17 +57,20 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
   const isMonth=range[0]===`${goalMonth}-01`&&range[1]===dayjs(range[0]).endOf('month').format('YYYY-MM-DD');
   const pace=monthPace(goalMonth);
   const current=result?.teamId===teamId&&result.startDate===range[0]&&result.endDate===range[1]?result:undefined;
+  const actualEndDate=current?.confirmedThrough??range[1];
+  const cutoffNotice=current?.confirmedThrough&&<Alert type="info" showIcon
+    message={`CRM 数据截至 ${dayjs(actualEndDate).format('M月D日')}（北京时间），之后的数据待确认。`}/>;
   useEffect(()=>{
     if(!current)return;
     if(!current.rows.length){setRateLoading(false);return;}
     const controller=new AbortController();setRateLoading(true);setRateError('');
-    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${range[1]}&section=rate`,controller.signal)
+    readHomeMetric<Result>(`/metrics/member-progress?teamId=${encodeURIComponent(teamId)}&startDate=${range[0]}&endDate=${actualEndDate}&section=rate`,controller.signal)
       .then(value=>{if(!controller.signal.aborted)setRateResult(value);})
       .catch(()=>{if(!controller.signal.aborted)setRateError('派单率暂时无法读取，请稍后刷新；其他进度不受影响。');})
       .finally(()=>{if(!controller.signal.aborted)setRateLoading(false);});
     return()=>controller.abort();
-  },[current,teamId,range[0],range[1],rateRefresh]);
-  const rateCurrent=rateResult?.teamId===teamId&&rateResult.startDate===range[0]&&rateResult.endDate===range[1]?rateResult:undefined;
+  },[current,teamId,range[0],actualEndDate,rateRefresh]);
+  const rateCurrent=rateResult?.teamId===teamId&&rateResult.startDate===range[0]&&rateResult.endDate===actualEndDate?rateResult:undefined;
   const pendingRates=rateCurrent?.rows.some(row=>row.bound&&(
     row.syncStatus!=='SUCCESS'||row.warning||row.values.first_dispatch_customers===undefined||row.values.rate_total_customers===undefined));
   const rateNotice=rateError||(pendingRates?'部分派单数据待确认。':'');
@@ -107,6 +110,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       {error&&<Alert type="error" message="数据加载失败，请重新选择日期重试"/>}
       <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
       {!busy&&current&&!row?.reliable&&<Alert type="warning" message="本人 CRM 数据暂不可用，请检查员工绑定或稍后重试"/>}
+      {cutoffNotice}
       {rateFeedback}
       <div className="personal-target-grid">{metrics.slice(1).map((m,i)=>{const item=row?.items[i];const state=item?.state??'UNAVAILABLE';const percent=row?.reliable?item?.percent:undefined;return <article className={`personal-target-card ${m.code==='gmv'?'is-money':m.code==='first_dispatch_customers'?'dispatch-emphasis':''}`} key={m.code}><div className="personal-target-top"><span>{m.name}</span><Tag color={isMonth?paceLabels[state].color:'default'}>{busy?'加载中':isMonth?paceLabels[state].label:'所选时段实际'}</Tag></div><div className={`personal-target-number ${m.code==='first_dispatch_customers'&&values?.[m.code]!=null?'dispatch-value':''}`}>{fmt(values?.[m.code])}<small>{m.unit}</small></div><div className="personal-target-caption">{isMonth?`月目标 ${fmt(item?.target)} ${m.unit}`:'实际完成数量'}<b>{percent===undefined?'':`${percent.toFixed(1)}%`}</b></div>{isMonth&&<><div className="personal-target-track"><span style={{width:`${Math.min(100,percent??0)}%`}}/>{item?.target!==undefined&&<i style={{left:`${pace.percent}%`}}/>}</div><p>{item?.target===undefined?'尚未设置目标，请联系组长':values?.[m.code]===undefined?'等待 CRM 数据同步':values[m.code]>=item.target?'已完成本月目标，继续保持':`距目标还差 ${fmt(Math.max(0,item.target-values[m.code]))} ${m.unit}`}</p></>}</article>;})}</div>
       <div className="personal-conversion-strip"><div className="personal-entry-count"><span>录入客户</span><strong>{fmt(values?.total_customers)}<small>人</small></strong><small>仅统计实际，不设目标</small></div>{rates(values)}</div>{historyValueCard}
@@ -120,6 +124,7 @@ export function MemberProgressPanel({month,teamId,members,goals,onSaved,personal
       <div className="member-range-totals">{metrics.map(m=><div key={m.code} className={m.code==='first_dispatch_customers'?'dispatch-emphasis':undefined}><span>团队合计 · {m.name}</span><b className={m.code==='first_dispatch_customers'&&current?'dispatch-value':undefined}>{fmt(current&&rows.every(r=>r.values?.[m.code]!==undefined)?rows.reduce((sum,r)=>sum+r.values![m.code],0):undefined)} <small>{m.unit}</small></b></div>)}</div>
       <p className="goal-board-note">{range[0]} 至 {range[1]} · 仅汇总当前在职且启用成员的实际业绩，不随搜索筛选变化。录入客户仅展示实际数量。{isMonth&&rows.some(row=>row.goalExcludedForNewHire)?' 本月入职成员的客资与成交已计入，个人目标不纳入团队目标合计。':''}{!complete&&current?' 部分成员未绑定或数据异常，合计尚不完整。':''}</p>
       <CrmDataStatus data={crmDataState ? {...crmDataState,source:'CRM_GATEWAY'} : undefined}/>
+      {cutoffNotice}
       {rates(totalValues)}
       {rateFeedback}
       {historyValueCard}

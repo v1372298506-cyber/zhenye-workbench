@@ -4,7 +4,7 @@ vi.mock('./store',()=>({WorkbenchStore:class{constructor(){return state.store;}}
 vi.mock('./learning-library/create-storage',()=>({createLibraryStorage:()=>({})}));
 import { createTestControllers } from './test-support/controllers';
 import {crmPriority} from './crm-priority';
-import {customerQualityStars,customerQualityTotal} from './crm-gateway';
+import {customerQualityStars,customerQualityTotal,syncWarning} from './crm-gateway';
 import {departmentContext} from './department-access';
 const summary={syncStatus:'SUCCESS' as const,source:'CRM_GATEWAY' as const,syncedAt:'2026-10-27T00:00:00Z',month:'2026-10',values:{total_customers:2,valid_leads:2,dispatch_customers:1,deal_customers:1,gmv:30}};
 beforeEach(()=>{
@@ -496,6 +496,22 @@ it('keeps the rate-only progress query inside the manager team and gives it refe
   });
   const result=await api.memberProgress('manager','outside','2026-10-24','2026-10-26','true','rate');
   expect(result).toMatchObject({section:'rate',teamId:'team',rows:[{memberId:'manager',bound:false,values:{}},{memberId:'operator',values:{first_dispatch_customers:1,rate_total_customers:2}}]});
+});
+
+it('keeps the selected month and marks the last confirmed day when current progress fails validation',async()=>{
+  const unavailable={...summary,syncStatus:'STALE',warning:syncWarning('OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE'),values:{}};
+  const facts=vi.fn().mockResolvedValueOnce([unavailable]).mockResolvedValueOnce([summary]);
+  const api=createTestControllers({facts});
+  const result=await api.memberProgress('operator','team','2026-10-01','2026-10-31','false');
+  expect(result).toMatchObject({startDate:'2026-10-01',endDate:'2026-10-31',confirmedThrough:'2026-10-26',rows:[
+    {memberId:'operator',syncStatus:'SUCCESS',values:summary.values},
+  ]});
+  expect(facts.mock.calls).toEqual(['2026-10-31','2026-10-26'].map(endDate=>[
+    'member_progress_core',[{startDate:'2026-10-01',endDate,brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true}],4,
+  ]));
+  facts.mockClear().mockResolvedValueOnce([unavailable]);
+  expect(await api.memberProgress('operator','team','2026-10-27','2026-10-27','false')).not.toHaveProperty('confirmedThrough');
+  expect(facts).toHaveBeenCalledTimes(1);
 });
 
 describe('daily dispatch target integration',()=>{

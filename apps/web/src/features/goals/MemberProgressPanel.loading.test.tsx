@@ -71,3 +71,22 @@ it('keeps core progress when the separately loaded dispatch rate fails',async()=
   expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual([expect.stringContaining('&section=rate')]);
   expect(container.textContent).toContain('0 %');expect(container.textContent).toContain('30,000');
 });
+
+it('labels the confirmed cutoff and uses it for the separately loaded dispatch metrics',async()=>{
+  const scope={teamId:'team-a',startDate:'2026-10-01',endDate:'2026-10-31'};
+  const row={memberId:'member-a',bound:true,syncStatus:'SUCCESS',syncedAt:'2026-10-27T02:00:00Z'};
+  vi.mocked(api).mockImplementation(async path=>{
+    if(path.includes('includeRate=false'))return {...scope,confirmedThrough:'2026-10-26',rows:[
+      {...row,values:{total_customers:20,valid_leads:16,dispatch_customers:12,gmv:4000}},
+    ]} as any;
+    if(path.includes('section=rate'))return {...scope,endDate:'2026-10-26',rows:[
+      {...row,values:{first_dispatch_customers:10,rate_total_customers:20}},
+    ]} as any;
+    return base as any;
+  });
+  await render('team-a',true);
+  expect(container.textContent).toContain('CRM 数据截至 10月26日（北京时间）');
+  expect(container.textContent).toContain('4,000');
+  expect(container.textContent).toContain('50 %');
+  expect(vi.mocked(api).mock.calls.map(([path])=>path)).toContainEqual(expect.stringContaining('endDate=2026-10-26&section=rate'));
+});
