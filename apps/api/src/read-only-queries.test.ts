@@ -900,6 +900,31 @@ describe('dispatch warning reports and inbox',()=>{
   expect(read).not.toHaveBeenCalled();
   expect(quality).not.toHaveBeenCalled();
  });
+
+ it('filters the whole permitted overtime roster before paginating and keeps pending decisions separate',async()=>{
+  const {api,read}=prepare();
+  const exempt=Array.from({length:11},(_,index)=>operator(`a-${String(index).padStart(2,'0')}`,'team',String(100+index)));
+  state.store.members=[state.store.members.find((member:any)=>member.id==='manager'),...exempt,
+    operator('z-overtime','team','300'),operator('z-pending','team','301'),operator('z-outside','outside','302')];
+  read.mockImplementation(async(_profile:string,scopes:any[])=>scopes.map(scope=>({...summary,
+    values:{first_dispatch_customers:Number(scope.crmEmployeeIds[0])<200?5:4},
+  })));
+  const quality=vi.spyOn(api.crm,'dispatchQuality').mockImplementation(async scopes=>scopes.map(scope=>{
+    const id=scope.crmEmployeeIds?.[0];
+    if(id==='301')return undefined;
+    return {...summary,values:{[customerQualityTotal]:id==='300'?4:5,
+      ...Object.fromEntries(customerQualityStars.map((field,index)=>[field,index===2?2:0])),
+    }};
+  }));
+  const query=(status:string,page='1')=>api.dispatchWarnings('manager','team','ZHENYAN','dept-a','overtime',page,status);
+  const needs=await query('BELOW_THRESHOLD');
+  expect(needs).toMatchObject({page:1,total:1,pendingCount:1,rows:[{memberId:'z-overtime',status:'BELOW_THRESHOLD'}]});
+  expect(quality.mock.calls[0][0].map(scope=>scope.crmEmployeeIds?.[0])).toEqual(['300','301']);
+  expect(read.mock.calls[0][1]).toHaveLength(13);
+  expect(await query('EXEMPT','2')).toMatchObject({page:2,total:11,pendingCount:1,rows:[{memberId:'a-10',status:'EXEMPT',highStarCustomers:2}]});
+  expect(await query('PENDING')).toMatchObject({total:1,rows:[{memberId:'z-pending',status:'PENDING'}]});
+  expect(await query('ON_LEAVE')).toEqual({error:'INVALID_SCOPE'});
+ });
 });
 
 describe('weekly dispatch queries',()=>{

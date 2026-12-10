@@ -166,10 +166,10 @@ export function installDesktopPreview(){
       const catalog={teams:personal?[]:accessible,
         departments:personal?[]:departments.filter(department=>accessible.some(team=>team.departmentId===department.id))};
       if(q.get('section')==='overtime'){
-        const page=Math.max(1,Number(q.get('page'))||1),pageSize=10;
+        const requestedPage=Math.max(1,Number(q.get('page'))||1),pageSize=10;
         const selectedMembers=allowedMembers.filter(member=>member.role==='OPERATOR'&&member.active&&selected.some(team=>team.id===member.teamId));
         const startDate=dayjs(yesterday).subtract(1,'day').format('YYYY-MM-DD');
-        const rows=selectedMembers.slice((page-1)*pageSize,page*pageSize).map((member,index)=>{
+        const rows=selectedMembers.map((member,index)=>{
           const dayNumber=newcomerInfo(member.joinedAt,currentDate)?.dayNumber??null;
           const target=dayNumber===null||dayNumber<15?null:dayNumber>=22?5:4;
           const firstDispatchCustomers=target!==null&&scenario!=='crm-error'?3+index%4:null;
@@ -180,7 +180,11 @@ export function installDesktopPreview(){
             status:dayNumber!==null&&dayNumber<15?'NOT_REQUIRED':firstDispatchCustomers===null?'PENDING':
               firstDispatchCustomers>=target!||(highStarCustomers??0)>=3?'EXEMPT':'BELOW_THRESHOLD'};
         });
-        payload={...catalog,section:'overtime',date:currentDate,page,pageSize,total:selectedMembers.length,rows};
+        const status=q.get('status');
+        const matching=status?rows.filter(row=>row.status===status):rows;
+        const page=Math.min(requestedPage,Math.max(1,Math.ceil(matching.length/pageSize)));
+        payload={...catalog,section:'overtime',date:currentDate,page,pageSize,total:matching.length,
+          rows:matching.slice((page-1)*pageSize,page*pageSize),pendingCount:rows.filter(row=>row.status==='PENDING').length};
       } else {
         const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
           .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,

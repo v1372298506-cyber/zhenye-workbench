@@ -5,7 +5,7 @@ import {useNavigate,useSearchParams} from 'react-router-dom';
 import {api} from '../../api';
 import type {NewcomerInfo} from '../../newcomer';
 import type {Department,Team} from '../../types';
-import {DispatchOvertimeTable,type OvertimeReport} from './DispatchOvertimeTable';
+import {DispatchOvertimeTable,overtimeStatusOptions,type OvertimeReport,type OvertimeStatusFilter} from './DispatchOvertimeTable';
 
 type Kind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 type Brand=Team['brand'];
@@ -24,11 +24,11 @@ const labels:Record<Kind,string>={
 };
 const kinds=Object.keys(labels) as Kind[];
 
-const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmentId?:string,overtime=false,page=1)=>{
+const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmentId?:string,overtime=false,page=1,status?:OvertimeStatusFilter)=>{
   const [refresh,setRefresh]=useState(0);
   const [loaded,setLoaded]=useState<{key:string;data?:WarningReport;failed?:boolean}>();
   const [catalog,setCatalog]=useState<{scopeKey:string;teams:WarningReport['teams'];departments:NonNullable<WarningReport['departments']>}>();
-  const key=JSON.stringify([scopeKey,brand,departmentId,teamId,overtime,page,refresh]);
+  const key=JSON.stringify([scopeKey,brand,departmentId,teamId,overtime,page,status,refresh]);
   useEffect(()=>{
     const controller=new AbortController();
     const query=new URLSearchParams();
@@ -37,6 +37,7 @@ const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmen
     if(teamId)query.set('teamId',teamId);
     if(overtime)query.set('section','overtime');
     if(overtime&&page>1)query.set('page',String(page));
+    if(overtime&&status)query.set('status',status);
     const search=query.toString();
     void api<WarningReport>(`/metrics/dispatch-warnings${search?`?${search}`:''}`,{signal:controller.signal})
       .then(data=>{
@@ -46,7 +47,7 @@ const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmen
       })
       .catch(()=>{if(!controller.signal.aborted)setLoaded({key,failed:true});});
     return()=>controller.abort();
-  },[key,scopeKey,brand,departmentId,teamId,overtime,page]);
+  },[key,scopeKey,brand,departmentId,teamId,overtime,page,status]);
   useEffect(()=>{
     const onVisibilityChange=()=>{
       if(document.visibilityState==='visible')setRefresh(value=>value+1);
@@ -94,11 +95,13 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
   const requestedBrand=params.get('brand');
   const brand=!personal&&(requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI')?requestedBrand:undefined;
   const overtime=params.get('section')==='overtime';
+  const requestedStatus=overtimeStatusOptions.find(option=>option.value===params.get('status'))?.value;
+  const status=overtime&&requestedStatus!=='ALL'?requestedStatus:undefined;
   const requestedPage=Number(params.get('page')??'1');
   const page=overtime&&Number.isSafeInteger(requestedPage)&&requestedPage>0&&requestedPage<=10_000?requestedPage:1;
   const selected=params.get('kind');
   const kind=kinds.find(value=>value===selected);
-  const {data,catalog,failed,loading,reload}=useDispatchWarnings(scopeKey,teamId,brand,departmentId,overtime,page);
+  const {data,catalog,failed,loading,reload}=useDispatchWarnings(scopeKey,teamId,brand,departmentId,overtime,page,status);
   const warnings=data?.section==='overtime'?undefined:data;
   const overtimeReport=data?.section==='overtime'?data:undefined;
   const scopeTeams=catalog?.teams??[];
@@ -106,7 +109,7 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
   const departments=(catalog?.departments??[]).filter(department=>!brand||department.brand===brand);
   const teams=scopeTeams.filter(team=>(!brand||team.brand===brand)&&(!departmentId||team.departmentId===departmentId));
   const rows=(warnings?.rows??[]).filter(row=>!kind||row.kinds.includes(kind));
-  const update=(name:'kind'|'brand'|'departmentId'|'teamId'|'section'|'page',value:string)=>{
+  const update=(name:'kind'|'brand'|'departmentId'|'teamId'|'section'|'page'|'status',value:string)=>{
     const next=new URLSearchParams(params);
     if(value==='ALL')next.delete(name);else next.set(name,value);
     if(name==='brand')next.delete('departmentId');
@@ -131,6 +134,8 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
         {!overtime&&<Select aria-label="预警类别" value={kind??'ALL'} style={{minWidth:185}}
           onChange={value=>update('kind',value)}
           options={[{value:'ALL',label:'全部预警'},...kinds.map(value=>({value,label:labels[value]}))]}/>}
+        {overtime&&<Select aria-label="加班判定" value={status??'ALL'} style={{minWidth:150}}
+          onChange={value=>update('status',value)} options={[...overtimeStatusOptions]}/>}
         {!personal&&brands.length>1&&<Select aria-label="筛选品牌" value={brand??'ALL'} style={{minWidth:135}}
           onChange={value=>update('brand',value)}
           options={[{value:'ALL',label:'权限内全部品牌'},...brands.map(value=>({value,label:brandLabels[value]}))]}/>}
@@ -152,7 +157,9 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
       {warnings&&pending&&<Alert type="warning" showIcon style={{marginBottom:12}}
         message={personal?'你的派单数据待确认':[`${warnings.pendingTeams} 个小组待核对`,`${warnings.pendingMembers} 位成员数据待确认`]
           .filter((_,index)=>index===0?warnings.pendingTeams>0:warnings.pendingMembers>0).join('，')}/>}
-      {overtime?<DispatchOvertimeTable report={overtimeReport} page={page} failed={failed} loading={loading}
+      {overtimeReport&&status&&status!=='PENDING'&&Boolean(overtimeReport.pendingCount)&&<Alert type="warning" showIcon style={{marginBottom:12}}
+        message={`当前范围还有 ${overtimeReport.pendingCount} 位成员的加班判定待确认。`}/>}
+      {overtime?<DispatchOvertimeTable report={overtimeReport} page={page} failed={failed} loading={loading} filter={status}
         onPageChange={value=>update('page',String(value))}/>:<Table key={JSON.stringify([scopeKey,kind,brand,departmentId,teamId])} rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:760}}
         pagination={{pageSize:10,hideOnSinglePage:true,showSizeChanger:false}}
         locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}

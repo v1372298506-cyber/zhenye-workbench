@@ -6,7 +6,7 @@ export type OvertimeRow={
   firstDispatchCustomers:number|null;highStarCustomers:number|null;
   status:'EXEMPT'|'BELOW_THRESHOLD'|'PENDING'|'ON_LEAVE'|'NOT_REQUIRED';
 };
-export type OvertimeReport={section:'overtime';date:string;page:number;pageSize:number;total:number;rows:OvertimeRow[]};
+export type OvertimeReport={section:'overtime';date:string;page:number;pageSize:number;total:number;rows:OvertimeRow[];pendingCount?:number};
 const assessments={
   EXEMPT:{label:'免加班',color:'green'},
   BELOW_THRESHOLD:{label:'需加班',color:'volcano'},
@@ -14,9 +14,16 @@ const assessments={
   ON_LEAVE:{label:'今日排休',color:'default'},
   NOT_REQUIRED:{label:'适应期 · 不考核',color:'default'},
 };
+export const overtimeStatusOptions=[
+  {value:'ALL',label:'全部加班判定'},
+  {value:'BELOW_THRESHOLD',label:assessments.BELOW_THRESHOLD.label},
+  {value:'EXEMPT',label:assessments.EXEMPT.label},
+  {value:'PENDING',label:assessments.PENDING.label},
+] as const;
+export type OvertimeStatusFilter=Exclude<typeof overtimeStatusOptions[number]['value'],'ALL'>;
 
-export function DispatchOvertimeTable({report,loading,page,onPageChange,failed}:{
-  report?:OvertimeReport;loading:boolean;page:number;onPageChange:(page:number)=>void;failed?:boolean;
+export function DispatchOvertimeTable({report,loading,page,onPageChange,failed,filter}:{
+  report?:OvertimeReport;loading:boolean;page:number;onPageChange:(page:number)=>void;failed?:boolean;filter?:OvertimeStatusFilter;
 }){
   return <>
     <Typography.Paragraph type="secondary">
@@ -24,10 +31,10 @@ export function DispatchOvertimeTable({report,loading,page,onPageChange,failed}:
       工作日按排休记录确定。从前两个工作日中较早的那天统计至昨日，期间排休产生的首次派单也计入。
     </Typography.Paragraph>
     <Table rowKey="memberId" size="small" loading={loading} dataSource={report?.rows??[]} scroll={{x:850}}
-      pagination={{current:page,pageSize:report?.pageSize??10,total:report?.total??0,onChange:onPageChange,
+      pagination={{current:report?.page??page,pageSize:report?.pageSize??10,total:report?.total??0,onChange:onPageChange,
         hideOnSinglePage:true,showSizeChanger:false}}
       locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={loading?'正在读取加班判定':failed?'暂时无法读取加班判定':'当前范围暂无成员'}/>}}
+        description={loading?'正在读取加班判定':failed?'暂时无法读取加班判定':filter?'当前范围没有符合所选判定的成员':'当前范围暂无成员'}/>}}
       columns={[
         {title:'成员 / 小组',render:(_,row)=><><b>{row.name}</b><br/><Typography.Text type="secondary">{row.teamName}</Typography.Text></>},
         {title:'入职天数',render:(_,row)=>row.dayNumber===null?'待确认':`${row.dayNumber} 天`},

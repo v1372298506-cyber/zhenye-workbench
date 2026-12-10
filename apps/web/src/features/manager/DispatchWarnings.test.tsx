@@ -64,6 +64,11 @@ it('keeps the warning type while brand and department changes clear subordinate 
     await act(async()=>Array.from(element.querySelectorAll('button')).find(button=>button.textContent==='今日加班判定')!.click());
     expect(api).toHaveBeenLastCalledWith('/metrics/dispatch-warnings?brand=YEMEI&departmentId=dept-c&section=overtime',expect.anything());
     expect(element.querySelector('select[aria-label="预警类别"]')).toBeNull();
+    expect(choices('加班判定')).toEqual(['ALL','BELOW_THRESHOLD','EXEMPT','PENDING']);
+    await change('加班判定','BELOW_THRESHOLD');
+    expect(api).toHaveBeenLastCalledWith('/metrics/dispatch-warnings?brand=YEMEI&departmentId=dept-c&section=overtime&status=BELOW_THRESHOLD',expect.anything());
+    await change('加班判定','EXEMPT');
+    expect(api).toHaveBeenLastCalledWith('/metrics/dispatch-warnings?brand=YEMEI&departmentId=dept-c&section=overtime&status=EXEMPT',expect.anything());
   }finally{
     await act(async()=>root.unmount());
     element.remove();
