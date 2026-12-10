@@ -5,6 +5,7 @@ import {useNavigate,useSearchParams} from 'react-router-dom';
 import {api} from '../../api';
 import type {NewcomerInfo} from '../../newcomer';
 import type {Department,Team} from '../../types';
+import {DispatchOvertimeTable,type OvertimeReport} from './DispatchOvertimeTable';
 
 type Kind='YESTERDAY'|'MISSED_2'|'MISSED_3'|'LOW_7';
 type Brand=Team['brand'];
@@ -12,26 +13,30 @@ type WarningRow={memberId:string;name:string;teamId:string;teamName:string;brand
   kinds:Kind[];missedDays:number|null;yesterday:number|null;target:number;sevenDayCount:number|null;onLeave?:boolean;
   tenure?:NewcomerInfo|null;
   monthlyDispatchGoal?:{actual:number;target:number}};
-type WarningReport={date:string;startDate:string;rows:WarningRow[];pendingMembers:number;pendingTeams:number;
+type WarningScope={
   teams:Array<Pick<Team,'id'|'name'|'brand'|'departmentId'>>;
   departments?:Array<Pick<Department,'id'|'name'|'brand'>>};
+type WarningReport=WarningScope&({section?:'warnings';date:string;startDate:string;rows:WarningRow[];pendingMembers:number;pendingTeams:number}
+  |OvertimeReport);
 const brandLabels:Record<Brand,string>={ZHENYAN:'帧颜',YEMEI:'野美'};
 const labels:Record<Kind,string>={
   YESTERDAY:'昨日未完成',MISSED_2:'连续 2 天未完成',MISSED_3:'连续 3 天及以上',LOW_7:'近 7 天首次派单 ≤ 7 人',
 };
 const kinds=Object.keys(labels) as Kind[];
 
-const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmentId?:string)=>{
+const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmentId?:string,overtime=false,page=1)=>{
   const [refresh,setRefresh]=useState(0);
   const [loaded,setLoaded]=useState<{key:string;data?:WarningReport;failed?:boolean}>();
   const [catalog,setCatalog]=useState<{scopeKey:string;teams:WarningReport['teams'];departments:NonNullable<WarningReport['departments']>}>();
-  const key=JSON.stringify([scopeKey,brand,departmentId,teamId,refresh]);
+  const key=JSON.stringify([scopeKey,brand,departmentId,teamId,overtime,page,refresh]);
   useEffect(()=>{
     const controller=new AbortController();
     const query=new URLSearchParams();
     if(brand)query.set('brand',brand);
     if(departmentId)query.set('departmentId',departmentId);
     if(teamId)query.set('teamId',teamId);
+    if(overtime)query.set('section','overtime');
+    if(overtime&&page>1)query.set('page',String(page));
     const search=query.toString();
     void api<WarningReport>(`/metrics/dispatch-warnings${search?`?${search}`:''}`,{signal:controller.signal})
       .then(data=>{
@@ -41,7 +46,7 @@ const useDispatchWarnings=(scopeKey:string,teamId?:string,brand?:Brand,departmen
       })
       .catch(()=>{if(!controller.signal.aborted)setLoaded({key,failed:true});});
     return()=>controller.abort();
-  },[key,scopeKey,brand,departmentId,teamId]);
+  },[key,scopeKey,brand,departmentId,teamId,overtime,page]);
   useEffect(()=>{
     const onVisibilityChange=()=>{
       if(document.visibilityState==='visible')setRefresh(value=>value+1);
@@ -64,11 +69,11 @@ export function DispatchWarningsEntry({scopeKey,teamId,compact=false,department=
     if(scopedTeam)query.set('teamId',scopedTeam);
     nav(`/dispatch-warnings?${query}`);
   };
-  const count=(kind:Kind)=>data?data.rows.filter(row=>row.kinds.includes(kind)).length:null;
+  const count=(kind:Kind)=>data&&data.section!=='overtime'?data.rows.filter(row=>row.kinds.includes(kind)).length:null;
   const display=(kind:Kind)=>{
     const total=count(kind);
     if(total===null)return failed?' · 暂不可用':loading?' · 读取中':' · 待确认';
-    const pending=Boolean(data?.pendingTeams||data?.pendingMembers);
+    const pending=Boolean(data&&data.section!=='overtime'&&(data.pendingTeams||data.pendingMembers));
     if(!total&&pending)return ' · 待确认';
     if(personal)return total?' · 已触发':'';
     return pending?` · 已确认 ${total} 人`:` · ${total} 人`;
@@ -88,23 +93,29 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
   const departmentId=personal?undefined:params.get('departmentId')??undefined;
   const requestedBrand=params.get('brand');
   const brand=!personal&&(requestedBrand==='ZHENYAN'||requestedBrand==='YEMEI')?requestedBrand:undefined;
+  const overtime=params.get('section')==='overtime';
+  const requestedPage=Number(params.get('page')??'1');
+  const page=overtime&&Number.isSafeInteger(requestedPage)&&requestedPage>0&&requestedPage<=10_000?requestedPage:1;
   const selected=params.get('kind');
   const kind=kinds.find(value=>value===selected);
-  const {data,catalog,failed,loading,reload}=useDispatchWarnings(scopeKey,teamId,brand,departmentId);
+  const {data,catalog,failed,loading,reload}=useDispatchWarnings(scopeKey,teamId,brand,departmentId,overtime,page);
+  const warnings=data?.section==='overtime'?undefined:data;
+  const overtimeReport=data?.section==='overtime'?data:undefined;
   const scopeTeams=catalog?.teams??[];
   const brands=(Object.keys(brandLabels) as Brand[]).filter(value=>scopeTeams.some(team=>team.brand===value));
   const departments=(catalog?.departments??[]).filter(department=>!brand||department.brand===brand);
   const teams=scopeTeams.filter(team=>(!brand||team.brand===brand)&&(!departmentId||team.departmentId===departmentId));
-  const rows=(data?.rows??[]).filter(row=>!kind||row.kinds.includes(kind));
-  const update=(name:'kind'|'brand'|'departmentId'|'teamId',value:string)=>{
+  const rows=(warnings?.rows??[]).filter(row=>!kind||row.kinds.includes(kind));
+  const update=(name:'kind'|'brand'|'departmentId'|'teamId'|'section'|'page',value:string)=>{
     const next=new URLSearchParams(params);
     if(value==='ALL')next.delete(name);else next.set(name,value);
     if(name==='brand')next.delete('departmentId');
     if(name==='brand'||name==='departmentId')next.delete('teamId');
+    if(name!=='page')next.delete('page');
     setParams(next);
   };
   const title=kind?labels[kind]:'全部派单预警';
-  const pending=Boolean(data?.pendingTeams||data?.pendingMembers);
+  const pending=Boolean(warnings?.pendingTeams||warnings?.pendingMembers);
   const emptyText=loading?'正在读取预警':personal||failed||pending?'暂无已确认的预警':`暂无${title}成员`;
   return <div className="page">
     <Flex align="center" justify="space-between" gap={12} wrap>
@@ -112,10 +123,14 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
       <RefreshDataButton onClick={reload} loading={loading}>{personal?'刷新预警':'刷新名单'}</RefreshDataButton>
     </Flex>
     <Card className="panel">
+      <Space wrap style={{marginBottom:16}}>
+        <Button type={overtime?'default':'primary'} aria-pressed={!overtime} onClick={()=>update('section','ALL')}>预警名单</Button>
+        <Button type={overtime?'primary':'default'} aria-pressed={overtime} onClick={()=>update('section','overtime')}>今日加班判定</Button>
+      </Space>
       <Flex wrap align="center" gap={12} style={{marginBottom:16}}>
-        <Select aria-label="预警类别" value={kind??'ALL'} style={{minWidth:185}}
+        {!overtime&&<Select aria-label="预警类别" value={kind??'ALL'} style={{minWidth:185}}
           onChange={value=>update('kind',value)}
-          options={[{value:'ALL',label:'全部预警'},...kinds.map(value=>({value,label:labels[value]}))]}/>
+          options={[{value:'ALL',label:'全部预警'},...kinds.map(value=>({value,label:labels[value]}))]}/>}
         {!personal&&brands.length>1&&<Select aria-label="筛选品牌" value={brand??'ALL'} style={{minWidth:135}}
           onChange={value=>update('brand',value)}
           options={[{value:'ALL',label:'权限内全部品牌'},...brands.map(value=>({value,label:brandLabels[value]}))]}/>}
@@ -129,14 +144,16 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
           options={[{value:'ALL',label:brand||departmentId?'当前范围全部小组':'权限内全部小组'},...teams.map(team=>({
             value:team.id,label:brand?team.name:`${team.name} · ${brandLabels[team.brand]}`,
           }))]}/>}
-        {data&&<Typography.Text type="secondary">检查日 {data.date} · 近 7 天 {data.startDate} 至 {data.date}</Typography.Text>}
+        {warnings&&<Typography.Text type="secondary">检查日 {warnings.date} · 近 7 天 {warnings.startDate} 至 {warnings.date}</Typography.Text>}
+        {overtimeReport&&<Typography.Text type="secondary">判定日 {overtimeReport.date}</Typography.Text>}
       </Flex>
       {failed&&<Alert type="warning" showIcon message={personal?'暂时无法读取你的派单预警。':'名单暂时无法读取，或所选范围已超出当前权限。'}
         action={!personal&&(brand||departmentId||teamId)?<Button size="small" onClick={()=>update('brand','ALL')}>清除范围筛选</Button>:undefined}/>}
-      {data&&(data.pendingTeams>0||data.pendingMembers>0)&&<Alert type="warning" showIcon style={{marginBottom:12}}
-        message={personal?'你的派单数据待确认':[`${data.pendingTeams} 个小组待核对`,`${data.pendingMembers} 位成员数据待确认`]
-          .filter((_,index)=>index===0?data.pendingTeams>0:data.pendingMembers>0).join('，')}/>}
-      <Table key={JSON.stringify([scopeKey,kind,brand,departmentId,teamId])} rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:760}}
+      {warnings&&pending&&<Alert type="warning" showIcon style={{marginBottom:12}}
+        message={personal?'你的派单数据待确认':[`${warnings.pendingTeams} 个小组待核对`,`${warnings.pendingMembers} 位成员数据待确认`]
+          .filter((_,index)=>index===0?warnings.pendingTeams>0:warnings.pendingMembers>0).join('，')}/>}
+      {overtime?<DispatchOvertimeTable report={overtimeReport} page={page} failed={failed} loading={loading}
+        onPageChange={value=>update('page',String(value))}/>:<Table key={JSON.stringify([scopeKey,kind,brand,departmentId,teamId])} rowKey="memberId" size="small" loading={loading} dataSource={rows} scroll={{x:760}}
         pagination={{pageSize:10,hideOnSinglePage:true,showSizeChanger:false}}
         locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={emptyText}/>}}
@@ -158,7 +175,7 @@ export function DispatchWarningsPage({scopeKey,personal=false}:{scopeKey:string;
               月度派单目标已完成 · {row.monthlyDispatchGoal.actual} / {row.monthlyDispatchGoal.target}
             </Tag>}
           </Space>},
-        ]}/>
+        ]}/>}
     </Card>
   </div>;
 }

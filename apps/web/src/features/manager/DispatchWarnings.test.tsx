@@ -15,7 +15,8 @@ vi.mock('antd',()=>{
   })=><select aria-label={label} value={value} onChange={event=>onChange(event.currentTarget.value)}>
     {options.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
   </select>;
-  return {Alert:Box,Button:Box,Card:Box,Empty:Box,Flex:Box,Select,Space:Box,Table:()=>null,Tag:Box,Typography:{Title:Box,Text:Box}};
+  const Button=({children,onClick}:{children:ReactNode;onClick:()=>void})=><button onClick={onClick}>{children}</button>;
+  return {Alert:Box,Button,Card:Box,Empty:Box,Flex:Box,Select,Space:Box,Table:()=>null,Tag:Box,Typography:{Title:Box,Text:Box,Paragraph:Box}};
 });
 
 it('keeps the warning type while brand and department changes clear subordinate filters',async()=>{
@@ -60,6 +61,9 @@ it('keeps the warning type while brand and department changes clear subordinate 
     expect(api).toHaveBeenLastCalledWith('/metrics/dispatch-warnings?brand=YEMEI&departmentId=dept-c',expect.anything());
     expect(choices('筛选小组')).toEqual(['ALL','team-c']);
     expect(select('预警类别').value).toBe('LOW_7');
+    await act(async()=>Array.from(element.querySelectorAll('button')).find(button=>button.textContent==='今日加班判定')!.click());
+    expect(api).toHaveBeenLastCalledWith('/metrics/dispatch-warnings?brand=YEMEI&departmentId=dept-c&section=overtime',expect.anything());
+    expect(element.querySelector('select[aria-label="预警类别"]')).toBeNull();
   }finally{
     await act(async()=>root.unmount());
     element.remove();

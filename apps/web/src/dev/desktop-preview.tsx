@@ -163,15 +163,34 @@ export function installDesktopPreview(){
       const accessible=allowedTeams;
       const selected=accessible.filter(team=>(!q.has('brand')||team.brand===q.get('brand'))
         &&(!q.has('departmentId')||team.departmentId===q.get('departmentId'))&&(!q.has('teamId')||team.id===q.get('teamId')));
-      const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
-        .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
-          kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
-          yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index,
-          tenure:newcomerInfo(index===0?dayjs(currentDate).subtract(11,'day').format('YYYY-MM-DD'):member.joinedAt,currentDate),
-          ...(index===0?{monthlyDispatchGoal:{actual:46,target:45}}:{}),...(index===2?{onLeave:true}:{})})));
-      payload={date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),teams:personal?[]:accessible,
-        departments:personal?[]:departments.filter(department=>accessible.some(team=>team.departmentId===department.id)),
-        rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
+      const catalog={teams:personal?[]:accessible,
+        departments:personal?[]:departments.filter(department=>accessible.some(team=>team.departmentId===department.id))};
+      if(q.get('section')==='overtime'){
+        const page=Math.max(1,Number(q.get('page'))||1),pageSize=10;
+        const selectedMembers=allowedMembers.filter(member=>member.role==='OPERATOR'&&member.active&&selected.some(team=>team.id===member.teamId));
+        const startDate=dayjs(yesterday).subtract(1,'day').format('YYYY-MM-DD');
+        const rows=selectedMembers.slice((page-1)*pageSize,page*pageSize).map((member,index)=>{
+          const dayNumber=newcomerInfo(member.joinedAt,currentDate)?.dayNumber??null;
+          const target=dayNumber===null||dayNumber<15?null:dayNumber>=22?5:4;
+          const firstDispatchCustomers=target!==null&&scenario!=='crm-error'?3+index%4:null;
+          const highStarCustomers=firstDispatchCustomers===null?null:index%4;
+          return {memberId:member.id,name:member.name,teamName:selected.find(team=>team.id===member.teamId)?.name,
+            dayNumber,target,firstDispatchCustomers,highStarCustomers,
+            period:target===null?null:{startDate,endDate:yesterday,workdays:[startDate,yesterday]},
+            status:dayNumber!==null&&dayNumber<15?'NOT_REQUIRED':firstDispatchCustomers===null?'PENDING':
+              firstDispatchCustomers>=target!||(highStarCustomers??0)>=3?'EXEMPT':'BELOW_THRESHOLD'};
+        });
+        payload={...catalog,section:'overtime',date:currentDate,page,pageSize,total:selectedMembers.length,rows};
+      } else {
+        const warnings=selected.flatMap(team=>allowedMembers.filter(member=>member.teamId===team.id&&member.role==='OPERATOR'&&member.active)
+          .slice(0,3).map((member,index)=>({memberId:member.id,name:member.name,teamId:team.id,teamName:team.name,brand:team.brand,
+            kinds:index===0?['YESTERDAY','MISSED_2','LOW_7']:index===1?['YESTERDAY','MISSED_3']:['LOW_7'],
+            yesterday:index===1?0:2,target:3,missedDays:index<2?index+2:0,sevenDayCount:index===1?10:7-index,
+            tenure:newcomerInfo(index===0?dayjs(currentDate).subtract(11,'day').format('YYYY-MM-DD'):member.joinedAt,currentDate),
+            ...(index===0?{monthlyDispatchGoal:{actual:46,target:45}}:{}),...(index===2?{onLeave:true}:{})})));
+        payload={...catalog,date:yesterday,startDate:dayjs(yesterday).subtract(6,'day').format('YYYY-MM-DD'),
+          rows:scenario==='crm-error'?[]:warnings,pendingMembers:scenario==='crm-error'?(personal?1:2):0,pendingTeams:0};
+      }
     }
     else if(path==='/notifications')payload={items:[...(['OPERATOR','MANAGER','ZHENYAN_ADMIN','YEMEI_ADMIN'].includes(role)&&allowedTeams.length&&!viewedWarnings.has(previewWarningId)?[{
       id:previewWarningId,kind:'DISPATCH_WARNING',createdAt:now,pending:true,title:'近 7 天首次派单不超过 7 人',

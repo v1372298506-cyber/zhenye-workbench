@@ -7,6 +7,7 @@ import { WorkbenchStore, type StoredMember, type StoredTeam } from "../store";
 import { departmentAdminScope, leadsDepartment } from "../department-access";
 import { yesterdayLeadCompletion } from "../yesterday-lead-completion";
 import { confirmedFirstDispatch, confirmedWarningHistory, dispatchWarningLabels, dispatchWarningsFor, dispatchWarningScope, dispatchWarningWithSchedule, isDispatchWarningMember, monthlyDispatchTargets, type DispatchWarningDay, type DispatchWarningKind, type DispatchWarningRow } from "../dispatch-warnings";
+import { readDispatchOvertime } from "../dispatch-overtime";
 import { newcomerStatus, onboardingDispatchTarget, dailyDispatchGoal } from "../onboarding-lead-target";
 import { brandForTeam } from "../crm-brand-scope";
 import { isGlobalAdmin } from "../access-scope";
@@ -288,13 +289,22 @@ export class DispatchWarningsController {
   }
 
   @Get('metrics/dispatch-warnings') async dispatchWarnings(@Headers('x-demo-user') id?:string,@Query('teamId') teamId?:string,
-    @Query('brand') brand='ALL',@Query('departmentId') departmentId?:string) {
+    @Query('brand') brand='ALL',@Query('departmentId') departmentId?:string,
+    @Query('section') section='warnings',@Query('page') requestedPage='1') {
     if(!['ALL','ZHENYAN','YEMEI'].includes(brand))return {error:'INVALID_BRAND'};
+    if(section!=='warnings'&&section!=='overtime')return {error:'INVALID_SECTION'};
+    const page=Number(requestedPage);
+    if(!Number.isSafeInteger(page)||page<1||page>10_000)return {error:'INVALID_SCOPE'};
     const actor=accountUser(id);
-    const date=shiftDate(shanghaiDate(),-1),startDate=shiftDate(date,-6);
+    const today=shanghaiDate(),date=shiftDate(today,-1),startDate=shiftDate(date,-6);
+    const overtime=(teams:StoredTeam[],memberId?:string)=>readDispatchOvertime(teams,store.members,today,page,memberId,
+      (memberIds,endDate)=>store.memberVacations({memberIds,endDate}),
+      scopes=>withCrmPriority('reference',()=>this.crm.facts('dispatch_goal',scopes)),
+      scopes=>withCrmPriority('reference',()=>this.crm.dispatchQuality(scopes)));
     if(this.hasPersonalDispatchWarnings(actor)){
       if((teamId&&teamId!==actor.teamId)||brand!=='ALL'||departmentId)return {error:'OUTSIDE_SCOPE'};
       const teams=isDispatchWarningMember(actor)?teamsForActor(actor):[];
+      if(section==='overtime')return {...await overtime(teams,actor.id),teams:[],departments:[]};
       const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,actor.id,true);
       return {date,startDate,rows,teams:[],pendingMembers:pending||teams.length>days.length?1:0,pendingTeams:0};
     }
@@ -317,11 +327,12 @@ export class DispatchWarningsController {
       &&(!teamId||team.id===teamId)).map(team=>team.id));
     if(teamId&&!selectedIds.size)return {error:'OUTSIDE_SCOPE'};
     const teams=accessible.filter(team=>selectedIds.has(team.id));
-    const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,undefined,true);
     const departmentIds=new Set(options.map(team=>team.departmentId));
-    return {date,startDate,rows,teams:options,
-      departments:departments.filter(department=>departmentIds.has(department.id)).map(({id,name,brand})=>({id,name,brand})),
-      pendingMembers:pending,pendingTeams:teams.length-days.length};
+    const catalog={teams:options,
+      departments:departments.filter(department=>departmentIds.has(department.id)).map(({id,name,brand})=>({id,name,brand}))};
+    if(section==='overtime')return {...await overtime(teams),...catalog};
+    const {days,rows,pending}=await this.visibleDispatchWarnings(teams,date,undefined,true);
+    return {date,startDate,rows,...catalog,pendingMembers:pending,pendingTeams:teams.length-days.length};
   }
 
   private async dispatchWarningNotifications(actor:StoredMember) {

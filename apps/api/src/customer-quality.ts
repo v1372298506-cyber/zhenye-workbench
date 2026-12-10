@@ -9,7 +9,7 @@ type ReadQuality = (scopes: GatewayScope[]) => Promise<Array<MetricSummary | und
 const compareByName = (left: {id: string; name: string}, right: {id: string; name: string}) =>
   left.name.localeCompare(right.name, 'zh-CN') || left.id.localeCompare(right.id);
 
-function qualityDistribution(result: MetricSummary | undefined, unbound: boolean) {
+export function qualityDistribution(result: MetricSummary | undefined, unbound: boolean) {
   const firstDispatchCustomers = result?.values[customerQualityTotal];
   const stars = customerQualityStars.map(field => result?.values[field]);
   if (result?.syncStatus !== 'SUCCESS' || result.warning || typeof firstDispatchCustomers !== 'number'

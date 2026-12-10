@@ -861,6 +861,45 @@ describe('dispatch warning reports and inbox',()=>{
   expect(ownTeamReport.departments.map((department:any)=>department.id)).toEqual(['dept-a']);
   expect(await api.dispatchWarnings('head',undefined,'ALL','dept-c')).toEqual({error:'OUTSIDE_SCOPE'});
  });
+
+ it('assesses only the requesting member and counts the rest day inside the two-workday window',async()=>{
+  const {api,read}=prepare();
+  const member=state.store.members.find((item:any)=>item.id==='operator');
+  member.joinedAt='2026-10-13T00:00:00+08:00';
+  state.store.memberVacations.mockResolvedValue([{memberId:'operator',startDate:'2026-10-25',endDate:'2026-10-25'}]);
+  const scope={startDate:'2026-10-24',endDate:'2026-10-26',brand:'ZHENYAN',crmEmployeeIds:['123'],bindingRequired:true};
+  read.mockResolvedValue([{...summary,values:{first_dispatch_customers:3}}]);
+  const quality=vi.spyOn(api.crm,'dispatchQuality').mockResolvedValue([{...summary,
+    values:{[customerQualityTotal]:3,...Object.fromEntries(customerQualityStars.map((field,index)=>[field,[0,0,2,1][index]]))},
+  }]);
+  const report=()=>api.dispatchWarnings('operator',undefined,'ALL',undefined,'overtime');
+  expect(await report()).toMatchObject({section:'overtime',total:1,teams:[],rows:[{
+    memberId:'operator',dayNumber:15,target:4,period:{startDate:scope.startDate,endDate:scope.endDate,workdays:['2026-10-24','2026-10-26']},
+    firstDispatchCustomers:3,highStarCustomers:3,status:'EXEMPT',
+  }]});
+  expect(read).toHaveBeenCalledExactlyOnceWith('dispatch_goal',[scope]);
+  expect(quality).toHaveBeenCalledExactlyOnceWith([scope]);
+
+  member.joinedAt='2026-10-06T00:00:00+08:00';
+  read.mockResolvedValue([{...summary,values:{first_dispatch_customers:5}}]);
+  quality.mockResolvedValue([undefined]);
+  expect(await report()).toMatchObject({rows:[{dayNumber:22,target:5,highStarCustomers:null,status:'EXEMPT'}]});
+  read.mockResolvedValue([{...summary,values:{first_dispatch_customers:4}}]);
+  expect(await report()).toMatchObject({rows:[{dayNumber:22,target:5,status:'PENDING'}]});
+  quality.mockResolvedValue([{...summary,
+    values:{[customerQualityTotal]:4,...Object.fromEntries(customerQualityStars.map((field,index)=>[field,[1,1,2,0][index]]))},
+  }]);
+  expect(await report()).toMatchObject({rows:[{firstDispatchCustomers:4,highStarCustomers:2,status:'BELOW_THRESHOLD'}]});
+
+  read.mockClear();quality.mockClear();
+  expect(await api.dispatchWarnings('operator','team-2','ALL',undefined,'overtime')).toEqual({error:'OUTSIDE_SCOPE'});
+  member.joinedAt='2026-10-14T00:00:00+08:00';
+  expect(await report()).toMatchObject({rows:[{dayNumber:14,target:null,status:'NOT_REQUIRED'}]});
+  state.store.memberVacations.mockResolvedValue([{memberId:'operator',startDate:'2026-10-27',endDate:'2026-10-27'}]);
+  expect(await report()).toMatchObject({rows:[{status:'ON_LEAVE',period:null}]});
+  expect(read).not.toHaveBeenCalled();
+  expect(quality).not.toHaveBeenCalled();
+ });
 });
 
 describe('weekly dispatch queries',()=>{
