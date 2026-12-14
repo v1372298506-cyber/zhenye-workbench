@@ -1,0 +1,98 @@
+/* 内容管理与笔记阅读，沿用工作台的紫色主色。 */
+.library-management{padding:16px 0 24px;min-width:0}
+.library-management-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.library-management-tools>.ant-input-affix-wrapper{flex:1 1 220px;max-width:420px;border-radius:24px;height:38px;padding-inline:14px}
+.library-management-tools>.ant-select{width:130px}
+.library-management-tools small{color:#81788d;font-size:12px;margin-left:auto}
+.library-management-list{border-top:1px solid #eeebf3}
+.library-management-item{display:grid;grid-template-columns:100px minmax(0,1fr) auto;gap:22px;align-items:center;padding:20px 4px;border-bottom:1px solid #eeebf3}
+.library-management-open{border:none;padding:0;background:none;cursor:pointer;min-width:0;text-align:left}
+.library-management-open .library-cover-slot>strong{display:none}
+.library-management-open .library-cover{border-radius:10px}
+.library-management-open .library-cover img{height:124px;object-fit:cover;min-height:0;max-height:none}
+.library-management-open .library-poster{min-height:124px}
+.library-management-copy{min-width:0}
+.library-management-copy>button{border:none;background:none;padding:0;text-align:left;cursor:pointer;color:#292633;font-family:inherit;font-size:16px;font-weight:600;line-height:1.6;overflow-wrap:anywhere}
+.library-management-copy>button:hover{color:#6b4ed1}
+.library-management-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:7px;color:#797181;font-size:12px}
+.library-management-meta .ant-tag{margin:0}
+.library-management-copy p{color:#777180;font-size:13px;margin:8px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library-management-copy small{color:#938c9b;font-size:12px}
+.library-management-reason{font-size:13px;color:#a24930;margin-top:9px;overflow-wrap:anywhere}
+.library-management-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:310px}
+.library-management-actions .ant-btn{border-radius:24px}
+.library-management-actions small{flex-basis:100%;font-size:12px;color:#92899e;text-align:right}
+.library-management .ant-pagination{margin-top:20px;justify-content:flex-end}
+.library-management-empty{padding:32px;text-align:center}
+.library-status-tabs{overflow-x:auto;scrollbar-width:thin}
+.library-status-tabs .ant-segmented{border-radius:24px;background:#f5f3f9;padding:5px;font-size:13px}
+.library-status-tabs .ant-segmented-item,.library-status-tabs .ant-segmented-thumb{border-radius:24px}
+.library-submissions{padding-top:20px}
+.library-review-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.library-review-heading h3{font-size:20px;margin:0}
+.library-review-heading p{color:#8b8295;font-size:13px;margin:5px 0}
+.library-review{gap:14px}
+.library-note{max-width:800px;width:100%;margin:auto}
+.library-note-with-media{max-width:1200px;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(310px,1fr);gap:clamp(22px,4vw,56px);align-items:start}
+.library-note-copy{min-width:0;padding:4px 0}
+.library-note-author{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px;color:#62596f;font-size:13px}
+.library-note-author .library-author i{width:34px;height:34px;font-size:16px}
+.library-note-author small{color:#9a91a3;font-size:12px}
+.library-note-copy h1{margin:0 0 14px;color:#272330;line-height:1.5;font-size:25px;font-weight:650;overflow-wrap:anywhere}
+.library-note-summary{font-size:14px;color:#6d627b;line-height:1.8;margin:0 0 22px}
+.library-note-copy .library-body-text{background:white;padding:0;margin:0;border-radius:0;font-size:15px;line-height:1.9}
+.library-note-copy .ant-alert{margin-bottom:18px}
+.library-note-tags{display:flex;flex-wrap:wrap;gap:10px;color:#7252ba;font-size:14px;margin:22px 0 14px}
+.library-note-meta{display:flex;flex-wrap:wrap;gap:10px;color:#a097ab;font-size:12px;margin-top:20px}
+.library-note-meta .ant-tag{margin:0;font-size:12px}
+.library-note-statistic{display:block;color:#8b8295;margin-top:10px}
+.library-note-gallery{position:sticky;top:0;min-width:0;border-radius:16px}
+.library-note-gallery:focus-visible{outline:2px solid #9276e9;outline-offset:4px}
+.library-note-stage{background:#f7f6f9;display:flex;align-items:center;justify-content:center;min-height:250px;max-height:70dvh;border-radius:16px;overflow:hidden}
+.library-note-stage .ant-image{display:block;width:100%;min-width:0}
+.library-note-stage .ant-image-img,.library-note-stage video{display:block;width:100%;max-height:70dvh;object-fit:contain}
+.library-note-stage .ant-image-mask{border-radius:16px}
+.library-note-stage>.ant-alert{margin:18px;overflow-wrap:anywhere}
+.library-note-pagination{display:flex;justify-content:center;align-items:center;gap:18px;margin:12px 0;font-size:13px;color:#8d829d}
+.library-note-pagination .ant-btn{border-color:#ece8f3;box-shadow:none}
+.library-note-thumbnails{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 8px;scrollbar-width:thin}
+.library-note-thumbnails button{position:relative;flex:0 0 48px;width:48px;height:60px;border:2px solid transparent;border-radius:8px;background:#eeeaf8;color:#73608c;padding:0;overflow:hidden;cursor:pointer}
+.library-note-thumbnails button[aria-pressed=true]{border-color:#7654dd}
+.library-note-thumbnails img{width:100%;height:100%;object-fit:cover;opacity:.65}
+.library-note-thumbnails button[aria-pressed=true] img{opacity:1}
+.library-note-thumbnails .anticon{font-size:24px}
+.library-note-thumbnails small{position:absolute;bottom:0;right:0;background:#41344a99;color:white;font-size:10px;padding:0 3px;border-radius:5px 0 0}
+.library-note .library-detail-actions{border-top:1px solid #eeebf3;padding-top:16px;margin-top:22px;position:static}
+.library-note .library-detail-actions .ant-btn{border-radius:24px}
+.library-note .library-detail-actions .ant-space{gap:8px!important}
+.library-note .library-detail-actions .ant-typography{font-size:12px;flex-basis:100%}
+.library-note-info{padding:16px;border:1px solid #ede9f4;border-radius:14px}
+.library-note-info summary{cursor:pointer;color:#82738e;font-size:13px}
+.library-note-info .ant-descriptions{margin-top:14px}
+.library-detail .library-danger-zone{background:#faf9fb;border-color:#ede7f0;margin-top:24px}
+.library-detail .library-danger-zone .ant-typography{max-width:780px}
+.library-review-drawer .ant-drawer-footer{background:white;position:relative}
+@media(max-width:1023px){
+  .library-management-item{grid-template-columns:84px minmax(0,1fr);gap:14px}
+  .library-management-open .library-cover img,.library-management-open .library-poster{height:104px;min-height:104px}
+  .library-management-actions{grid-column:2;max-width:none;justify-content:flex-start}
+  .library-management-actions small{text-align:left}
+  .library-note-with-media{grid-template-columns:1fr;max-width:760px}
+  .library-note-gallery{position:static}
+  .library-note-stage,.library-note-stage .ant-image-img,.library-note-stage video{max-height:60dvh}
+}
+@media(max-width:480px){
+  .library-management-item{grid-template-columns:68px minmax(0,1fr);padding:18px 0;gap:12px}
+  .library-management-open .library-cover img,.library-management-open .library-poster{min-height:90px;height:90px}
+  .library-management-actions{grid-column:1/-1}
+  .library-management-copy>button{font-size:14px}
+  .library-management-meta{gap:5px}
+  .library-management-meta>span:not(.ant-tag){font-size:11px}
+  .library-management-tools{gap:8px}
+  .library-management-tools>.ant-input-affix-wrapper{max-width:none}
+  .library-management-tools>.ant-select{width:130px}
+  .library-review-heading p{max-width:240px;font-size:12px}
+  .library-note-copy h1{font-size:22px}
+  .library-note-author{margin-bottom:18px}
+  .library-note .library-detail-actions>.ant-space{display:flex;flex-wrap:wrap}
+}

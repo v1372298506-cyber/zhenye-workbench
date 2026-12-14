@@ -1,89 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Drawer, Space, Tabs, Tooltip, Typography, message } from 'antd';
-import { EditOutlined, PlusOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
+import { Button, Card, Drawer, Space, Tabs, Tooltip, message } from 'antd';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '../../api';
-import type { LibraryOptions, LibraryResource } from '../../types';
+import type { LibraryOptions } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { LibraryBrowse, LibraryCard } from './LibraryBrowse';
+import { LibraryBrowse } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
 import { LibraryEditor } from './LibraryEditor';
 import { LibraryReview } from './LibraryReview';
-import { formatDateTime, libraryErrorText, memberName, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { libraryErrorText, type LibraryWorkspaceData } from './library-shared';
+import { LibrarySubmissions } from './LibrarySubmissions';
 import './learning-library.css';
-
-// 已发布稿件也允许编辑：编辑器会先开一个待审新版本，旧版本在审核期间继续对同事可见。
-const editableStatuses: LibraryResource['status'][] = ['DRAFT', 'CHANGES_REQUESTED', 'PUBLISHED'];
-
-/** 「我的投稿」：自己的草稿、被退回稿与已发布稿。已发布内容只读，改动需要走新版本。 */
-function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }: {
-  data: LibraryWorkspaceData;
-  options: LibraryOptions;
-  refreshToken: number;
-  onOpen: (id: string) => void;
-  onEdit: (id: string) => void;
-  onCreate: () => void;
-}) {
-  const [items, setItems] = useState<LibraryResource[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [reloadToken, setReloadToken] = useState(0);
-  const [submittingId, setSubmittingId] = useState<string>();
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError('');
-    api<{ items: LibraryResource[] }>('/learning-library/my-submissions')
-      .then((result) => { if (!cancelled) setItems(result.items); })
-      .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '我的投稿暂时无法读取，请稍后重试。')); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [reloadToken, refreshToken]);
-
-  const submitForReview = async (item: LibraryResource) => {
-    setSubmittingId(item.id);
-    try {
-      const updated = await api<LibraryResource>(`/learning-library/resources/${item.id}/submit`, { method: 'POST' });
-      message.success(statusLabel(updated.status));
-      setReloadToken((value) => value + 1);
-    } catch (reason) {
-      message.error(libraryErrorText(reason, '提交审核没有成功，请稍后重试。'));
-    } finally {
-      setSubmittingId(undefined);
-    }
-  };
-
-  if (error) return <Card className="panel"><FeedbackState kind="error" title="我的投稿读取失败" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card>;
-  if (loading && items.length === 0) return <Card className="panel"><FeedbackState kind="loading" title="正在读取我的投稿" /></Card>;
-  if (items.length === 0) return <Card className="panel library-empty">
-    <FeedbackState kind="empty" title="还没有投过稿" detail="把你验证过的做法写下来，审核通过后会在对应可见范围内帮助同事。" />
-    <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>写第一篇投稿</Button>
-  </Card>;
-
-  return <div className="library-grid">
-    {items.map((item) => <LibraryCard
-      key={item.id}
-      item={item}
-      onOpen={onOpen}
-      author={memberName(data.members, item.authorId, data.user?.id)}
-      footnote={<div className="library-card-actions" onClick={(event) => event.stopPropagation()} role="presentation">
-        <Space wrap size={6}>
-          <Button size="small" onClick={() => onOpen(item.id)}>查看</Button>
-          {editableStatuses.includes(item.status) && <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(item.id)}>编辑</Button>}
-          {(item.status === 'DRAFT' || item.status === 'CHANGES_REQUESTED') && <Button size="small" type="primary" icon={<SendOutlined />} loading={submittingId === item.id} onClick={() => void submitForReview(item)}>{options.publishesDirectly ? '直接发布' : '提交审核'}</Button>}
-        </Space>
-        {item.status === 'CHANGES_REQUESTED' && <Alert type="error" showIcon message="被退回" description={item.reviewNote || '审核人没有填写原因，请联系审核人确认。'} />}
-        {item.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">已提交，等待超管审核</Typography.Text>}
-        {item.status === 'PUBLISHED' && <Typography.Text type="secondary">
-          已发布 · 发布于 {formatDateTime(item.publishedAt)}；{options.publishesDirectly
-            ? '点「编辑」会开启新版本，提交后直接发布，同事立即看到新内容。'
-            : '点「编辑」会开启待审新版本，审核通过前同事看到的仍是当前版本。'}
-        </Typography.Text>}
-        {item.status === 'ARCHIVED' && <Typography.Text type="secondary">已归档，不再出现在列表。</Typography.Text>}
-      </div>}
-    />)}
-  </div>;
-}
 
 export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceData }) {
   const [options, setOptions] = useState<LibraryOptions>();
@@ -161,7 +88,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
         {
           key: 'MINE',
           label: '我的投稿',
-          children: visitedTabs.includes('MINE') ? <MySubmissions data={data} options={options} refreshToken={refreshToken} onOpen={openDetail} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
+          children: visitedTabs.includes('MINE') ? <LibrarySubmissions data={data} options={options} refreshToken={refreshToken} onOpen={openDetail} onEdit={(id) => openEditor(id)} onCreate={() => openEditor()} /> : null,
         },
         ...(options.canReview ? [{
           key: 'REVIEW',
@@ -175,7 +102,7 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
       open={!!detailId}
       onClose={closeDetail}
       rootClassName={`library-detail-drawer${videoStudyFullscreen ? ' library-video-study-drawer' : ''}`}
-      width={videoStudyFullscreen ? '100vw' : 'min(86vw, 1360px)'}
+      width={videoStudyFullscreen ? '100vw' : 'min(96vw, 1280px)'}
       title="资料详情"
     >
       {detailId && <LibraryDetail

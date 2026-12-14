@@ -5,7 +5,9 @@ import { api } from '../../api';
 import type { LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyObject, scopeColors, scopeLabelForViewer, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { LibraryReaderMedia } from './LibraryReaderMedia';
 import './learning-library.css';
+import './library-management.css';
 
 /** 敏感信息提示：发布者与审核者都要在发布前核对脱敏。 */
 export function SensitiveNotice({ hints }: { hints: string[] }) {
@@ -158,13 +160,13 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   const mediaObjectCount = detail ? (detail.bodyUrl ? 1 : 0) + (detail.coverUrl ? 1 : 0) + detail.media.length : 0;
 
   const toggleFavorite = async () => {
-    if (!detail) return;
+    if (!detail || favoritePending) return;
     const next = !detail.favorited;
     setFavoritePending(true);
     try {
       await api(`/learning-library/resources/${resourceId}/favorite`, { method: next ? 'POST' : 'DELETE' });
       setDetail({ ...detail, favorited: next });
-      message.success(next ? '已加入我的收藏（只是个人书签，不影响课程进度）' : '已取消收藏');
+      message.success(next ? '已加入收藏' : '已取消收藏');
       onChanged?.();
     } catch (reason) {
       message.error(libraryErrorText(reason, '收藏操作没有成功，请稍后重试。'));
@@ -278,12 +280,12 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
   const readerActions = !showReviewerOnly && <div className="library-detail-actions">
       <Space wrap>
         <Button type={detail.favorited ? 'default' : 'primary'} loading={favoritePending} icon={detail.favorited ? <StarFilled /> : <StarOutlined />} onClick={() => void toggleFavorite()}>
-          {detail.favorited ? '已收藏（点击取消）' : '收藏到我的书签'}
+          {detail.favorited ? '已收藏' : '收藏'}
         </Button>
         {detail.canEdit && <Button icon={<EditOutlined />} onClick={() => onEdit?.(detail.id)}>
           {detail.isAuthor === false
             ? '代管编辑'
-            : detail.status === 'PUBLISHED' ? (options.publishesDirectly ? '编辑（提交后直接发布）' : '编辑（开启待审新版本）') : '编辑这篇稿件'}
+            : detail.status === 'PUBLISHED' ? (options.publishesDirectly ? '编辑新版本' : '编辑新版本') : '编辑这篇稿件'}
         </Button>}
         {detail.canEdit && !detail.isAuthor && <Typography.Text type="warning">这篇稿件由 {memberNameOrId(data.members, detail.authorId)} 发布，你正在以总超管身份代管：改动会直接影响线上内容。</Typography.Text>}
         {detail.canEdit && detail.isAuthor && detail.status === 'PUBLISHED' && <Typography.Text type="secondary">{options.publishesDirectly ? '改动会开启新版本，提交后立即发布，同事马上看到新内容。' : '已发布内容的改动会形成待审新版本：审核通过前，同事看到的仍是当前已发布版本。'}</Typography.Text>}
@@ -314,22 +316,39 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} mode="VIDEO_ONLY" />
       </section>
     </section> : <>
-      {detailHeader}
-      {detailNotices}
-      <>{detailSummary}</>
-      <Card className="panel" title="正文">
-        <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
-      </Card>
-      <Card className="panel" title="图片与视频">
-        <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={reauthorize} />
-      </Card>
-      {showReviewerOnly && <Descriptions className="library-detail-facts" size="small" column={2} items={[
-        { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
-        { key: 'scope', label: '发布范围', children: scopeLabelForViewer(detail.brandScope, data.user) },
-        { key: 'updated', label: '最近提交 / 更新', children: formatDateTime(detail.updatedAt) },
-        { key: 'submitted', label: '发布时间', children: detail.publishedAt ? formatDateTime(detail.publishedAt) : '尚未发布' },
-      ]} />}
-      {readerActions}
+      <div className={`library-note${detail.form !== 'TEXT' ? ' library-note-with-media' : ''}`}>
+        {detail.form !== 'TEXT' && <LibraryReaderMedia key={`${detail.id}-${detail.revisionVersion}-${reloadToken}`}
+          coverUrl={detail.coverUrl} media={detail.media} onReauthorize={reauthorize} />}
+        <section className="library-note-copy">
+          <div className="library-note-author">
+            <span className="library-author"><i aria-hidden="true">{memberName(data.members, detail.authorId).slice(0, 1)}</i>
+              {memberName(data.members, detail.authorId)}</span>
+            <small>{teamLabel(data.teams, data.members.find(member => member.id === detail.authorId)?.teamId, data.user)}</small>
+          </div>
+          <h1>{detail.title || '未命名资料'}</h1>
+          <p className="library-note-summary">{detail.summary || '作者没有填写摘要'}</p>
+          {detailNotices}
+          <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+          {detail.tags.length > 0 && <div className="library-note-tags">{detail.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>}
+          <div className="library-note-meta">
+            <span>{categoryLabels[detail.category]}</span>
+            <span>{scopeLabelForViewer(detail.brandScope, data.user)}</span>
+            {detail.status !== 'PUBLISHED' && <Tag color={statusColor(detail.status)}>{statusLabel(detail.status)}</Tag>}
+            <span>{detail.publishedAt ? formatDateLabel(detail.publishedAt) : '尚未发布'}</span>
+          </div>
+          {detail.category === 'DAILY_LEAD_TOP' && <small className="library-note-statistic">统计日期 {detail.statisticDate ?? '未填写'}</small>}
+          {readerActions}
+        </section>
+      </div>
+      {showReviewerOnly && <details className="library-note-info">
+        <summary>稿件信息与发布范围</summary>
+        <Descriptions className="library-detail-facts" size="small" column={2} items={[
+          { key: 'author', label: '投稿人', children: memberName(data.members, detail.authorId, data.user?.id) },
+          { key: 'scope', label: '发布范围', children: scopeLabelForViewer(detail.brandScope, data.user) },
+          { key: 'updated', label: '最近更新', children: formatDateTime(detail.updatedAt) },
+          { key: 'version', label: '版本', children: detail.revisionVersion ?? '—' },
+        ]} />
+      </details>}
     </>}
 
     {detail.canHardDelete && <div className="library-danger-zone">

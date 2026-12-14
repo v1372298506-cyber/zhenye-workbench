@@ -4,10 +4,11 @@ import { CheckOutlined, CloseOutlined, EyeOutlined, ReloadOutlined } from '@ant-
 import { api } from '../../api';
 import type { LibraryOptions, LibraryResource, LibraryReviewQueues } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { LibraryCard } from './LibraryBrowse';
+import { LibraryManageList } from './LibraryManageList';
 import { LibraryDetail } from './LibraryDetail';
-import { categoryLabels, formLabels, formatDateTime, libraryErrorText, memberName, reviewBlockers, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { libraryErrorText, reviewBlockers, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
+import './library-management.css';
 
 const queueOrder: Array<{ key: keyof LibraryReviewQueues; label: string; hint: string }> = [
   { key: 'PENDING_REVIEW', label: '待审', hint: '需要你审核后才能发布' },
@@ -34,8 +35,10 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
   const [archiveTarget, setArchiveTarget] = useState<LibraryResource>();
   const [archiveReason, setArchiveReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [reviewingId, setReviewingId] = useState<string>();
 
   useEffect(() => {
+    if (!options.canReview) return;
     let cancelled = false;
     setLoading(true);
     setError('');
@@ -44,7 +47,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
       .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '审核队列暂时无法读取，请稍后重试。')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [reloadToken]);
+  }, [reloadToken, options.canReview]);
 
   const refresh = () => { setReloadToken((value) => value + 1); onChanged(); };
 
@@ -52,8 +55,15 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
 
   /** 一键通过前必须先把稿件读出来做必填校验，不能只凭队列摘要就放行。 */
   const quickApprove = async (item: LibraryResource) => {
+    if (reviewingId || loading || submitting) return;
+    setReviewingId(item.id);
     try {
       const detail = await api<LibraryResourceDetail>(`/learning-library/resources/${item.id}`);
+      if (!detail.canReview || detail.status !== 'PENDING_REVIEW') {
+        message.warning('稿件状态已变化，请刷新队列后重试。');
+        refresh();
+        return;
+      }
       const blocker = reviewBlockers(detail);
       if (blocker) {
         setPreviewDetail(detail);
@@ -67,11 +77,13 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
       setDecision({ mode: 'APPROVE', item });
     } catch (reason) {
       message.error(libraryErrorText(reason, '稿件读取失败，无法通过审核。'));
+    } finally {
+      setReviewingId(undefined);
     }
   };
 
   const openDecision = (mode: 'APPROVE' | 'REJECT') => {
-    if (!previewDetail) return;
+    if (!previewDetail?.canReview || previewDetail.status !== 'PENDING_REVIEW') return;
     const blocker = mode === 'APPROVE' ? reviewBlockers(previewDetail) : null;
     if (blocker) { message.warning(blocker); return; }
     setFeedback('');
@@ -80,7 +92,7 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
   };
 
   const decide = async () => {
-    if (!decision) return;
+    if (!decision || submitting) return;
     const reason = feedback.trim();
     if (decision.mode === 'REJECT' && !reason) { message.warning('退回必须写明原因，否则投稿人不知道要改什么。'); return; }
     setSubmitting(true);
@@ -144,58 +156,49 @@ export function LibraryReview({ data, options, onChanged }: { data: LibraryWorks
   const current = queueOrder.find((item) => item.key === active)!;
 
   return <div className="library-review">
-    <Card className="panel library-review-bar">
-      <div className="library-review-bar-head">
-        <div>
-          <Typography.Title level={4}>投稿审核</Typography.Title>
-          <Typography.Text type="secondary">审核前请核对：脱敏、数字来源、以及正文和媒体是否齐全。通过后其他同事即可看到。</Typography.Text>
-        </div>
-        <Button icon={<ReloadOutlined />} onClick={refresh}>刷新队列</Button>
-      </div>
-      <Segmented
-        value={active}
-        onChange={(value) => setActive(value as keyof LibraryReviewQueues)}
-        options={queueOrder.map((item) => ({ value: item.key, label: `${item.label} ${queues ? queues[item.key].length : '—'}` }))}
-      />
-      <Typography.Text type="secondary">{current.hint}</Typography.Text>
-    </Card>
+    <div className="library-review-heading">
+      <div><h3>内容管理</h3><p>核对内容与发布范围，帮助同事找到可靠的学习资料。</p></div>
+      <Button shape="round" icon={<ReloadOutlined />} loading={loading} onClick={refresh}>刷新队列</Button>
+    </div>
+    <div className="library-status-tabs">
+      <Segmented value={active} onChange={value => setActive(value as keyof LibraryReviewQueues)}
+        options={queueOrder.map(item => ({ value: item.key, label: `${item.label} ${queues ? queues[item.key].length : '—'}` }))} />
+    </div>
 
     {error
       ? <Card className="panel"><FeedbackState kind="error" title="审核队列读取失败" detail={error} onRetry={refresh} /></Card>
       : loading && !queues
         ? <Card className="panel"><FeedbackState kind="loading" title="正在读取审核队列" detail="只显示你有权处理的稿件" /></Card>
-        : items.length === 0
-          ? <Card className="panel library-empty"><FeedbackState kind="empty" title={`${current.label}队列是空的`} detail={current.hint} /></Card>
-          : <div className="library-grid">
-            {items.map((item) => <LibraryCard
-              key={item.id}
-              item={item}
-              onOpen={openPreview}
-              author={memberName(data.members, item.authorId, data.user?.id)}
-              footnote={<div className="library-card-actions" onClick={(event) => event.stopPropagation()} role="presentation">
-                <Button size="small" icon={<EyeOutlined />} onClick={() => openPreview(item.id)}>预览</Button>
-                {item.status === 'PENDING_REVIEW' && <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => void quickApprove(item)}>通过</Button>}
-                {item.status === 'PENDING_REVIEW' && <Button size="small" danger icon={<CloseOutlined />} onClick={() => { setPreviewDetail(undefined); setPreviewId(item.id); setDecision({ mode: 'REJECT', item }); }}>退回</Button>}
-                {item.status !== 'ARCHIVED' && <Button size="small" onClick={() => setArchiveTarget(item)}>归档</Button>}
-                <Typography.Text type="secondary">{categoryLabels[item.category]} · {formLabels[item.form]} · {scopeLabelForViewer(item.brandScope, data.user)}</Typography.Text>
-                <Typography.Text type="secondary">最近更新 {formatDateTime(item.updatedAt)}</Typography.Text>
-              </div>}
-            />)}
-          </div>}
+        : <LibraryManageList key={active} items={items} data={data} onOpen={openPreview} busy={loading}
+          emptyText={`${current.label}队列是空的`}
+          actions={item => <>
+            <Button icon={<EyeOutlined />} disabled={!!reviewingId} onClick={() => openPreview(item.id)}>查看内容</Button>
+            {item.status === 'PENDING_REVIEW' && <>
+              <Button type="primary" icon={<CheckOutlined />} loading={reviewingId === item.id}
+                disabled={loading || !!reviewingId && reviewingId !== item.id}
+                onClick={() => void quickApprove(item)}>通过</Button>
+              <Button danger icon={<CloseOutlined />} disabled={loading || !!reviewingId}
+                onClick={() => { setFeedback(''); setPreviewDetail(undefined); setPreviewId(item.id); setDecision({ mode: 'REJECT', item }); }}>退回</Button>
+            </>}
+            {item.status !== 'ARCHIVED' && <Button type="text" disabled={loading || !!reviewingId}
+              onClick={() => setArchiveTarget(item)}>归档</Button>}
+          </>} />}
+
 
     <Drawer
       open={!!previewId}
       onClose={() => { setPreviewId(undefined); setPreviewDetail(undefined); }}
-      width={920}
+      rootClassName="library-detail-drawer library-review-drawer"
+      width="min(96vw, 1280px)"
       title={<Space><span>审核预览</span>{previewDetail && <Tag color={statusColor(previewDetail.status)}>{statusLabel(previewDetail.status)}</Tag>}</Space>}
       footer={previewDetail ? <div className="library-review-actions">
         <Space>
-          <Button type="primary" icon={<CheckOutlined />} disabled={previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('APPROVE')}>通过并发布</Button>
-          <Button danger icon={<CloseOutlined />} disabled={previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('REJECT')}>退回修改</Button>
+          <Button type="primary" icon={<CheckOutlined />} disabled={!previewDetail.canReview || previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('APPROVE')}>通过并发布</Button>
+          <Button danger icon={<CloseOutlined />} disabled={!previewDetail.canReview || previewDetail.status !== 'PENDING_REVIEW'} onClick={() => openDecision('REJECT')}>退回修改</Button>
         </Space>
         <Space>
           {previewDetail.canProposeShared && previewDetail.brandScope !== 'SHARED' && <Button onClick={() => setProposeOpen(true)}>提交共享发布申请</Button>}
-          <Button disabled={previewDetail.status === 'ARCHIVED'} onClick={() => setArchiveTarget(previewDetail)}>归档</Button>
+          <Button disabled={!previewDetail.canArchive || previewDetail.status === 'ARCHIVED'} onClick={() => setArchiveTarget(previewDetail)}>归档</Button>
           <Button onClick={() => { setPreviewId(undefined); setPreviewDetail(undefined); }}>关闭</Button>
         </Space>
       </div> : undefined}
