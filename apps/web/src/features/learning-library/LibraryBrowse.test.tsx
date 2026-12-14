@@ -8,7 +8,6 @@ import {LibraryNotePreview} from './LibraryNotePreview';
 import {LibraryBrowse, LibraryCard} from './LibraryBrowse';
 
 vi.mock('../../api',()=>({api:vi.fn(),apiUrl:(path:string)=>path}));
-vi.mock('./LibraryCollections',()=>({LibraryCollections:()=>null}));
 
 it('uses the three modules to fetch the matching resource categories',async()=>{
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
@@ -35,14 +34,14 @@ it('uses the three modules to fetch the matching resource categories',async()=>{
     await act(async()=>root.render(<LibraryBrowse data={{members:[],teams:[]}} options={options}
       refreshToken={0} onOpen={vi.fn()}/>));
     const buttons=Array.from(host.querySelectorAll<HTMLButtonElement>('nav button'));
-    expect(buttons.map(button=>button.textContent)).toEqual(['全部','获客','派单与质量','转化']);
+    expect(buttons.map(button=>button.textContent?.trim())).toEqual(['合集','单篇资料','获客','派单与质量','转化']);
     expect(queriedCategories()).toEqual([]);
-    await act(async()=>buttons[1].click());
-    expect(queriedCategories()).toEqual(['PRIVATE_MESSAGE','CONTENT_SHARING']);
     await act(async()=>buttons[2].click());
-    expect(buttons[2].getAttribute('aria-pressed')).toBe('true');
-    expect(queriedCategories()).toEqual(['DAILY_LEAD_TOP']);
+    expect(queriedCategories()).toEqual(['PRIVATE_MESSAGE','CONTENT_SHARING']);
     await act(async()=>buttons[3].click());
+    expect(buttons[3].getAttribute('aria-pressed')).toBe('true');
+    expect(queriedCategories()).toEqual(['DAILY_LEAD_TOP']);
+    await act(async()=>buttons[4].click());
     expect(queriedCategories()).toEqual(['CONSULTATION_FEEDBACK']);
   }finally{
     await act(async()=>root.unmount());
@@ -98,6 +97,38 @@ it('updates the preview before saving and switches between slides and the select
   }finally{
     await act(async()=>root.unmount());
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('shows collection cards first and fetches only the selected collection on entry', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addListener:vi.fn(),removeListener:vi.fn()})));
+  const collection={id:'course',title:'沟通训练合集',description:'按顺序学习',brandScope:'SHARED',itemCount:8,coverUrl:null};
+  vi.mocked(api).mockReset();
+  vi.mocked(api).mockImplementation(async path => path === '/learning-library/collections'
+    ? { items: [collection] } : { items: [{ ...note, form:'TEXT',hasCover:false }], total:1 });
+  const options: LibraryOptions = {
+    categories:[],forms:[],scopes:[],writableScopes:[],writableScope:null,choosesBrandScope:false,
+    publishesDirectly:false,canReview:false,canManageCollections:false,
+    limits:{maxImages:12,maxImageBytes:1e7,maxVideos:1,maxVideoBytes:1e8,maxTextChars:50000},
+  };
+  const host=document.createElement('div'),root=createRoot(host);
+  try{
+    await act(async()=>root.render(<LibraryBrowse data={{members:[],teams:[]}} options={options} refreshToken={0} onOpen={vi.fn()}/>));
+    expect(host.querySelector('.library-collection-copy')?.textContent).toContain('沟通训练合集');
+    expect(host.querySelectorAll('.library-card')).toHaveLength(0);
+    expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual(['/learning-library/collections']);
+    await act(async()=>host.querySelector<HTMLButtonElement>('.library-collection-open')!.click());
+    expect(vi.mocked(api).mock.lastCall?.[0]).toBe('/learning-library/resources?collectionId=course');
+    expect(host.querySelector('h2')?.textContent).toBe('沟通训练合集');
+    expect(host.querySelectorAll('.library-card')).toHaveLength(1);
+    const calls=vi.mocked(api).mock.calls.length;
+    await act(async()=>host.querySelector<HTMLButtonElement>('.library-collection-heading button')!.click());
+    expect(host.querySelectorAll('.library-card')).toHaveLength(0);
+    expect(vi.mocked(api).mock.calls).toHaveLength(calls);
+  } finally {
+    await act(async()=>root.unmount());
     vi.unstubAllGlobals();
   }
 });

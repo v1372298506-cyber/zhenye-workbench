@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Card, Empty, Input, Select, Tag, message } from 'antd';
-import { AppstoreOutlined, FilterOutlined, SearchOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ArrowLeftOutlined, FilterOutlined, SearchOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
 import { api } from '../../api';
-import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource } from '../../types';
+import type { LibraryBrandScope, LibraryCategory, LibraryCollection, LibraryForm, LibraryListResult, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
 import { categoryLabels, formatDateLabel, libraryErrorText, libraryModules, memberName, statusColors, statusLabels, type LibraryModuleId, type LibraryWorkspaceData } from './library-shared';
 import { LibraryCollections } from './LibraryCollections';
@@ -74,7 +74,11 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const [moduleId, setModuleId] = useState<LibraryModuleId>();
   const [showFilters, setShowFilters] = useState(false);
   const [collectionId, setCollectionId] = useState<string>();
-  const [collectionsOpen, setCollectionsOpen] = useState(false);
+  const [view, setView] = useState<'collections' | 'resources'>('collections');
+  const [collections, setCollections] = useState<LibraryCollection[]>();
+  const collectionLoaded = useCallback((items: LibraryCollection[]) => setCollections(items), []);
+  const showResources = view === 'resources' || !!collectionId || collections?.length === 0;
+  const currentCollection = collections?.find(item => item.id === collectionId);
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [items, setItems] = useState<LibraryResource[]>([]);
   const [total, setTotal] = useState(0);
@@ -92,6 +96,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   }, [filters.query]);
 
   useEffect(() => {
+    if (!showResources) return;
     const params = new URLSearchParams();
     if (debouncedQuery.trim()) params.set('q', debouncedQuery.trim());
     if (filters.category) params.set('category', filters.category);
@@ -114,7 +119,7 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
       .catch((reason: unknown) => { if (!cancelled) setError(libraryErrorText(reason, '资料列表暂时无法读取，请稍后重试。')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [collectionId, debouncedQuery, filters.category, filters.form, filters.scope, moduleCategories, reloadToken, refreshToken]);
+  }, [showResources, collectionId, debouncedQuery, filters.category, filters.form, filters.scope, moduleCategories, reloadToken, refreshToken]);
 
   const shown = useMemo(() => {
     const list = filters.onlyFavorites ? items.filter((item) => item.favorited) : items;
@@ -124,36 +129,53 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
   const available = filters.onlyFavorites ? items.filter((item) => item.favorited).length : total;
   const count = [filters.category, filters.form, filters.scope].filter(Boolean).length;
   const active = !!(count || collectionId || filters.onlyFavorites || filters.query.trim());
-  const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); setCollectionId(undefined); setModuleId(undefined); };
-  const selectCollection = (id?:string) => {
-    setFilters(current=>({ ...current,category:undefined }));
+  const clearFilters = () => { setFilters({ query: '', onlyFavorites: false }); setDebouncedQuery(''); };
+  const selectCollection = (id?: string) => {
+    setFilters({ query: '', onlyFavorites: false });
+    setDebouncedQuery('');
     setCollectionId(id);
-    if (id) setModuleId(undefined);
+    setModuleId(undefined);
+    setView('collections');
+    setShowFilters(false);
+  };
+  const selectResources = (moduleId?: LibraryModuleId) => {
+    setView('resources');
+    setCollectionId(undefined);
+    setModuleId(moduleId);
+    setFilters(current => ({ ...current, category: undefined, onlyFavorites: false, query: '' }));
+    setDebouncedQuery('');
   };
 
   return <div className="library-browse">
-    <div className="library-search-line">
-      <Input className="library-search" allowClear size="large" prefix={<SearchOutlined />}
-        aria-label="搜索学习库" placeholder="搜索标题、摘要或标签"
-        value={filters.query} onPressEnter={() => setDebouncedQuery(filters.query)}
-        onChange={event => setFilters({ ...filters, query: event.target.value })}
-        suffix={<Button type="text" shape="round" icon={<FilterOutlined />} aria-expanded={showFilters}
-          onClick={() => setShowFilters(value => !value)}>筛选{count ? ' · ' + count : ''}</Button>} />
-    </div>
-    <div className="library-channels">
-      <nav className="library-module-nav" aria-label="学习库业务模块">
-        {[{ id: undefined, label: '全部' }, ...libraryModules].map(item =>
-          <button key={item.id ?? 'all'} type="button" aria-pressed={!collectionId && moduleId === item.id}
-            onClick={() => { setModuleId(item.id); selectCollection(); }}>{item.label}</button>)}
-      </nav>
-      <button type="button" aria-pressed={filters.onlyFavorites} onClick={() => {
-        setFilters({ ...filters, onlyFavorites: !filters.onlyFavorites });
-        setVisibleCount(PAGE_SIZE);
-      }}><StarOutlined /> 收藏</button>
-      <button type="button" aria-expanded={collectionsOpen} aria-pressed={!!collectionId || collectionsOpen}
-        onClick={() => setCollectionsOpen(value => !value)}><AppstoreOutlined /> 合集</button>
-    </div>
-    {showFilters && <div className="library-filters">
+    {currentCollection && <div className="library-collection-heading">
+      <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => selectCollection()}>返回合集</Button>
+      <div><h2>{currentCollection.title}</h2><p>{currentCollection.description || '按合集顺序阅读与学习'}</p></div>
+      <span>{currentCollection.itemCount} 篇资料</span>
+    </div>}
+      <div className="library-search-line">
+        <Input className="library-search" allowClear size="large" prefix={<SearchOutlined />}
+          aria-label="搜索学习库" placeholder={showResources ? '搜索标题、摘要或标签' : '搜索合集名称或说明'}
+          value={filters.query} onPressEnter={() => setDebouncedQuery(filters.query)}
+          onChange={event => setFilters({ ...filters, query: event.target.value })}
+          suffix={showResources && <Button type="text" shape="round" icon={<FilterOutlined />} aria-expanded={showFilters}
+            onClick={() => setShowFilters(value => !value)}>筛选{count ? ' · ' + count : ''}</Button>} />
+      </div>
+      {!currentCollection && <div className="library-channels">
+        <nav className="library-module-nav" aria-label="学习库内容">
+          <button type="button" aria-pressed={!showResources} onClick={() => selectCollection()}><AppstoreOutlined /> 合集</button>
+          <button type="button" aria-pressed={showResources && !moduleId && !filters.onlyFavorites}
+            onClick={() => selectResources()}>单篇资料</button>
+          {libraryModules.map(item => <button key={item.id} type="button"
+            aria-pressed={showResources && moduleId === item.id && !filters.onlyFavorites}
+            onClick={() => selectResources(item.id)}>{item.label}</button>)}
+        </nav>
+        <button type="button" aria-pressed={filters.onlyFavorites} onClick={() => {
+          setView('resources'); setCollectionId(undefined); setModuleId(undefined);
+          setFilters({ query: '', onlyFavorites: true }); setDebouncedQuery('');
+          setVisibleCount(PAGE_SIZE);
+        }}><StarOutlined /> 收藏</button>
+      </div>}
+    {showResources && showFilters && <div className="library-filters">
       {categories.length>1&&<Select
         allowClear
         placeholder="细分分类"
@@ -179,23 +201,21 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
         onChange={(value?: LibraryBrandScope) => setFilters((current) => ({ ...current, scope: value }))}
       />
     </div>}
-    {active && <div className="library-filter-summary" aria-live="polite">
-      {collectionId && <Button size="small" onClick={() => selectCollection()}>退出合集</Button>}
+    {showResources && active && <div className="library-filter-summary" aria-live="polite">
+
       {filters.category && <Tag>{categoryLabels[filters.category]}</Tag>}
       {filters.form && <Tag>{options.forms.find(item => item.code === filters.form)?.label}</Tag>}
       {filters.scope && <Tag>{options.scopes.find(item => item.code === filters.scope)?.label}</Tag>}
       {!loading && !error && <span>{available} 篇资料{collectionId && ' · 按合集顺序阅读'}</span>}
-      <Button size="small" type="link" onClick={clearFilters}>清除筛选</Button>
+      {(count > 0 || filters.query || filters.onlyFavorites) && <Button size="small" type="link" onClick={clearFilters}>清除筛选</Button>}
     </div>}
-    {collectionsOpen && <LibraryCollections
-      options={options}
-      refreshToken={refreshToken + reloadToken}
-      activeId={collectionId}
-      onSelect={selectCollection}
-      onChanged={() => setReloadToken((value) => value + 1)}
-    />}
+    <div hidden={view === 'resources' || !!collectionId} className="library-collections-home">
+      <LibraryCollections options={options} refreshToken={refreshToken + reloadToken}
+        query={filters.query} onResolved={collectionLoaded} activeId={collectionId} onSelect={selectCollection}
+        onChanged={() => setReloadToken(value => value + 1)} />
+    </div>
 
-    {error
+    {showResources && (error
       ? <Card className="panel"><FeedbackState kind="error" title="学习库列表读取失败" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card>
       : loading && items.length === 0
         ? <div className="library-grid">{Array.from({ length: 8 }).map((_, index) => <div className="library-card library-card-skeleton" key={index}><div className="library-skeleton-cover" /><div className="library-skeleton-line" /><div className="library-skeleton-line short" /></div>)}</div>
@@ -218,6 +238,6 @@ export function LibraryBrowse({ data, options, refreshToken, onOpen }: { data: L
             {shown.length < available && <div className="library-load-more">
               <Button size="large" loading={loading} onClick={() => setVisibleCount((value) => value + PAGE_SIZE)}>加载更多（已显示 {shown.length} / {available}）</Button>
             </div>}
-          </>}
+          </>)}
   </div>;
 }
