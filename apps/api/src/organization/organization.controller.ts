@@ -120,6 +120,40 @@ export class OrganizationController {
     return {...request,member:publicMember(member)};
   }
 
+  @Post('admin/members/:id/reactivate') async reactivateMember(
+    @Headers('x-demo-user') id:string|undefined,@Param('id') memberId:string,@Body() body:{confirmed?:boolean},
+  ) {
+    const actor=currentUser(id);
+    if(!id||actor.id!==id||!isGlobalAdmin(actor))return {error:'FORBIDDEN'};
+    if(body?.confirmed!==true)return {error:'REACTIVATION_CONFIRMATION_REQUIRED'};
+    const member=store.members.find(item=>item.id===memberId);
+    if(!member)return {error:'NOT_FOUND'};
+    if(!canAccessTeamScope(actor,member.teamId)||(member.role!=='OPERATOR'&&member.role!=='MANAGER')){
+      return {error:'INVALID_REACTIVATION_MEMBER'};
+    }
+    if(member.employmentStatus!=='LEFT')return {error:'MEMBER_NOT_LEFT'};
+    const others=store.members.filter(item=>item.id!==memberId&&item.active&&item.employmentStatus!=='LEFT');
+    if(member.role==='MANAGER'&&others.some(item=>item.role==='MANAGER'&&item.teamId===member.teamId)){
+      return {error:'TEAM_MANAGER_EXISTS'};
+    }
+    if(member.crmEmployeeId&&others.some(item=>item.crmEmployeeId===member.crmEmployeeId)){
+      return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
+    }
+    const previous={active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,tokenVersion:member.tokenVersion};
+    member.active=true;
+    member.employmentStatus='IN_SERVICE';
+    member.leftAt=null;
+    member.tokenVersion=(member.tokenVersion??0)+1;
+    try{
+      await store.save({requireRecoveryFile:false});
+    }catch(error){
+      Object.assign(member,previous);
+      throw error;
+    }
+    await audit(id,'MEMBER_REACTIVATE','MEMBER',member.id,{previousLeftAt:previous.leftAt,teamId:member.teamId,role:member.role});
+    return publicMember(member);
+  }
+
   @Patch('admin/leave-requests/:id') async reviewLeaveRequest(@Headers('x-demo-user') id:string|undefined,@Param('id') requestId:string,@Body() body:any) {
     const actor=currentUser(id);if(!isTeamAdmin(actor))return {error:'FORBIDDEN'};
     const request=store.leaveRequests.find(item=>item.id===requestId);if(!request)return {error:'NOT_FOUND'};if(request.status!=='PENDING')return {error:'LEAVE_REQUEST_ALREADY_REVIEWED'};
@@ -295,12 +329,16 @@ export class OrganizationController {
     if(crmEmployeeId&&store.members.some((item)=>item.id!==memberId&&item.active&&item.crmEmployeeId===crmEmployeeId))return {error:'DUPLICATE_CRM_EMPLOYEE_ID'};
     if(role==='MANAGER'&&!teamId)return {error:'MANAGER_TEAM_REQUIRED'};
     if(role==='MANAGER'&&store.members.some((item)=>item.id!==memberId&&item.active&&item.role==='MANAGER'&&item.teamId===teamId))return {error:'TEAM_MANAGER_EXISTS'};
-    if(body.employmentStatus==='LEFT'&&member.employmentStatus!=='LEFT')return {error:'LEAVE_APPROVAL_REQUIRED'};
-    const employmentStatus:'IN_SERVICE'|'LEFT'=body.employmentStatus===undefined?member.employmentStatus:body.employmentStatus==='LEFT'?'LEFT':'IN_SERVICE';
-    const employmentChanged=employmentStatus!==member.employmentStatus;const nextActive=employmentStatus==='LEFT'?false:body.active===undefined?(employmentChanged?true:member.active):body.active;
-    const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active||employmentChanged;
+    // Employment changes must go through the dedicated, audited actions.
+    const employmentStatus=member.employmentStatus;
+    if(body.employmentStatus!==undefined&&body.employmentStatus!==employmentStatus){
+      return {error:employmentStatus==='LEFT'?'MEMBER_REACTIVATION_REQUIRED':'LEAVE_APPROVAL_REQUIRED'};
+    }
+    if(employmentStatus==='LEFT'&&body.active===true)return {error:'MEMBER_REACTIVATION_REQUIRED'};
+    const nextActive=employmentStatus==='LEFT'?false:body.active??member.active;
+    const securityChanged=username!==member.username||role!==member.role||teamId!==member.teamId||nextActive!==member.active;
     const joinedAt=body.joinedAt===undefined?member.joinedAt:/^\d{4}-\d{2}-\d{2}$/.test(String(body.joinedAt))?new Date(`${body.joinedAt}T00:00:00+08:00`).toISOString():member.joinedAt;
-    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:['MANAGER','OPERATOR'].includes(role)?(body.permissions===undefined?member.permissions:updatedMemberPermissions(role,body.permissions,role===member.role?member.permissions:[])):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,employmentStatus,leftAt:employmentStatus==='LEFT'?(member.leftAt??new Date().toISOString()):null,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
+    const manualJoinedAtChanged=body.joinedAt!==undefined;const managerChanged=role==='MANAGER'&&(member.role!=='MANAGER'||teamId!==member.teamId);Object.assign(member,{name:body.name===undefined?member.name:String(body.name).trim(),username,crmEmployeeId,role,teamId,active:nextActive,permissions:['MANAGER','OPERATOR'].includes(role)?(body.permissions===undefined?member.permissions:updatedMemberPermissions(role,body.permissions,role===member.role?member.permissions:[])):[],joinedAt,joinedAtSource:manualJoinedAtChanged?'MANUAL':member.joinedAtSource,managerAssignedAt:role==='MANAGER'?(managerChanged?new Date().toISOString():member.managerAssignedAt??new Date().toISOString()):null,id:member.id});
     if(securityChanged)member.tokenVersion++;await store.save();if(crmEmployeeId)await syncJoinedAt(this.crm, [member]); await audit(id,'MEMBER_UPDATE','MEMBER',member.id,{name:member.name,role:member.role,teamId:member.teamId,active:member.active,employmentStatus:member.employmentStatus,leftAt:member.leftAt,joinedAtSource:member.joinedAtSource}); return publicMember(member);
   }
 

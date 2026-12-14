@@ -37,6 +37,8 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
   const [usernameAutoFill,setUsernameAutoFill]=useState(true);
   const [memberQuery,setMemberQuery]=useState('');
   const [detailMemberId,setDetailMemberId]=useState<string>();
+  const [reactivationId,setReactivationId]=useState<string>();
+  const [reactivating,setReactivating]=useState(false);
   const [memberRoleFilter,setMemberRoleFilter]=useState<'ALL'|'MANAGER'|'OPERATOR'>('ALL');
   const [memberEmploymentFilter,setMemberEmploymentFilter]=useState<'IN_SERVICE'|'LEFT'|'ALL'>('IN_SERVICE');
   const [memberBrandFilter,setMemberBrandFilter]=useState<BrandKey>('ALL');
@@ -113,12 +115,46 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
     } finally { setSaving(false); }
   };
   const toggle = async (m: User) => {
-    await api(`/admin/members/${m.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ active: !m.active }),
-    });
+    try {
+      await api(`/admin/members/${m.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ active: !m.active }),
+      });
+    } catch (error) {
+      msg.error(error instanceof Error&&error.message==='MEMBER_REACTIVATION_REQUIRED'
+        ? '该成员已离职，请刷新成员列表，由总超管办理恢复在职。'
+        : '登录状态更新失败，请刷新成员列表后重试。');
+      return;
+    }
     msg.success(m.active ? "成员已停用" : "成员已启用");
     await data.refreshDirectory();
+  };
+  const reactivateMember=async()=>{
+    const member=reactivationTarget;
+    if(!member||reactivating)return;
+    setReactivating(true);
+    try{
+      await api(`/admin/members/${member.id}/reactivate`,{
+        method:'POST',body:JSON.stringify({confirmed:true}),
+      });
+      setReactivationId(undefined);
+      setDetailMemberId(undefined);
+      try{
+        await data.refreshDirectory();
+        msg.success(`${member.name} 已恢复在职并启用账号`);
+      }catch{
+        msg.warning(`${member.name} 已恢复在职并启用账号，成员列表暂未更新，请刷新页面。`);
+      }
+    }catch(error){
+      const code=error instanceof Error?error.message:'';
+      msg.error(({
+        DUPLICATE_CRM_EMPLOYEE_ID:'该 CRM 员工 ID 已绑定其他在职账号，请核对后再恢复。',
+        TEAM_MANAGER_EXISTS:'该小组已有在职组长，请先编辑成员的身份或所属小组。',
+        MEMBER_NOT_LEFT:'该成员已在职，请刷新成员列表。',
+        INVALID_REACTIVATION_MEMBER:'请先核对成员身份和所属小组。',
+        FORBIDDEN:'仅总超管可恢复已离职成员。',
+      } as Record<string,string>)[code]??'未能确认恢复结果，请刷新成员列表后查看。');
+    }finally{setReactivating(false);}
   };
   const resetPassword = async () => {
     try {
@@ -174,7 +210,6 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
     editForm.setFieldsValue({
       name:member.name,username:member.username,crmEmployeeId:member.crmEmployeeId??undefined,
       role:member.role,teamId:member.teamId??undefined,joinedAt:dayjs(member.joinedAt),
-      employmentStatus:member.employmentStatus??(member.active?'IN_SERVICE':'LEFT'),
       ...memberPermissionValues(member.role,member.permissions),
     });
   };
@@ -275,6 +310,17 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
   const pendingLeaveFor=(memberId:string)=>leaveRequests.find(request=>request.memberId===memberId&&request.status==='PENDING');
   const canDirectLeave=(member:User)=>isGlobalAdmin&&!!member.teamId&&
     (member.role==='MANAGER'||member.role==='OPERATOR')&&member.employmentStatus==='IN_SERVICE';
+  const canReactivate=(member:User)=>isGlobalAdmin&&member.employmentStatus==='LEFT'&&
+    (member.role==='MANAGER'||member.role==='OPERATOR');
+  const openReactivation=(member:User)=>{
+    if(!scopedTeams.some(team=>team.id===member.teamId)){
+      msg.info('请先设置所属小组，保存后再恢复在职。');
+      openEdit(member);
+      return;
+    }
+    setReactivationId(member.id);
+  };
+  const reactivationTarget=scopedMembers.find(member=>member.id===reactivationId&&canReactivate(member));
   const openLeaveForm=(member:User)=>{
     const pending=pendingLeaveFor(member.id);
     setDirectLeaveDate(undefined);
@@ -360,6 +406,8 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
                   <div className="team-directory-member-identity">
                     <Button type="text" className="team-directory-team-link" onClick={()=>setDetailMemberId(member.id)}>{member.name}</Button>
                     <NewcomerTag value={newcomerInfo(member.joinedAt)}/>
+                    {canReactivate(member)&&<Button size="small" type="link" aria-label={`恢复${member.name}在职并启用账号`}
+                      onClick={()=>openReactivation(member)}>恢复在职</Button>}
                   </div>
                   <div className="team-member-account" title={member.username}>{member.username}</div>
                   <div className="team-directory-mobile-stats">
@@ -393,6 +441,7 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
             {canRequestLeave(detailMember)&&<Button danger disabled={!!pendingLeaveFor(detailMember.id)}
               onClick={()=>openLeaveForm(detailMember)}>{pendingLeaveFor(detailMember.id)?'离职待审批':'申请离职'}</Button>}
             {canDirectLeave(detailMember)&&<Button danger onClick={()=>openLeaveForm(detailMember)}>办理离职</Button>}
+            {canReactivate(detailMember)&&<Button type="primary" onClick={()=>openReactivation(detailMember)}>恢复在职并启用</Button>}
             {canEditOrganization&&canEditMember(detailMember)&&detailMember.employmentStatus!=='LEFT'&&<Button danger={detailMember.active}
               disabled={detailMember.id==='u-admin'} onClick={()=>void toggle(detailMember)}>{detailMember.active?'停用':'启用'}</Button>}
           </Space>
@@ -405,6 +454,18 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
             &&<div className="team-member-danger"><Button danger type="link" onClick={()=>setDeletingMember(detailMember)}>删除成员</Button></div>}
         </div>}
       </Drawer>
+      <Modal title="恢复在职并启用账号" open={!!reactivationTarget} onOk={reactivateMember}
+        okText="确认恢复并启用" cancelText="取消" confirmLoading={reactivating}
+        onCancel={()=>{if(!reactivating)setReactivationId(undefined);}} cancelButtonProps={{disabled:reactivating}}>
+        {reactivationTarget&&<>
+          <Typography.Paragraph>
+            <strong>{reactivationTarget.name}（{reactivationTarget.username}）</strong>
+            {' · '}{memberTeamName(reactivationTarget)} · {memberRoleLabel[reactivationTarget.role]}
+          </Typography.Paragraph>
+          <Typography.Paragraph>确认后，该成员将恢复在职，可用原账号重新登录。原入职日期和离职审批记录都会保留。</Typography.Paragraph>
+          {departmentHeads.has(reactivationTarget.id)&&<Alert type="warning" showIcon message="该成员仍登记为部门负责人，恢复后可能重新获得部门管理权限。"/>}
+        </>}
+      </Modal>
       <Modal
         title="新增成员"
         open={open}
@@ -478,7 +539,9 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
           <Form.Item label="CRM员工ID" name="crmEmployeeId" extra="保存后优先同步CRM账号创建时间"><Input /></Form.Item>
           {groupManager?<Typography.Text type="secondary">组长仅可修改本组业务专员的姓名、登录账号与 CRM 员工 ID；入职日期、在职状态、身份和团队由超管统一维护。</Typography.Text>:<><Form.Item label="备用入职日期" name="joinedAt" rules={[{required:true,message:'请选择入职日期'}]} extra={editing?.joinedAtSource==='CRM'?'当前入职时间来自CRM；修改后如CRM员工ID有效，仍会以CRM时间为准。':'当前为手工维护时间'}><DatePicker format="YYYY年M月D日" style={{width:'100%'}}/></Form.Item>
           <Form.Item label="在职状态"><Input value={editing?.employmentStatus==='LEFT'?'已离职':'在职'} disabled /></Form.Item>
-          <Typography.Paragraph type="secondary">请到成员详情办理离职或提交审批。离职日期应与企业微信一致。</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{editing?.employmentStatus==='LEFT'
+            ? '保存资料不会启用账号。需要恢复在职时，请由总超管在成员详情中操作。'
+            : '请到成员详情办理离职或提交审批。离职日期应与企业微信一致。'}</Typography.Paragraph>
           <Form.Item label="身份" name="role" rules={[{required:true}]}><Select options={[{label:"业务专员",value:"OPERATOR"},{label:"组长",value:"MANAGER"}]} onChange={role=>editing&&role===editing.role?editForm.setFieldsValue(memberPermissionValues(editing.role,editing.permissions)):resetPermissions(editForm,role as Role)} /></Form.Item>
           <Form.Item label="所属团队" name="teamId" rules={[{required:true,message:"请选择所属团队"}]}><Select options={data.teams.map((team)=>({label:team.name,value:team.id}))} /></Form.Item>
           <Form.Item noStyle shouldUpdate={(previous,current)=>previous.role!==current.role}>{({getFieldValue})=>{
@@ -518,7 +581,7 @@ export function TeamPage({ data }: { data: WorkspaceData }) {
           {title:'小组',dataIndex:'teamId',width:120,render:teamName},
           {title:'离职日期',dataIndex:'leaveDate',width:120,render:(value:string)=>dayjs(value).format('YYYY年M月D日')},
           {title:'发起人',dataIndex:'requesterName',width:110},
-          {title:'状态',dataIndex:'status',width:110,render:(value:LeaveRequest['status'])=><Tag color={value==='APPROVED'?'green':value==='REJECTED'?'default':'gold'}>{value==='PENDING'?'待审批':value==='APPROVED'?'已离职':'已驳回'}</Tag>},
+          {title:'审批状态',dataIndex:'status',width:110,render:(value:LeaveRequest['status'])=><Tag color={value==='APPROVED'?'green':value==='REJECTED'?'default':'gold'}>{value==='PENDING'?'待审批':value==='APPROVED'?'已批准':'已驳回'}</Tag>},
           {title:'操作',width:180,render:(_:unknown,row:LeaveRequest)=>row.status==='PENDING'?<Space><Button size="small" loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'REJECT')}>驳回</Button><Button size="small" type="primary" danger loading={leaveSaving} onClick={()=>void reviewLeaveRequest(row,'APPROVE')}>批准离职</Button></Space>:<div>{row.reviewerName??'—'}{row.reviewedAt&&<div><Typography.Text type="secondary">{leaveRecordTime.format(new Date(row.reviewedAt))}</Typography.Text></div>}</div>},
         ]}/>
       </Modal>
