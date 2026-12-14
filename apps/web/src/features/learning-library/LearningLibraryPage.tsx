@@ -1,6 +1,5 @@
-import {RefreshDataButton} from '../../shared/components/RefreshDataButton';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Drawer, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Card, Drawer, Space, Tabs, Tooltip, Typography, message } from 'antd';
 import { EditOutlined, PlusOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
 import { api } from '../../api';
 import type { LibraryOptions, LibraryResource } from '../../types';
@@ -9,7 +8,7 @@ import { LibraryBrowse, LibraryCard } from './LibraryBrowse';
 import { LibraryDetail } from './LibraryDetail';
 import { LibraryEditor } from './LibraryEditor';
 import { LibraryReview } from './LibraryReview';
-import { formatDateTime, libraryErrorText, memberName, scopeLabelForViewer, statusLabel, type LibraryWorkspaceData } from './library-shared';
+import { formatDateTime, libraryErrorText, memberName, statusLabel, type LibraryWorkspaceData } from './library-shared';
 import './learning-library.css';
 
 // 已发布稿件也允许编辑：编辑器会先开一个待审新版本，旧版本在审核期间继续对同事可见。
@@ -45,7 +44,7 @@ function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }
     setSubmittingId(item.id);
     try {
       const updated = await api<LibraryResource>(`/learning-library/resources/${item.id}/submit`, { method: 'POST' });
-      message.success(`已提交审核，当前状态：${statusLabel(updated.status)}`);
+      message.success(statusLabel(updated.status));
       setReloadToken((value) => value + 1);
     } catch (reason) {
       message.error(libraryErrorText(reason, '提交审核没有成功，请稍后重试。'));
@@ -71,7 +70,7 @@ function MySubmissions({ data, options, refreshToken, onOpen, onEdit, onCreate }
         <Space wrap size={6}>
           <Button size="small" onClick={() => onOpen(item.id)}>查看</Button>
           {editableStatuses.includes(item.status) && <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(item.id)}>编辑</Button>}
-          {editableStatuses.includes(item.status) && <Button size="small" type="primary" icon={<SendOutlined />} loading={submittingId === item.id} onClick={() => void submitForReview(item)}>提交审核</Button>}
+          {(item.status === 'DRAFT' || item.status === 'CHANGES_REQUESTED') && <Button size="small" type="primary" icon={<SendOutlined />} loading={submittingId === item.id} onClick={() => void submitForReview(item)}>{options.publishesDirectly ? '直接发布' : '提交审核'}</Button>}
         </Space>
         {item.status === 'CHANGES_REQUESTED' && <Alert type="error" showIcon message="被退回" description={item.reviewNote || '审核人没有填写原因，请联系审核人确认。'} />}
         {item.status === 'PENDING_REVIEW' && <Typography.Text type="secondary">已提交，等待超管审核</Typography.Text>}
@@ -142,41 +141,21 @@ export default function LearningLibraryPage({ data }: { data: LibraryWorkspaceDa
   if (error || !options) return <div className="page"><Card className="panel"><FeedbackState kind="error" title="学习库暂时无法打开" detail={error} onRetry={() => setReloadToken((value) => value + 1)} /></Card></div>;
 
   return <div className="page library-page">
-    <section className="library-hero">
-      <div>
-        <Typography.Text className="library-eyebrow">LEARNING LIBRARY</Typography.Text>
-        <Typography.Title level={2}>学习库</Typography.Title>
-        <Typography.Paragraph>按业务问题找可复用的经验：分类浏览、搜索筛选、图文与视频资料。阅读与收藏只是参考资料，不计入课程进度与学习完成率。</Typography.Paragraph>
-        <Space wrap size={6}>
-          <Typography.Text className="library-hero-note">你可阅读：</Typography.Text>
-          {options.scopes.map((scope) => <Tag key={scope.code} color="blue">{scope.label}</Tag>)}
-        </Space>
-      </div>
-      <div className="library-hero-actions">
-        {options.writableScopes.length > 0
-          ? <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => openEditor()}>新建投稿</Button>
-          : <Tooltip title="投稿只能写到自己所属品牌，由服务端按团队归属判定。没有可投稿范围通常是团队归属没配置，请联系管理员核对。">
-            <Button size="large" icon={<PlusOutlined />} disabled>新建投稿</Button>
-          </Tooltip>}
-        <RefreshDataButton size="large" icon={<ReloadOutlined />} onClick={bumpRefresh}>刷新</RefreshDataButton>
-        <Typography.Text className="library-hero-note">
-          {options.writableScopes.length === 0
-            ? '你的账号没有可投稿范围，请联系管理员核对团队归属'
-            : options.choosesBrandScope
-              ? `你可以投稿到：${options.writableScopes.map((scope) => scope.label).join(' / ')}（在新建时选择）`
-              : `你的投稿范围：${scopeLabelForViewer(options.writableScopes[0].code, data.user)}`}
-        </Typography.Text>
-        {options.publishesDirectly && options.writableScopes.length > 0 && <Typography.Text className="library-hero-note">总超管投稿不经审核：提交后直接发布。</Typography.Text>}
-      </div>
-    </section>
-
     <Tabs
+      className="library-sections"
+      tabBarExtraContent={<Space size={8}>
+        {activeTab !== 'REVIEW' && <Button type="text" shape="circle" aria-label="刷新学习库" icon={<ReloadOutlined />} onClick={bumpRefresh} />}
+        <Tooltip title={!options.writableScopes.length ? '没有可投稿范围，请联系管理员核对团队归属' : undefined}>
+          <Button type="primary" shape="round" disabled={!options.writableScopes.length}
+            icon={<PlusOutlined />} onClick={() => openEditor()}>新建投稿</Button>
+        </Tooltip>
+      </Space>}
       activeKey={activeTab}
       onChange={switchTab}
       items={[
         {
           key: 'BROWSE',
-          label: '浏览',
+          label: '发现',
           children: visitedTabs.includes('BROWSE') ? <LibraryBrowse data={data} options={options} refreshToken={refreshToken} onOpen={openDetail} /> : null,
         },
         {

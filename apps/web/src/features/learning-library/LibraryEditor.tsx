@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Alert, Button, Card, DatePicker, Drawer, Input, Modal, Progress, Select, Space, Spin, Tag, Typography, Upload, message } from 'antd';
-import { CloudUploadOutlined, DeleteOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { PlusOutlined, DeleteOutlined, FileTextOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
-import { LibraryBodyView, LibraryMediaGallery, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, libraryModules, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { LibraryBodyView, SensitiveNotice } from './LibraryDetail';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, libraryModules, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, signedUrl, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { LibraryNotePreview } from './LibraryNotePreview';
+import { videoMedia } from './LibraryCover';
 import './learning-library.css';
+import './library-studio.css';
 
 const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoMimeTypes = ['video/mp4'];
@@ -46,7 +49,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
 }) {
   const [id, setId] = useState(resourceId);
   const [category, setCategory] = useState<LibraryCategory>();
-  const [form, setForm] = useState<LibraryForm>();
+  const [form, setForm] = useState<LibraryForm | undefined>(options.forms.find(item => item.code === 'IMAGE_TEXT')?.code);
   // 只有总超管能自选发布范围；其他人由服务端按团队归属写死。
   const [brandScope, setBrandScope] = useState<LibraryBrandScope | undefined>(options.writableScopes[0]?.code);
   const [creating, setCreating] = useState(false);
@@ -62,6 +65,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [loadToken, setLoadToken] = useState(0);
   const [busy, setBusy] = useState<'save' | 'submit' | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
+  const [showSaved, setShowSaved] = useState(false);
   const [preview, setPreview] = useState(false);
   const [submittedStatus, setSubmittedStatus] = useState<LibraryResource['status']>();
   const [confirmClose, setConfirmClose] = useState(false);
@@ -252,7 +256,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     setBusy('save');
     try {
       await persistDraft();
-      message.success('草稿已保存（正文保存在私有对象存储，数据库只留索引）');
+      message.success('草稿已保存');
       onSaved(id);
       return true;
     } catch (error) {
@@ -285,10 +289,11 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   };
 
   const focusFirstBlockingField = (issue: string) => {
+    setPreview(false);
     const targetId = issue.includes('标题') ? 'library-editor-title'
       : issue.includes('摘要') ? 'library-editor-summary'
         : issue.includes('正文') ? 'library-editor-body'
-          : 'library-editor-media';
+          : issue.includes('统计日期') ? 'library-editor-date' : 'library-editor-media';
     window.requestAnimationFrame(() => {
       const target = document.getElementById(targetId);
       target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -404,6 +409,10 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     return { server, local };
   }, [detail, bodyText]);
 
+  const refreshMedia = () => {
+    if (id) void loadDetail(id, false).catch(reason => message.error(libraryErrorText(reason, '媒体读取失败，请重试。')));
+  };
+
   const delegated = !!detail && detail.isAuthor === false && detail.canEdit;
   const authorLabel = detail ? memberNameOrId(data.members, detail.authorId) : '';
   const title = submittedStatus
@@ -415,7 +424,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       rootClassName="library-editor-drawer"
       open={open}
       onClose={close}
-      width={920}
+      width="min(1260px, 100vw)"
       // 编辑器从“资料详情”抽屉中打开时，必须高于详情抽屉及其遮罩。
       // 否则视觉上在最前面，实际点击却会被下层遮罩截走。
       zIndex={1200}
@@ -438,19 +447,22 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
             </Button>
           </Space>
           <Space>
-            <Button icon={<EyeOutlined />} onClick={() => setPreview((value) => !value)}>{preview ? '收起预览' : '预览效果'}</Button>
-            <Button onClick={close}>关闭</Button>
+            <Button className="library-mobile-preview" icon={<EyeOutlined />} onClick={() => setPreview((value) => !value)}>{preview ? '继续编辑' : '预览'}</Button>
+            <Button className="library-studio-close" onClick={close}>关闭</Button>
           </Space>
         </div>
       </div> : undefined}
     >
       {!id && <Card className="panel library-editor-create">
-        <Alert
-          type="info"
-          showIcon
-          message="投稿前先确定分类、内容形式与发布范围"
-          description="这三项在草稿建立后不能再修改（接口只允许修改标题、摘要、标签、统计日期与正文媒体），请确认后再创建。"
-        />
+        <h2>选择投稿形式</h2>
+        <div className="library-form-options">
+          {options.forms.map(({ code, label }) => <button type="button" key={code}
+            aria-pressed={form === code} onClick={() => setForm(code)}>
+            {code === 'TEXT' ? <FileTextOutlined /> : code === 'VIDEO' ? <VideoCameraOutlined /> : <PictureOutlined />}
+            <strong>{label}</strong>
+            <small>{code === 'TEXT' ? '纯文字笔记' : code === 'VIDEO' ? '1 个 MP4 视频' : '至少 1 张图片'}</small>
+          </button>)}
+        </div>
         {options.writableScopes.length === 0
           ? <Alert className="library-editor-blocked" type="warning" showIcon message="当前账号没有可投稿的品牌范围" description="投稿只能写到你自己所属的品牌，由服务端根据团队归属判定。如果这是误判（例如你的团队归属没有配置），请联系管理员核对后再投稿。" />
           : <>
@@ -470,19 +482,6 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
               />
             </div>
             <div className="library-editor-create-row">
-              <Typography.Text>内容形式</Typography.Text>
-              <Select
-                placeholder="纯文字 / 图文 / 视频"
-                style={{ width: '100%' }}
-                value={form}
-                onChange={setForm}
-                options={options.forms.map((item) => ({
-                  value: item.code,
-                  label: item.code === 'TEXT' ? '纯文字（不需要图片视频）' : item.code === 'IMAGE_TEXT' ? '图文（至少 1 张图片）' : '视频（1 个 MP4，附文字摘要）',
-                }))}
-              />
-            </div>
-            <div className="library-editor-create-row">
               <Typography.Text>发布范围</Typography.Text>
               {options.choosesBrandScope
                 ? <>
@@ -495,11 +494,12 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
                       label: item.code === 'SHARED' ? '共享资料' : item.label,
                     }))}
                   />
-                  <Typography.Text type="secondary">你是总超管，可以自己决定发布范围。范围建立后不能再改，需要更换请新建投稿。</Typography.Text>
+                  <Typography.Text type="secondary">请确认同事可见的范围。</Typography.Text>
                 </>
-                : <Typography.Text><Tag color="purple">{options.writableScopes[0] ? scopeLabelForViewer(options.writableScopes[0].code, data.user) : '未确定'}</Tag>资料范围由服务端按你的团队归属判定，不能自行指定。</Typography.Text>}
+                : <Typography.Text><Tag color="purple">{options.writableScopes[0] ? scopeLabelForViewer(options.writableScopes[0].code, data.user) : '未确定'}</Tag>按所属团队确定。</Typography.Text>}
             </div>
-            <Button type="primary" size="large" loading={creating} onClick={() => void createDraft()}>建立草稿并继续</Button>
+            <p>草稿建立后，投稿形式、业务分类和发布范围将固定。{options.publishesDirectly ? '提交后直接发布。' : '审核通过后发布。'}</p>
+            <Button type="primary" shape="round" size="large" loading={creating} onClick={() => void createDraft()}>建立草稿并继续</Button>
           </>}
       </Card>}
 
@@ -515,6 +515,8 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       />}
 
       {id && !loadError && <Spin spinning={loading}>
+        <div className={`library-studio${preview ? ' is-previewing' : ''}`}>
+        <div className="library-studio-main">
         {delegated && !submittedStatus && <Alert
           className="library-editor-submitted"
           type="warning"
@@ -549,93 +551,40 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </Space>}
         />}
 
-        <Card className="panel library-editor-section" title="基本信息">
-          <div className="library-editor-facts">
-            <span>业务分类<Tag color="purple">{category ? categoryLabels[category] : '—'}</Tag></span>
-            <span>内容形式<Tag>{form ? formLabels[form] : '—'}</Tag></span>
-            <span>发布范围<Tag color="purple">{brandScope ? scopeLabelForViewer(brandScope, data.user) : '未确定'}</Tag></span>
+        {form && form !== 'TEXT' && <section id="library-editor-media" className="library-studio-panel">
+          <div className="library-media-heading">
+            <h3>{form === 'VIDEO' ? '视频与配图' : '图片编辑'} <small>{imageCount} / {limits.maxImages} 张</small></h3>
+            <Button type="text" size="small" onClick={refreshMedia} icon={<ReloadOutlined />}>刷新媒体</Button>
           </div>
-          <div className="library-editor-field">
-            <Typography.Text>标题（必填）</Typography.Text>
-            <Input id="library-editor-title" maxLength={200} showCount placeholder="例如：私信开场三句话，把「在吗」换成具体需求" value={meta.title} onChange={(event) => setMeta((current) => ({ ...current, title: event.target.value }))} disabled={!!submittedStatus} />
-          </div>
-          <div className="library-editor-field">
-            <Typography.Text>摘要：这篇能解决什么问题（必填，卡片首屏会显示这一句）</Typography.Text>
-            <Input.TextArea id="library-editor-summary" rows={2} maxLength={500} showCount placeholder="用一句话说明适用场景与解决方式，例如：新客私信第一句不知道说什么时，用这三句话把回复率提上来。" value={meta.summary} onChange={(event) => setMeta((current) => ({ ...current, summary: event.target.value }))} disabled={!!submittedStatus} />
-          </div>
-          <div className="library-editor-field">
-            <Typography.Text>标签（可选，最多 20 个，用于搜索）</Typography.Text>
-            <Select mode="tags" style={{ width: '100%' }} placeholder="回车添加标签，例如：私信 / 开场 / 复购" value={meta.tags} onChange={(value: string[]) => setMeta((current) => ({ ...current, tags: value.slice(0, 20) }))} disabled={!!submittedStatus} />
-          </div>
-          {category === 'DAILY_LEAD_TOP' && <div className="library-editor-field">
-            <Typography.Text>统计日期（「每日客资 TOP 分享」必填）</Typography.Text>
-            <DatePicker
-              style={{ width: 220 }}
-              value={meta.statisticDate ? dayjs(meta.statisticDate) : undefined}
-              onChange={(value) => setMeta((current) => ({ ...current, statisticDate: value ? value.format('YYYY-MM-DD') : undefined }))}
-              disabled={!!submittedStatus}
-            />
-            <Typography.Text type="secondary">审核人会核对数字来源；请勿把不确定的 CRM 数字写成实时排名。</Typography.Text>
-          </div>}
-        </Card>
-
-        <Card className="panel library-editor-section" title="正文">
-          {bodyMissing && <Typography.Text type="secondary" className="library-editor-note">这篇稿件还没有保存过正文：直接写在下面，保存草稿或提交审核时会把正文作为对象上传到私有 OSS。</Typography.Text>}
-          <Input.TextArea
-            id="library-editor-body"
-            rows={12}
-            value={bodyText}
-            disabled={!!submittedStatus}
-            placeholder="写下可复用的做法：适用场景、具体步骤、话术原文、注意事项。第一版正文是纯文本，不会执行任何脚本或外链。"
-            onChange={(event) => setBodyText(event.target.value)}
-          />
-          <div className="library-editor-hint">
-            <Typography.Text type={bodyText.length > limits.maxTextChars ? 'danger' : 'secondary'}>
-              {bodyText.length} / {limits.maxTextChars} 字（约 {formatBytes(bodyObjectSize(bodyText))}）
-            </Typography.Text>
-            <Typography.Text type="secondary">正文会作为对象直传私有 OSS，工作台只保存索引；不会把完整正文写进数据库。</Typography.Text>
-          </div>
-        </Card>
-
-        <Card id="library-editor-media" className="panel library-editor-section" title="封面与媒体">
-          <Alert
-            className="library-editor-limits"
-            type="info"
-            showIcon
-            message="上传前请先确认限额"
-            description={<ul>
-              <li>单篇最多 {limits.maxImages} 张图片，每张不超过 {formatBytes(limits.maxImageBytes)}，仅支持 JPG / PNG / WebP。</li>
-              <li>视频最多 {limits.maxVideos} 个，仅支持 MP4（H.264），不超过 {formatBytes(limits.maxVideoBytes)}，时长不限。</li>
-              <li>正文建议不超过 {limits.maxTextChars} 字；文件走浏览器直传私有 OSS，工作台不中转媒体。</li>
-              <li>已上传的媒体第一版不支持删除，请确认后再上传。</li>
-            </ul>}
-          />
           <div className="library-editor-upload-row">
-            <Upload accept="image/jpeg,image/png,image/webp" showUploadList={false} disabled={!id || !!submittedStatus || form === 'TEXT'} beforeUpload={(file) => { void pickFile('COVER', file); return false; }}>
-              <Button icon={<PictureOutlined />} disabled={!id || !!submittedStatus || form === 'TEXT'}>上传封面（{detail?.coverUrl ? '已上传，可替换' : '未上传'}）</Button>
+            {form === 'VIDEO' && <>
+              <input ref={videoFileInputRef} className="library-video-file-input" type="file"
+                accept="video/mp4" tabIndex={-1} aria-hidden="true" onChange={onVideoFileSelected} />
+              <Button className="library-media-tile" disabled={!!submittedStatus || videoCount >= limits.maxVideos || pendingVideo}
+                onClick={chooseVideoFile}><VideoCameraOutlined />{videoCount ? '已上传视频' : '上传视频'}</Button>
+            </>}
+            <Upload accept="image/jpeg,image/png,image/webp" multiple showUploadList={false}
+              disabled={!!submittedStatus || imageCount >= limits.maxImages}
+              beforeUpload={file => { void pickFile('IMAGE', file); return false; }}>
+              <Button className="library-media-tile" disabled={!!submittedStatus || imageCount >= limits.maxImages}>
+                <PlusOutlined />添加图片</Button>
             </Upload>
-            <Upload accept="image/jpeg,image/png,image/webp" multiple showUploadList={false} disabled={!id || !!submittedStatus || form === 'TEXT'} beforeUpload={(file) => { void pickFile('IMAGE', file); return false; }}>
-              <Button icon={<CloudUploadOutlined />} disabled={!id || !!submittedStatus || form === 'TEXT'}>上传图片（{imageCount}/{limits.maxImages}）</Button>
+            {detail?.media.filter(entry => !videoMedia(entry)).map((entry, index) =>
+              <span key={entry.index} className="library-media-tile">
+                {entry.url ? <img alt={`图片 ${index + 1}`} src={signedUrl(entry.url)} /> : '待刷新'}
+                <b>{index + 1}</b>
+              </span>)}
+            <Upload accept="image/jpeg,image/png,image/webp" showUploadList={false} disabled={!!submittedStatus}
+              beforeUpload={file => { void pickFile('COVER', file); return false; }}>
+              <Button className="library-media-tile" disabled={!!submittedStatus}>
+                {detail?.coverUrl ? <><img alt="封面" src={signedUrl(detail.coverUrl)} /><b>替换封面</b></> : <><PictureOutlined />上传封面</>}
+              </Button>
             </Upload>
-            <input
-              ref={videoFileInputRef}
-              className="library-video-file-input"
-              type="file"
-              accept="video/mp4"
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={onVideoFileSelected}
-            />
-            <Button
-              icon={<VideoCameraOutlined />}
-              disabled={!id || !!submittedStatus || form !== 'VIDEO' || videoCount >= limits.maxVideos || pendingVideo}
-              onClick={chooseVideoFile}
-            >上传视频（{videoCount}/{limits.maxVideos}）</Button>
           </div>
-          {form === 'TEXT' && <Typography.Text type="secondary">当前是纯文字稿件：不需要也不能上传图片或视频。</Typography.Text>}
-          {form === 'VIDEO' && videoCount === 0 && <Typography.Text type="warning">发布前还需要上传 1 个 MP4（H.264）视频；选择文件后会在这里显示上传进度与失败原因。</Typography.Text>}
+          <small>图片支持 JPG、PNG、WebP，每张不超过 {formatBytes(limits.maxImageBytes)}。
+            {form === 'VIDEO' && `视频支持 MP4（H.264），不超过 ${formatBytes(limits.maxVideoBytes)}。`}
+            已上传的正文媒体无法删除，请先确认文件。{form === 'IMAGE_TEXT' && '未指定封面时使用首图。'}</small>
           {actionIssue && <Alert className="library-editor-media-issue" type="warning" showIcon message={actionIssue} />}
-
           {uploads.length > 0 && <div className="library-upload-list">
             {uploads.map((task) => <div className={`library-upload-item is-${task.status.toLowerCase()}`} key={task.key}>
               <div className="library-upload-info">
@@ -654,12 +603,45 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
             </div>)}
           </div>}
 
-          {detail && (detail.coverUrl || detail.media.length > 0) && <div className="library-editor-media">
-            <Typography.Text type="secondary">已挂到稿件上的媒体（读取地址短期有效，过期点「重新读取详情」即可重签）</Typography.Text>
-            <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={() => void loadDetail(id, false)} />
-          </div>}
-        </Card>
+        </section>}
 
+        <section className="library-studio-panel library-writing">
+          <Input id="library-editor-title" variant="borderless" aria-label="标题" maxLength={200} showCount
+            placeholder="填写标题，让同事一眼看懂主题" value={meta.title}
+            onChange={event => setMeta({ ...meta, title: event.target.value })} disabled={!!submittedStatus} />
+          <Input.TextArea id="library-editor-summary" variant="borderless" aria-label="摘要" autoSize={{ minRows: 2, maxRows: 5 }}
+            maxLength={500} showCount placeholder="摘要（必填） · 这篇笔记能解决什么问题？" value={meta.summary}
+            onChange={event => setMeta({ ...meta, summary: event.target.value })} disabled={!!submittedStatus} />
+          <Input.TextArea id="library-editor-body" variant="borderless" aria-label="正文" autoSize={{ minRows: 9, maxRows: 30 }}
+            value={bodyText} disabled={!!submittedStatus} placeholder="分享你的做法、话术或复盘心得，记得隐去客户信息。"
+            onChange={event => setBodyText(event.target.value)} />
+          <div className="library-editor-hint">
+            <Typography.Text type={bodyText.length > limits.maxTextChars ? 'danger' : 'secondary'}>
+              {bodyText.length} / {limits.maxTextChars} 字（约 {formatBytes(bodyObjectSize(bodyText))}）
+            </Typography.Text>
+          </div>
+          <Select mode="tags" aria-label="标签" style={{ width: '100%' }} placeholder="# 添加标签，回车确认，最多 20 个"
+            value={meta.tags} onChange={(tags: string[]) => setMeta({ ...meta, tags: tags.slice(0, 20) })} disabled={!!submittedStatus} />
+        </section>
+
+        <section className="library-studio-panel">
+          <h3>内容设置</h3>
+          <div className="library-editor-facts">
+            <span>业务分类<Tag color="purple">{category ? categoryLabels[category] : '—'}</Tag></span>
+            <span>内容形式<Tag>{form ? formLabels[form] : '—'}</Tag></span>
+            <span>发布范围<Tag color="purple">{brandScope ? scopeLabelForViewer(brandScope, data.user) : '未确定'}</Tag></span>
+          </div>
+          {category === 'DAILY_LEAD_TOP' && <div className="library-editor-field">
+            <Typography.Text>统计日期（「每日客资 TOP 分享」必填）</Typography.Text>
+            <DatePicker id="library-editor-date"
+              style={{ width: 220 }}
+              value={meta.statisticDate ? dayjs(meta.statisticDate) : undefined}
+              onChange={(value) => setMeta((current) => ({ ...current, statisticDate: value ? value.format('YYYY-MM-DD') : undefined }))}
+              disabled={!!submittedStatus}
+            />
+            <Typography.Text type="secondary">审核人会核对数字来源；请勿把不确定的 CRM 数字写成实时排名。</Typography.Text>
+          </div>}
+        </section>
         <SensitiveNotice hints={hints.server} />
         {hints.local.length > 0 && <Alert
           className="library-sensitive"
@@ -672,23 +654,17 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           </Space>}
         />}
 
-        {preview && <Card className="panel library-editor-section library-editor-preview" title="预览：同事看到的样子">
-          <Space wrap size={6}>
-            {category && <Tag color="purple">{categoryLabels[category]}</Tag>}
-            {form && <Tag>{formLabels[form]}</Tag>}
-            {brandScope && <Tag color="purple">{scopeLabelForViewer(brandScope, data.user)}</Tag>}
-          </Space>
-          <Typography.Title level={4}>{meta.title || '未命名资料'}</Typography.Title>
-          <Typography.Text type="secondary">投稿人：{detail ? memberName(data.members, detail.authorId, data.user?.id) : (data.user?.name ?? '我')} · 尚未发布</Typography.Text>
-          <p className="library-editor-preview-summary">{meta.summary || '还没有填写摘要。'}</p>
-          {meta.tags.length > 0 && <div className="library-detail-tags">{meta.tags.map((tag) => <Tag key={tag}>#{tag}</Tag>)}</div>}
-          {bodyText.trim() ? <div className="library-body-text">{bodyText}</div> : <Alert type="info" showIcon message="正文还是空的" />}
-          {detail && <LibraryMediaGallery coverUrl={detail.coverUrl} media={detail.media} form={detail.form} onReauthorize={() => void loadDetail(id, false)} />}
-        </Card>}
 
-        {!submittedStatus && <Card className="panel library-editor-section" title="已保存正文的阅读效果">
-          <LibraryBodyView bodyUrl={detail?.bodyUrl ?? null} onReauthorize={() => void reloadBody()} />
-        </Card>}
+        {!submittedStatus && !bodyMissing && detail?.bodyUrl && <details className="library-studio-panel"
+          onToggle={event => setShowSaved(event.currentTarget.open)}>
+          <summary>查看上次保存的正文</summary>
+          {showSaved && <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={() => void reloadBody()} />}
+        </details>}
+        </div>
+        {category && form && <LibraryNotePreview author={detail ? memberName(data.members, detail.authorId) : data.user?.name ?? '我'}
+          detail={detail} category={category} form={form} title={meta.title} summary={meta.summary}
+          tags={meta.tags} body={bodyText} onRefresh={refreshMedia} />}
+        </div>
       </Spin>}
     </Drawer>
 
