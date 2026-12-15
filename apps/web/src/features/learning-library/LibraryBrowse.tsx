@@ -62,6 +62,7 @@ export function LibraryCard({ item, onOpen, footnote, author, onFavorite }: Card
           {item.favorited ? <StarFilled /> : <StarOutlined />}
         </button> : <Tag color={statusColors[item.status]}>{statusLabels[item.status]}</Tag>}
       </div>
+      {item.lastPublishedUpdateAt && <small className="library-update-hint">案例更新 · {formatDateLabel(item.lastPublishedUpdateAt)}</small>}
       {footnote}
     </div>
   </article>;

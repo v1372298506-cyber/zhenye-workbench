@@ -47,3 +47,7 @@ export const reviewDecisionError = (approved: boolean, reason: string): string |
  */
 export const submitTargetStatus = (directPublish: boolean): ResourceStatus =>
   directPublish ? 'PUBLISHED' : 'PENDING_REVIEW';
+
+/** Draft/review timestamps must never announce an update to ordinary readers. */
+export const publishedUpdateAt = (revision: { status: ResourceStatus; version: number; reviewedAt: Date | null } | null | undefined): string | null =>
+  revision?.status === 'PUBLISHED' && revision.version > 1 && revision.reviewedAt ? revision.reviewedAt.toISOString() : null;

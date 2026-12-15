@@ -1,3 +1,5 @@
+import { LibraryBodyEditor } from './LibraryBodyEditor';
+import { bodyTextOf, emptyBody, type LibraryBody } from './library-body';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Alert, Button, Card, DatePicker, Drawer, Input, Modal, Progress, Select, Space, Spin, Tag, Typography, Upload, message } from 'antd';
 import { PlusOutlined, DeleteOutlined, FileTextOutlined, EyeOutlined, PictureOutlined, ReloadOutlined, SaveOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons';
@@ -5,7 +7,7 @@ import dayjs from 'dayjs';
 import { api, uploadToTicket } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryOptions, LibraryResource, LibraryUploadTicket } from '../../types';
 import { LibraryBodyView, SensitiveNotice } from './LibraryDetail';
-import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, libraryModules, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyObject, scopeLabelForViewer, signedUrl, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { bodyObjectSize, buildBodyObject, categoryLabels, formLabels, formatBytes, formatDuration, libraryErrorText, libraryModules, localBodyHints, memberName, memberNameOrId, probeVideoDurationMs, readBodyDocument, scopeLabelForViewer, signedUrl, statusColor, statusLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import { LibraryNotePreview } from './LibraryNotePreview';
 import { videoMedia } from './LibraryCover';
 import './learning-library.css';
@@ -56,8 +58,9 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const [detail, setDetail] = useState<LibraryResourceDetail>();
   const [meta, setMeta] = useState<Meta>(emptyMeta);
   const [snapshot, setSnapshot] = useState<Meta>(emptyMeta);
-  const [bodyText, setBodyText] = useState('');
-  const [savedBody, setSavedBody] = useState('');
+  const [body, setBody] = useState<LibraryBody>(emptyBody);
+  const bodyText = bodyTextOf(body);
+  const [savedBody, setSavedBody] = useState(() => JSON.stringify(emptyBody()));
   const [bodyReadFailed, setBodyReadFailed] = useState('');
   const [bodyMissing, setBodyMissing] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -120,15 +123,15 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         if (!result.bodyUrl) {
           setBodyMissing(true);
           setBodyReadFailed('');
-          setBodyText('');
-          setSavedBody('');
+          setBody(emptyBody());
+          setSavedBody(JSON.stringify(emptyBody()));
           return;
         }
         try {
-          const text = await readBodyObject(result.bodyUrl);
+          const text = await readBodyDocument(result.bodyUrl);
           if (cancelled) return;
-          setBodyText(text);
-          setSavedBody(text);
+          setBody(text);
+          setSavedBody(JSON.stringify(text));
           setBodyMissing(false);
           setBodyReadFailed('');
         } catch (error) {
@@ -146,7 +149,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     // 只在打开一篇稿件时初始化本地表单，避免刷新媒体后覆盖正在编辑的内容。
   }, [id, loadToken]);
 
-  const dirty = useMemo(() => metaKey(meta) !== metaKey(snapshot) || bodyText !== savedBody, [meta, snapshot, bodyText, savedBody]);
+  const dirty = useMemo(() => metaKey(meta) !== metaKey(snapshot) || JSON.stringify(body) !== savedBody, [meta, snapshot, body, savedBody]);
 
   useEffect(() => {
     if (!open || !dirty) return;
@@ -185,7 +188,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
     }
   };
 
-  const uploadBody = async (text: string) => {
+  const uploadBody = async (text: LibraryBody) => {
     if (!id) return;
     const file = new File([buildBodyObject(text)], 'body.json', { type: 'application/json' });
     const ticket = await api<LibraryUploadTicket>(`/learning-library/resources/${id}/uploads`, {
@@ -217,13 +220,13 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
       if (!result.bodyUrl) {
         setBodyMissing(true);
         setBodyReadFailed('');
-        setBodyText('');
-        setSavedBody('');
+        setBody(emptyBody());
+        setSavedBody(JSON.stringify(emptyBody()));
         return;
       }
-      const text = await readBodyObject(result.bodyUrl);
-      setBodyText(text);
-      setSavedBody(text);
+      const text = await readBodyDocument(result.bodyUrl);
+      setBody(text);
+      setSavedBody(JSON.stringify(text));
       setBodyMissing(false);
       setBodyReadFailed('');
       message.success('正文已重新读取');
@@ -238,9 +241,9 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const persistDraft = async () => {
     if (!id) throw new Error('DRAFT_NOT_FOUND');
     await patchMeta();
-    if (bodyText !== savedBody) {
-      await uploadBody(bodyText);
-      setSavedBody(bodyText);
+    if (JSON.stringify(body) !== savedBody) {
+      await uploadBody(body);
+      setSavedBody(JSON.stringify(body));
     }
     await loadDetail(id, false);
     const trimmed: Meta = { ...meta, title: meta.title.trim(), summary: meta.summary.trim() };
@@ -272,6 +275,9 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
   const submitBlockers = () => {
     if (!meta.title.trim()) return '请填写标题：卡片和搜索结果都会显示标题。';
     if (!meta.summary.trim()) return '请填写摘要，写清「这篇能解决什么问题」。';
+    if (body.blocks.length > 2000) return '正文段落过多，请合并后再提交。';
+    if (body.blocks.some(block => block.type === 'update' && !block.text.trim())) return '请填写追加进展的内容，或移除空进展。';
+    if (body.blocks.some(block => block.type === 'image' && !detail?.media.some(item => item.index === block.mediaIndex && !videoMedia(item)))) return '正文图片不存在，请重新选择。';
     if (!bodyText.trim()) return '正文不能为空：请填写正文后保存。';
     if (bodyText.length > limits.maxTextChars) return `正文超过 ${limits.maxTextChars} 字上限，请精简后再提交。`;
     if (category === 'DAILY_LEAD_TOP' && !meta.statisticDate) return '「每日客资 TOP 分享」必须填写统计日期。';
@@ -612,12 +618,10 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
           <Input.TextArea id="library-editor-summary" variant="borderless" aria-label="摘要" autoSize={{ minRows: 2, maxRows: 5 }}
             maxLength={500} showCount placeholder="摘要（必填） · 这篇笔记能解决什么问题？" value={meta.summary}
             onChange={event => setMeta({ ...meta, summary: event.target.value })} disabled={!!submittedStatus} />
-          <Input.TextArea id="library-editor-body" variant="borderless" aria-label="正文" autoSize={{ minRows: 9, maxRows: 30 }}
-            value={bodyText} disabled={!!submittedStatus} placeholder="分享你的做法、话术或复盘心得，记得隐去客户信息。"
-            onChange={event => setBodyText(event.target.value)} />
+          <LibraryBodyEditor value={body} onChange={setBody} media={detail?.media ?? []} disabled={!!submittedStatus} />
           <div className="library-editor-hint">
             <Typography.Text type={bodyText.length > limits.maxTextChars ? 'danger' : 'secondary'}>
-              {bodyText.length} / {limits.maxTextChars} 字（约 {formatBytes(bodyObjectSize(bodyText))}）
+              {bodyText.length} / {limits.maxTextChars} 字（约 {formatBytes(bodyObjectSize(body))}）
             </Typography.Text>
           </div>
           <Select mode="tags" aria-label="标签" style={{ width: '100%' }} placeholder="# 添加标签，回车确认，最多 20 个"
@@ -663,7 +667,7 @@ export function LibraryEditor({ data, options, resourceId, open, onClose, onSave
         </div>
         {category && form && <LibraryNotePreview author={detail ? memberName(data.members, detail.authorId) : data.user?.name ?? '我'}
           detail={detail} category={category} form={form} title={meta.title} summary={meta.summary}
-          tags={meta.tags} body={bodyText} onRefresh={refreshMedia} />}
+          tags={meta.tags} body={body} onRefresh={refreshMedia} />}
         </div>
       </Spin>}
     </Drawer>

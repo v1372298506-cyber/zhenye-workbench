@@ -99,7 +99,7 @@ export type LibraryStatus = 'DRAFT'|'PENDING_REVIEW'|'CHANGES_REQUESTED'|'PUBLIS
 export type LibraryCategory = 'PRIVATE_MESSAGE'|'CONTENT_SHARING'|'DAILY_LEAD_TOP'|'CONSULTATION_FEEDBACK';
 export type LibraryForm = 'TEXT'|'IMAGE_TEXT'|'VIDEO';
 /** 列表与详情共用的稿件字段。服务端不下发 object key 与正文。 */
-export type LibraryResource = { id:string;brandScope:LibraryBrandScope;status:LibraryStatus;category:LibraryCategory;form:LibraryForm;title:string;summary:string;tags:string[];publishedAt:string|null;updatedAt:string;authorId:string;statisticDate:string|null;reviewNote:string|null;hasCover:boolean;favorited:boolean;revisionVersion:number|null };
+export type LibraryResource = { id:string;brandScope:LibraryBrandScope;status:LibraryStatus;category:LibraryCategory;form:LibraryForm;title:string;summary:string;tags:string[];publishedAt:string|null;updatedAt:string;authorId:string;statisticDate:string|null;reviewNote:string|null;hasCover:boolean;favorited:boolean;revisionVersion:number|null;lastPublishedUpdateAt?:string|null };
 export type LibraryMediaItem = { index:number;url:string|null;mimeType:string|null };
 /** 详情额外带回按权限签发的短期读取地址；无权读取的字段为 null。 */
 export type LibraryResourceDetail = LibraryResource & { bodyUrl:string|null;coverUrl:string|null;media:LibraryMediaItem[];isAuthor:boolean;canEdit:boolean;canReview:boolean;canArchive:boolean;canProposeShared:boolean;canPromoteShared:boolean;canHardDelete:boolean;sensitiveHints:string[] };

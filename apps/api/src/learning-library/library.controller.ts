@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isAdmin, isGlobalAdmin } from "../access-scope";
 import { canEditResource, canHardDeleteResource, canManageSharedResource, canReadResource, canReviewResource, choosesBrandScope, publishesDirectly, readableBrandScopes, readableResourceFilter, writableBrandScopes } from "./visibility";
 import { canManageCollection, canReadCollection, collectionAcceptsResource, collectionReadableCounts } from "./collections";
-import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatus } from "./resource-status";
+import { canTransition, isAuthorEditable, reviewDecisionError, submitTargetStatus, publishedUpdateAt } from "./resource-status";
 import { resourceCategories, resourceForms, brandScopeLabels } from "./types";
 import { sensitiveHints, uploadLimits, validateDraft, validateUploadIntent } from "./upload-policy";
 import { filterResources, sortByPublishedDesc } from "./search";
@@ -25,6 +25,8 @@ const librarySummary = (resource:any,revision:any,favorited:boolean)=>({
   title:resource.title,summary:resource.summary,tags:resource.tags??[],
   publishedAt:resource.publishedAt?resource.publishedAt.toISOString():null,
   updatedAt:resource.updatedAt.toISOString(),authorId:resource.authorId,
+  // Only the published revision can announce an update; draft edits are private.
+  lastPublishedUpdateAt:publishedUpdateAt(revision),
   statisticDate:resource.statisticDate??null,reviewNote:resource.reviewNote??null,
   hasCover:!!revision?.coverKey,favorited,revisionVersion:revision?.version??null,
 });

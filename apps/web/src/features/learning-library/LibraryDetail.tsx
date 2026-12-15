@@ -1,10 +1,12 @@
+import { LibraryBodyContent } from './LibraryBodyContent';
+import { bodyTextOf, emptyBody, type LibraryBody } from './library-body';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Image, Input, Modal, Skeleton, Space, Tag, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, EditOutlined, InboxOutlined, ReloadOutlined, ShareAltOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons';
 import { api } from '../../api';
 import type { LibraryMediaItem, LibraryOptions, LibraryResource } from '../../types';
 import { FeedbackState } from '../../shared/components/FeedbackState';
-import { categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyObject, scopeColors, scopeLabelForViewer, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
+import { categoryLabels, formLabels, formatDateLabel, formatDateTime, libraryDetailErrorText, libraryErrorText, memberName, memberNameOrId, readBodyDocument, scopeColors, scopeLabelForViewer, sensitiveHintLabels, sensitiveHintText, signedUrl, statusColor, statusLabel, teamLabel, type LibraryResourceDetail, type LibraryWorkspaceData } from './library-shared';
 import { LibraryReaderMedia } from './LibraryReaderMedia';
 import './learning-library.css';
 import './library-management.css';
@@ -26,8 +28,8 @@ export function SensitiveNotice({ hints }: { hints: string[] }) {
  * 正文阅读区。正文对象存在私有 OSS，这里按短期签名地址读取；
  * 先出文字骨架，读取失败或签名过期给出明确原因与重新获取授权的动作。
  */
-export function LibraryBodyView({ bodyUrl, onReauthorize }: { bodyUrl: string | null; onReauthorize: () => void }) {
-  const [text, setText] = useState('');
+export function LibraryBodyView({ bodyUrl, onReauthorize, media = [] }: { bodyUrl: string | null; onReauthorize: () => void; media?: LibraryMediaItem[] }) {
+  const [body, setBody] = useState<LibraryBody>(emptyBody);
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
   const [reason, setReason] = useState('');
 
@@ -39,12 +41,12 @@ export function LibraryBodyView({ bodyUrl, onReauthorize }: { bodyUrl: string | 
       return;
     }
     setState('loading');
-    readBodyObject(bodyUrl)
+    readBodyDocument(bodyUrl)
       .then((value) => {
         if (cancelled) return;
-        setText(value);
-        setState(value.trim() ? 'ready' : 'empty');
-        if (!value.trim()) setReason('正文对象是空的，请联系投稿人重新保存正文。');
+        setBody(value);
+        setState(bodyTextOf(value).trim() || value.blocks.some(block => block.type === 'image') ? 'ready' : 'empty');
+        if (!(bodyTextOf(value).trim() || value.blocks.some(block => block.type === 'image'))) setReason('正文对象是空的，请联系投稿人重新保存正文。');
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -57,7 +59,7 @@ export function LibraryBodyView({ bodyUrl, onReauthorize }: { bodyUrl: string | 
   if (state === 'loading') return <div className="library-body-skeleton"><Skeleton active paragraph={{ rows: 6 }} title={false} /></div>;
   if (state === 'error') return <Alert type="warning" showIcon message="正文没能读出来" description={<Space direction="vertical" size={8}><span>{reason}</span><Button size="small" icon={<ReloadOutlined />} onClick={onReauthorize}>重新获取授权</Button></Space>} />;
   if (state === 'empty') return <Alert type="info" showIcon message="正文为空" description={reason} />;
-  return <div className="library-body-text">{text}</div>;
+  return <LibraryBodyContent body={body} media={media} onReauthorize={onReauthorize} />;
 }
 
 /** 媒体区：封面、图片、视频。视频不自动播放，图片可放大；读不到地址时说明原因而不是留空白。 */
@@ -308,7 +310,7 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
         {detailNotices}
         {detailSummary}
         <Card className="panel library-video-study-body" title="正文与学习要点">
-          <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+          <LibraryBodyView bodyUrl={detail.bodyUrl} media={detail.media} onReauthorize={reauthorize} />
         </Card>
         {readerActions}
       </aside>
@@ -326,9 +328,10 @@ export function LibraryDetail({ resourceId, data, options, variant = 'reader', o
             <small>{teamLabel(data.teams, data.members.find(member => member.id === detail.authorId)?.teamId, data.user)}</small>
           </div>
           <h1>{detail.title || '未命名资料'}</h1>
+          {detail.lastPublishedUpdateAt && <Tag color="purple">案例已更新 · {formatDateLabel(detail.lastPublishedUpdateAt)}</Tag>}
           <p className="library-note-summary">{detail.summary || '作者没有填写摘要'}</p>
           {detailNotices}
-          <LibraryBodyView bodyUrl={detail.bodyUrl} onReauthorize={reauthorize} />
+          <LibraryBodyView bodyUrl={detail.bodyUrl} media={detail.media} onReauthorize={reauthorize} />
           {detail.tags.length > 0 && <div className="library-note-tags">{detail.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>}
           <div className="library-note-meta">
             <span>{categoryLabels[detail.category]}</span>

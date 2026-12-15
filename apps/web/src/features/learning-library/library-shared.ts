@@ -1,3 +1,4 @@
+import { parseLibraryBody, serializeLibraryBody, type LibraryBody } from './library-body';
 import dayjs from 'dayjs';
 import { apiUrl } from '../../api';
 import type { LibraryBrandScope, LibraryCategory, LibraryForm, LibraryResourceDetail, LibraryStatus, Team, User } from '../../types';
@@ -81,6 +82,7 @@ const errorMessages: Record<string, string> = {
   INVALID_BRAND_SCOPE: '发布范围不正确，请刷新后重试。',
   TITLE_REQUIRED: '请填写标题，标题会出现在卡片和搜索结果里。',
   SUMMARY_REQUIRED: '请用一句话写清「这篇能解决什么问题」，它是卡片首屏摘要。',
+  BODY_INVALID: '正文格式暂不支持或内容不完整，请重新读取；原文章会保留。',
   BODY_REQUIRED: '正文还没有上传成功，请先在正文框填写内容并保存。',
   BODY_TOO_LONG: '正文超过字数上限，请精简后再提交。',
   BODY_TOO_LARGE: '正文对象超过体积上限，请精简后再提交。',
@@ -160,7 +162,7 @@ export const signedUrl = (path: string | null | undefined) => (path ? apiUrl(pat
 const BODY_FORMAT = 'workbench-learning-library-body';
 
 /** 正文以 JSON 对象直传 OSS，数据库只存 key；读取时兼容纯文本对象。 */
-export const buildBodyObject = (text: string) => JSON.stringify({ format: BODY_FORMAT, version: 1, text });
+export const buildBodyObject = (text: string | LibraryBody) => typeof text === 'string' ? JSON.stringify({ format: BODY_FORMAT, version: 1, text }) : serializeLibraryBody(text);
 
 export const parseBodyObject = (raw: string) => {
   try {
@@ -174,7 +176,7 @@ export const parseBodyObject = (raw: string) => {
   return raw;
 };
 
-export const bodyObjectSize = (text: string) => new Blob([buildBodyObject(text)]).size;
+export const bodyObjectSize = (text: string | LibraryBody) => new Blob([buildBodyObject(text)]).size;
 
 /** 按短期签名地址读取对象；过期或无权时抛出服务端错误码。 */
 export const fetchSigned = async (url: string) => {
@@ -185,6 +187,8 @@ export const fetchSigned = async (url: string) => {
   }
   return response;
 };
+
+export const readBodyDocument = async (url: string) => parseLibraryBody(await (await fetchSigned(url)).text());
 
 export const readBodyObject = async (url: string) => parseBodyObject(await (await fetchSigned(url)).text());
 

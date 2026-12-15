@@ -248,3 +248,17 @@
 .library-media-grid{grid-template-columns:1fr}
 .library-body-text{padding:14px;font-size:14px;line-height:1.9}
 }
+
+/* Case paragraphs, authorized images and dated progress share the note width. */
+.library-body-paragraph,.library-case-update p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.9; margin:0 0 20px; }
+.library-body-figure { margin:24px 0; }
+.library-body-figure img { max-width:100%; border-radius:12px; }
+.library-body-figure figcaption { color:#817990; font-size:13px; margin-top:8px; white-space:pre-wrap; }
+.library-case-update { border-left:3px solid #8060df; background:#f8f5ff; border-radius:0 12px 12px 0; padding:16px 20px; margin:24px 0; }
+.library-case-update h3 { font-size:15px; color:#6042b3; margin:0 0 12px; }
+.library-body-toolbar { margin:12px 0; }
+.library-body-edit-block { border:1px solid #eee9f5; border-radius:12px; margin:12px 0; padding:12px; }
+.library-body-edit-block>img { display:block; max-width:100%; max-height:320px; object-fit:contain; margin:0 auto 12px; }
+.library-body-block-actions { display:flex; justify-content:flex-end; margin-top:8px; }
+.library-update-hint { display:block; color:#7154cb; margin:4px 14px 12px; }
+@media(max-width:600px) { .library-case-update { padding:12px; } .library-body-edit-block { padding:8px; } }

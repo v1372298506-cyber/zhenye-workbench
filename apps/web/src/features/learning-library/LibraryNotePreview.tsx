@@ -1,3 +1,5 @@
+import { LibraryBodyContent } from './LibraryBodyContent';
+import type { LibraryBody } from './library-body';
 import { useState } from 'react';
 import { Button, Segmented } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
@@ -12,7 +14,7 @@ type PreviewProps = {
   form: LibraryForm;
   title: string;
   summary: string;
-  body: string;
+  body: LibraryBody | string;
   tags: string[];
   onRefresh: () => void;
 };
@@ -53,7 +55,7 @@ export function LibraryNotePreview({ author, detail, category, form, title, summ
           <div className="library-phone-text">
             <strong>{title || '在这里预览标题'}</strong>
             {summary && <p>{summary}</p>}
-            <p>{body || '输入正文后，这里会同步显示。'}</p>
+            <LibraryBodyContent body={typeof body === 'string' ? { blocks: [{ type: 'text', text: body }] } : body} media={media} onReauthorize={onRefresh} />
             <span>{tags.map(tag => '#' + tag).join('  ')}</span>
           </div>
         </>}
