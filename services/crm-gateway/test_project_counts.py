@@ -20,7 +20,7 @@ class ProjectCountsTest(unittest.TestCase):
         self.assertEqual(queries[0]['dimensions'],['dispatch_project'])
         self.assertEqual(queries[0]['filters']['channel_ids'],['10'])
         self.assertFalse(any('/customers/' in path or '/dispatches/' in path or '/deals/' in path for _,path,_ in provider.calls))
-        self.assertTrue(all(r['tenant_id'] is None for r in value['dispatch_projects']))
+        self.assertTrue(all(r['tenant_id'] == '1' for r in value['dispatch_projects']))
     def test_batch_reads_each_authorized_scope_once_and_keeps_the_denied_scope_separate(self):
         provider=CountsProvider()
         reader=SearchQueries(provider,analytics_enabled=True)

@@ -358,7 +358,7 @@ def dispatch_city_batches(analytics, plans, deadline, *, include_total=True):
                 or type(paging.get("row_count")) is not int or paging["row_count"] != len(rows)):
             raise invalid()
         effective = response.get("effective_period") if batch else meta.get("effective_period")
-        cities, seen = [], set()
+        cities, seen = {}, set()
         for row in rows:
             dimensions = row.get("dimensions") if isinstance(row, dict) else None
             city = dimensions.get("dispatch_city") if isinstance(dimensions, dict) else None
@@ -373,13 +373,19 @@ def dispatch_city_batches(analytics, plans, deadline, *, include_total=True):
             elif not isinstance(code, str) or not re.fullmatch(r"[1-9][0-9]{5}", code):
                 raise invalid()
             metrics = row.get("metrics")
-            if code in seen or not isinstance(metrics, dict):
+            identity = (city.get("tenant_id"), code)
+            if identity in seen or not isinstance(metrics, dict):
                 raise invalid()
             row_window(row, body, effective)
-            seen.add(code)
-            cities.append({"city_code": code, "city_name": name, "unresolved": unresolved,
-                           "dispatch_customers": scalar(metrics.get("dispatched_customers"))})
-        return {"cities": cities}
+            seen.add(identity)
+            value = scalar(metrics.get("dispatched_customers"))
+            if code in cities:
+                if cities[code]["city_name"] != name or cities[code]["unresolved"] != unresolved:
+                    raise invalid()
+                cities[code]["dispatch_customers"] += value
+            else:
+                cities[code] = {"city_code": code, "city_name": name, "unresolved": unresolved, "dispatch_customers": value}
+        return {"cities": list(cities.values())}
 
     queries = [({**total, "dimensions": ["dispatch_city"]}, channel_count) for total, channel_count in plans]
     if not include_total:

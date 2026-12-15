@@ -1,6 +1,6 @@
 import copy,time,unittest
 from unittest.mock import patch
-from analytics_query import AnalyticsQueries,employee_query,FACTS
+from analytics_query import AnalyticsQueries,employee_query,FACTS,CONTRACT
 from analytics_addons import request,summary,projects,dispatch_counts_batch,dispatch_cycle_summary,S01,DISPATCH,DEAL,CYCLE
 from test_analytics_query import AnalyticsProvider,metric
 from search_query import SearchQueries
@@ -170,7 +170,7 @@ class AddonsTest(unittest.TestCase):
         full=provider.response({**body,'metrics':['total_customers'],'dimensions':[]})
         full['rows']=[];full['paging']={'next_page_token':None,'row_count':0}
         short={key:full['meta'][key] for key in ('basis_group','consistency','watermark_status','data_complete_through')}
-        batch={'meta':{'contract_version':'analytics-query-v1'},'results':[
+        batch={'meta':{'contract_version':CONTRACT},'results':[
             {**full,'key':'0','status':'ok','effective_period':full['meta']['effective_period'],'meta':short},
             {**full,'key':'1','status':'ok','effective_period':full['meta']['effective_period'],'meta':{**full['meta'],'resolved_channel_count':'2'}},
         ]}

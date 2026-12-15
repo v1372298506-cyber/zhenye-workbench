@@ -7,7 +7,7 @@ from unittest.mock import patch
 import app
 from open_platform import OpenPlatformError
 from search_query import SearchQueries
-from statistics_query import period
+from statistics_query import period, CONTRACT
 from test_analytics_addons import AddonProvider
 from test_analytics_query import metric
 
@@ -296,7 +296,7 @@ class GroupedDispatchTest(unittest.TestCase):
                 batch = payload['queries']
                 requests.append(batch)
                 if batch[0]['query'].get('dimensions') == ['employee']:
-                    return {'results': [
+                    return {'meta': {'contract_version': CONTRACT}, 'results': [
                         {'key': item['key'], 'status': 'error', 'error': {'code': 'source_unavailable'}}
                         for item in batch
                     ]}

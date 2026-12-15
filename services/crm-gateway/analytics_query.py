@@ -7,11 +7,10 @@ import threading
 import time
 
 from open_platform import BEIJING, OpenPlatformError, beijing_now
-from statistics_query import MAX_BODY_BYTES, REASONS, period
+from statistics_query import MAX_BODY_BYTES, REASONS, period, CONTRACT
 from query_observation import observe_stage, record_stage
 
 PREFIX = "/analytics"  # StatisticsQueries owns the common /api/open/crm/v1 prefix.
-CONTRACT = "analytics-query-v1"
 # v27 permits up to 2,000 channel predicates; the old 1,000 limit belongs
 # to legacy aggregates/details, not explicit analytics channel_ids.
 MAX_ANALYTICS_CHANNEL_IDS = 2000
@@ -221,17 +220,20 @@ class AnalyticsQueries:
         channels = filters.get("channel_ids")
         # The documented S01 batch omits this count without employee filters.
         # Trust the provider's whole-batch authorization only for exact explicit
-        # channel lists. Categories and employee intersections need scope evidence.
+        # channel lists. V2 abbreviated batch metadata may omit counts and
+        # employee scope echoes; grouped readers independently verify every
+        # requested employee. Present scope evidence must still match exactly.
         omitted_for_explicit_list = (
-            explicit_batch_scope and batch and "resolved_channel_count" not in meta
+            (explicit_batch_scope or meta.get("contract_version") == CONTRACT) and batch and "resolved_channel_count" not in meta
             and meta.get("basis_group") == "channel_current" and meta.get("consistency") == "source_snapshot"
-            and set(filters) == {"channel_ids", "include_disabled"} and filters["include_disabled"] is True
+            and set(filters) in ({"channel_ids", "include_disabled"}, {"channel_ids", "include_disabled", "employee_ids"}) and filters["include_disabled"] is True
             and isinstance(channels, list) and len(channels) == resolved_count > 0
             and len(set(channels)) == resolved_count
         )
         if not omitted_for_explicit_list and meta.get("resolved_channel_count") != str(resolved_count):
             raise OpenPlatformError(502, "OPEN_PLATFORM_QUERY_STATS_SCOPE_CHANGED")
-        if requested.get('filters',{}).get('employee_ids') and self.employee_filters:
+        if requested.get('filters',{}).get('employee_ids') and self.employee_filters and not (
+                omitted_for_explicit_list and 'employee_scope' not in meta):
             employee_scope=meta.get('employee_scope')
             if not isinstance(employee_scope,dict) or employee_scope.get('basis')!='employee_current_channels' or employee_scope.get('dedup')!='channel_union' or employee_scope.get('requested_employees')!=str(len(set(requested['filters']['employee_ids']))):
                 raise invalid()
@@ -378,6 +380,8 @@ class AnalyticsQueries:
                                 if (requested.get("granularity") == "day" and isinstance(error,dict)
                                         and error.get("code") == "invalid_argument"):
                                     raise OpenPlatformError(400, "OPEN_PLATFORM_QUERY_STATS_DAY_NOT_SUPPORTED")
+                                if isinstance(error, dict) and error.get("gateway_detail") == "OPEN_PLATFORM_QUERY_STATS_INVALID_RESPONSE":
+                                    raise invalid()
                                 raise OpenPlatformError(503, "OPEN_PLATFORM_QUERY_STATS_SOURCE_UNAVAILABLE")
                             # Batch items document their own window. Prefer per-item
                             # meta; common tracking fields may live on the envelope.
@@ -423,11 +427,12 @@ class AnalyticsQueries:
                 name = "未标记项目" if unmarked else project.get("project_name")
                 if not unmarked:
                     ids([identity])
-                if identity in seen_projects or not isinstance(name, str) or not name.strip():
+                tenant_identity = (project.get("tenant_id"), identity)
+                if tenant_identity in seen_projects or not isinstance(name, str) or not name.strip():
                     raise invalid()
-                seen_projects.add(identity)
+                seen_projects.add(tenant_identity)
                 value = scalar(row.get("metrics", {}).get("dispatched_customers"))
-                rows.append({"project_id": identity, "name": name, "dispatch_customers": value})
+                rows.append({"project_id": identity, "tenant_id": project.get("tenant_id"), "name": name, "dispatch_customers": value})
             token = paging.get("next_page_token")
             if token is None:
                 return rows

@@ -20,7 +20,7 @@ class StatisticsPriorityTest(unittest.TestCase):
             token=query_priority.set(priority)
             try:
                 with observe_source():
-                    try:statistics._request('/analytics/query',{'label':label},time.monotonic()+1)
+                    try:statistics._request('/fixture/query',{'label':label},time.monotonic()+1)
                     except OpenPlatformError as error:errors.append(error.detail)
                     observations.append(stage_timings())
             finally:query_priority.reset(token)

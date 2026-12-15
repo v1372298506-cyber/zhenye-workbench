@@ -44,7 +44,47 @@ class AnalyticsProvider(Provider):
                 "meta": {"contract_version": CONTRACT}}
         else:
             result = self.response(payload)
-        return self.transform(result, payload)
+        return self.wire_fixture(self.transform(result, payload), payload, path)
+
+
+    def wire_fixture(self, result, payload, path):
+        """Emit v2 provider envelopes; response() remains a reusable internal fixture."""
+        def item(value, body):
+            if not isinstance(value, dict) or not isinstance(value.get("rows"), list):
+                return value
+            meta = value.get("meta")
+            if meta is None:
+                full = self.response(body)["meta"]
+                meta = {key: val for key, val in full.items() if key in {
+                    "basis_group", "consistency", "watermark_status", "data_complete_through", "employee_scope"}}
+            if not isinstance(meta, dict):
+                return value
+            rows = copy.deepcopy(value["rows"])
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("dimensions"), dict):
+                    continue
+                tenant = next((obj.get("tenant_id") for obj in row["dimensions"].values()
+                               if isinstance(obj, dict) and "tenant_id" in obj), "1")
+                row["tenant_id"] = tenant
+                for obj in row["dimensions"].values():
+                    if isinstance(obj, dict):
+                        obj.pop("tenant_id", None)
+            tenants = sorted({row.get("tenant_id", "1") for row in rows if isinstance(row, dict)}, key=str) or ["1"]
+            total = rows[0].get("metrics", {}) if rows and isinstance(rows[0], dict) else {}
+            summary = {"total": total, "by_tenant": [{"tenant_id": tenant, "metrics": total} for tenant in tenants]}
+            paging = copy.deepcopy(value.get("paging", {}))
+            if not body.get("dimensions") and not body.get("granularity"):
+                if paging.get("row_count") == 1:
+                    paging["row_count"] = 0
+                rows = []
+            return {**value, "rows": rows, "paging": paging, "summary": None if body.get("page_token") else summary,
+                    "meta": {**meta, "effective_tenants": [{"tenant_id": tenant} for tenant in tenants]}}
+        if path.endswith("/query/batch"):
+            plans = {entry["key"]: entry["query"] for entry in payload["queries"]}
+            values = [item(value, plans.get(value.get("key"), {})) for value in result["results"]]
+            return {**result, "results": values, "meta": {**result.get("meta", {}),
+                    "effective_tenants": [{"tenant_id": "1"}]}}
+        return item(result, payload)
 
     def response(self, body):
         filters = body["filters"]
@@ -221,10 +261,10 @@ class AnalyticsContractTest(unittest.TestCase):
             with self.subTest(missing=missing), self.assertRaises(OpenPlatformError):
                 self.reader(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
 
-    def test_present_null_or_wrong_bucket_is_not_treated_as_an_omitted_bucket(self):
+    def test_summary_rejects_null_or_shortened_effective_period(self):
         for bucket in (None, {"start":"2026-10-13T00:00:00+08:00", "end":"2026-10-13T12:00:00+08:00"}):
             provider = AnalyticsProvider()
-            def alter(response, body): response["rows"][0]["bucket"] = bucket; return response
+            def alter(response, body): response["meta"]["effective_period"] = bucket; return response
             provider.transform = alter
             with self.subTest(bucket=bucket), self.assertRaises(OpenPlatformError):
                 self.reader(provider).summary("2026-10-13", "2026-10-13", "ZHENYAN", ["1"])
