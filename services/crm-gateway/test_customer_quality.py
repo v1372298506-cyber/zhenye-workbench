@@ -130,3 +130,66 @@ class CustomerQualityTest(unittest.TestCase):
                 else:
                     self.assertEqual(result["rows"][0][QUALITY_TOTAL], 40)
                     self.assertEqual(sum(path.endswith("/customers/search") for _, path, _ in provider.calls), 1)
+
+    def test_unrelated_history_does_not_invalidate_confirmed_current_cohort(self):
+        for first_id, day in [
+                ("0", "1970-01-01 08:00:00"),
+                ("0", "2026-10-12 23:59:59"),
+                (None, "2026-10-14 00:00:00")]:
+            with self.subTest(first_id=first_id, day=day):
+                provider = QualityProvider()
+                provider.datasets["customers"][2].update(first_dispatch_id=first_id, first_dispatch_time=day)
+                row = self.read(provider)["rows"][0]
+                self.assertEqual(row[QUALITY_TOTAL], 4)
+                self.assertEqual([row[field] for field in QUALITY_STARS], [0, 1, 0, 1])
+
+    def test_in_period_invalid_or_ambiguous_first_metadata_remains_unknown(self):
+        for first_id, day, detail in [
+                ("0", "2026-10-13 00:00:00", "RELATION_INVALID"),
+                (None, "2026-10-13 23:59:59", "RELATION_INVALID"),
+                ("201", None, "RELATION_INVALID"),
+                ("0", "not-a-date", "TIME_INVALID"),
+                ("0", "0000-00-00 00:00:00", "TIME_INVALID")]:
+            with self.subTest(first_id=first_id, day=day):
+                provider = QualityProvider()
+                provider.datasets["customers"][0].update(first_dispatch_id=first_id, first_dispatch_time=day)
+                result = self.read(provider)
+                self.assertNotIn("rows", result)
+                self.assertEqual(result["error"]["detail"], "OPEN_PLATFORM_DISPATCH_FIRST_" + detail)
+        provider = QualityProvider()
+        del provider.datasets["customers"][0]["first_dispatch_time"]
+        self.assertEqual(self.read(provider)["error"]["detail"], "OPEN_PLATFORM_DISPATCH_FIRST_FIELDS_REQUIRED")
+
+    def test_period_membership_uses_beijing_day_before_id_validation(self):
+        provider = QualityProvider()
+        provider.datasets["customers"][2].update(first_dispatch_id="0", first_dispatch_time="2026-10-12T15:59:59Z")
+        self.assertIn("rows", self.read(provider))
+        provider.datasets["customers"][2]["first_dispatch_time"] = "2026-10-12T16:00:00Z"
+        self.assertEqual(self.read(provider)["error"]["detail"], "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
+
+    def test_unconfirmed_denominator_never_reads_or_publishes_star_counts(self):
+        provider = QualityProvider()
+        def unknown(response, body):
+            response["rows"][0]["metrics"]["first_dispatched_customers"] = {
+                "status": "unavailable", "value": None, "reason": "source_not_ready"}
+            return response
+        provider.transform = unknown
+        result = self.read(provider)
+        self.assertNotIn("rows", result)
+        self.assertEqual(result["error"]["detail"], "OPEN_PLATFORM_QUERY_FIRST_DISPATCH_UNAVAILABLE")
+        self.assertFalse(any(path.endswith("/customers/search") for _, path, _ in provider.calls))
+
+    def test_shared_brand_and_person_scopes_keep_their_own_counts(self):
+        provider = QualityProvider()
+        provider.datasets["customers"][2].update(first_dispatch_id="0", first_dispatch_time="1970-01-01 08:00:00")
+        provider.datasets["customers"][3]["quality_rating"] = 3
+        reader = SearchQueries(provider, analytics_enabled=True)
+        scopes = [reader.scope("2026-10-13", "2026-10-13", brand, people) for brand, people in
+                  [("ZHENYAN", ["1"]), ("YEMEI", ["2"]), ("ALL", [])]]
+        results = reader.projected_summaries(scopes, "customer_quality")
+        self.assertEqual([[item["rows"][0][field] for field in QUALITY_STARS] for item in results],
+                         [[0, 1, 0, 1], [0, 0, 1, 0], [0, 1, 1, 1]])
+        self.assertEqual([item["rows"][0][QUALITY_TOTAL] for item in results], [4, 4, 4])
+        reads = [body for _, path, body in provider.calls if path.endswith("/customers/search")]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(set(reads[0]["channel_id"]), {"10", "20"})

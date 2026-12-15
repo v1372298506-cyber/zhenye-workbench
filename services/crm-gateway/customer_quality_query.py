@@ -120,9 +120,18 @@ def rated_quality(source, channels):
                 raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_FIELDS_REQUIRED")
             if day is None and first_id is None:
                 continue
-            if day is None or not str(first_id).isdigit() or int(first_id) <= 0:
+            if day is None:
                 raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
             dispatch_day = dispatch_rate.timestamp(day).date().isoformat()
+            # Customer search cannot filter lifetime-first dates, so its
+            # rated candidates include unrelated history (including legacy
+            # id=0 / epoch-time placeholders). The native denominator has
+            # already validated the requested cohort. Check membership before
+            # validating its ID; never let an out-of-period record poison it.
+            if not any(scope["date_from"] <= dispatch_day <= scope["date_to"] for scope in source.scopes):
+                continue
+            if not str(first_id).isdigit() or int(first_id) <= 0:
+                raise OpenPlatformError(502, "OPEN_PLATFORM_DISPATCH_FIRST_RELATION_INVALID")
             rated_by_channel.setdefault(str(customer["channel_id"]), []).append((dispatch_day, customer["quality_rating"]))
     except OpenPlatformError as error:
         return {}, {"error": {"status": error.status, "detail": error.detail}}
